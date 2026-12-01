@@ -275,19 +275,7 @@ export class CallsMediaController {
 		if (session.sessionDescription != null) await peer.setRemoteDescription(session.sessionDescription);
 
 		if (this.localTrack != null) {
-			await this.ensureCredential();
-			this.setState('negotiating');
-			const offer = await peer.createOffer();
-			await peer.setLocalDescription(offer);
-			await this.waitForIceGathering(peer);
-			const result = await misskeyApi('calls/media/tracks/publish', {
-				roomId: this.roomId, connectionId: this.connectionId, generation: this.generation,
-				operationId: crypto.randomUUID(),
-				participantId: this.participantId!, mediaCredential: this.mediaCredential!,
-				mid: sendTransceiver.mid ?? '0', sessionDescription: { type: 'offer', sdp: peer.localDescription?.sdp ?? offer.sdp ?? '' },
-			});
-			this.publications.add(result.publicationId);
-			await this.applyNegotiation(result.negotiation);
+			await this.publishMicrophone(peer, sendTransceiver);
 		}
 		for (const video of this.localVideos.values()) {
 			if (video.track.readyState === 'ended') continue;
@@ -306,6 +294,23 @@ export class CallsMediaController {
 		}
 		if (this.localTrack == null && !subscribed && this.peer === peer) this.setState('connected');
 		if (this.peer === peer) this.videoCallbacks?.ready?.();
+	}
+
+	private async publishMicrophone(peer: RTCPeerConnection, transceiver: RTCRtpTransceiver): Promise<void> {
+		await this.ensureCredential();
+		this.setState('negotiating');
+		const offer = await peer.createOffer();
+		await peer.setLocalDescription(offer);
+		await this.waitForIceGathering(peer);
+		const result = await misskeyApi('calls/media/tracks/publish', {
+			roomId: this.roomId, connectionId: this.connectionId, generation: this.generation,
+			operationId: crypto.randomUUID(),
+			participantId: this.participantId!, mediaCredential: this.mediaCredential!,
+			mid: transceiver.mid ?? '0', sessionDescription: { type: 'offer', sdp: peer.localDescription?.sdp ?? offer.sdp ?? '' },
+		});
+		this.publications.add(result.publicationId);
+		await this.applyNegotiation(result.negotiation);
+		await this.waitUntilPublishing(peer);
 	}
 
 	public reconcile(): Promise<boolean> {
@@ -549,6 +554,12 @@ export class CallsMediaController {
 		});
 	}
 
+	public setRole(role: 'host' | 'speaker'): void {
+		this.role = role;
+		// Refresh the listener credential before publishing with the new role.
+		this.credentialExpiresAt = 0;
+	}
+
 	private async closePublishedTrack(media: CallsLocalTrack): Promise<void> {
 		await media.transceiver?.sender.replaceTrack(null);
 		if (media.publicationId == null || this.isClosed()) return;
@@ -632,8 +643,17 @@ export class CallsMediaController {
 			if (this.muted || this.isClosed()) { microphone.processing?.close(); microphone.track.stop(); return; }
 			this.useMicrophone(microphone);
 			try {
-				if (this.microphoneSender == null && this.peer != null) await this.createConnection();
-				else await this.microphoneSender?.replaceTrack(this.localTrack);
+				if (oldTrack == null && this.peer != null) {
+					const peer = this.peer;
+					const transceiver = peer.getTransceivers()[0];
+					transceiver.direction = 'sendrecv';
+					this.microphoneSender = transceiver.sender;
+					await transceiver.sender.replaceTrack(this.localTrack);
+					await this.publishMicrophone(peer, transceiver);
+					this.setState('connected');
+				} else {
+					await this.microphoneSender?.replaceTrack(this.localTrack);
+				}
 			} catch (error) {
 				microphone.processing?.close();
 				microphone.track.stop();

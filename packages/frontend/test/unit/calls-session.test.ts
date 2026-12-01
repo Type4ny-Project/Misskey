@@ -7,8 +7,25 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { nextTick } from 'vue';
 import type { CallsRemotePublication } from '@/utility/calls-media.js';
 
-const fixture = vi.hoisted(() => ({
+const fixture = vi.hoisted(() => {
+	const prefer = {
+		s: {
+			callsAutoGainControl: true,
+			callsNoiseSuppression: 'rnnoise' as const,
+			callsInputSensitivity: -100,
+			callsMicrophone: '',
+			callsCamera: '',
+			callsOutputDevice: '',
+			callsInputVolume: 100,
+			callsOutputVolume: 100,
+		},
+		commit: vi.fn((key: string, value: unknown) => {
+			(prefer.s as Record<string, unknown>)[key] = value;
+		}),
+	};
+	return ({
 	policies: { canJoinCalls: true, canSpeakInCalls: true, canPublishCallsVideo: true, canShareCallsScreen: true },
+	prefer,
 	api: vi.fn(),
 	audioGains: [] as Array<{ gain: { value: number }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }>,
 	audioSources: [] as Array<{ connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }>,
@@ -36,12 +53,47 @@ const fixture = vi.hoisted(() => ({
 	trackListenerRemovals: [] as Array<ReturnType<typeof vi.fn>>,
 	revocationListenerRemovals: [] as Array<ReturnType<typeof vi.fn>>,
 	connections: [] as Array<{ room: { value: { id: string; title: string; state: string; revision: number } }; endReason: { value: 'host-timeout' | null }; participants: { value: Array<{ id: string; userId: string; role: string; isMuted: boolean; joinedAt?: string }> }; refresh: ReturnType<typeof vi.fn> }>,
+	volumeRegistry: {} as Record<string, unknown>,
+	volumeGate: null as Promise<void> | null,
+	volumeStores: [] as Array<{ key: string; def: { participantVolumes: { where: string; default: Record<string, number> } }; s: { participantVolumes: Record<string, number> }; set: ReturnType<typeof vi.fn> }>,
 	remoteTrackCallbacks: [] as Array<(track: MediaStreamTrack, publication: CallsRemotePublication) => void>,
 	controllers: [] as Array<{ connectionIdentity: { connectionId: string; generation: number }; replaceExisting: boolean; localTrack: { enabled: boolean } | null; setMuted: ReturnType<typeof vi.fn>; setRole: ReturnType<typeof vi.fn>; switchMicrophone: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; startVideo: ReturnType<typeof vi.fn>; stopVideo: ReturnType<typeof vi.fn>; setVideoQuality: ReturnType<typeof vi.fn>; setAutoGainControl: ReturnType<typeof vi.fn>; setNoiseSuppression: ReturnType<typeof vi.fn>; setInputVolume: ReturnType<typeof vi.fn>; setInputSensitivity: ReturnType<typeof vi.fn> }>,
-}));
+	});
+});
 
 vi.mock('@/utility/sound.js', () => ({ playMisskeySfx: fixture.playSound }));
-vi.mock('@/preferences.js', () => ({ prefer: { s: { callsAutoGainControl: true, callsNoiseSuppression: 'rnnoise', callsInputSensitivity: -100, callsMicrophone: '', callsCamera: '', callsOutputDevice: '', callsInputVolume: 100, callsOutputVolume: 100 }, commit: vi.fn() } }));
+vi.mock('@/preferences.js', () => ({ prefer: fixture.prefer }));
+vi.mock('@/lib/pizzax.js', () => ({
+	Pizzax: class {
+		public key: string;
+		public def: { participantVolumes: { where: string; default: Record<string, number> } };
+		public s: { participantVolumes: Record<string, number> };
+		public r: { participantVolumes: { value: Record<string, number> } };
+		public loaded: Promise<void>;
+		public set: ReturnType<typeof vi.fn>;
+		constructor(key: string, def: { participantVolumes: { where: string; default: Record<string, number> } }) {
+			this.key = key;
+			this.def = def;
+			this.s = { participantVolumes: {} };
+			this.r = { participantVolumes: { value: this.s.participantVolumes } };
+			this.set = vi.fn(async (stateKey: string, value: Record<string, number>) => {
+				this.s.participantVolumes = value;
+				this.r.participantVolumes.value = value;
+				fixture.volumeRegistry[stateKey] = value;
+				await fixture.api('i/registry/set', { scope: ['client', this.key], key: stateKey, value });
+			});
+			fixture.volumeStores.push(this);
+			this.loaded = this.load();
+		}
+		private async load(): Promise<void> {
+			if (fixture.volumeGate != null) await fixture.volumeGate;
+			const kvs = await fixture.api('i/registry/get-all', { scope: ['client', this.key] });
+			const volumes = kvs != null && typeof kvs === 'object' && 'participantVolumes' in kvs ? kvs.participantVolumes : {};
+			this.s.participantVolumes = volumes != null && typeof volumes === 'object' ? volumes as Record<string, number> : {};
+			this.r.participantVolumes.value = this.s.participantVolumes;
+		}
+	},
+}));
 vi.mock('@/i.js', () => ({ $i: { id: 'user-a', policies: fixture.policies } }));
 vi.mock('@/i18n.js', () => ({ i18n: {
 	ts: { somethingHappened: 'Something went wrong', _calls: { videoFailed: 'Video failed', videoResolution: 'Resolution', videoSourceQuality: 'Source quality', videoFrameRate: 'Frame rate', connectedOnAnotherDevice: 'Connected on another device', switchDeviceConfirm: 'Disconnect the other device?', hostLeftRoomEnded: 'Host left; room ended' } },
@@ -110,7 +162,14 @@ describe('Calls session device handoff', () => {
 	beforeEach(async () => {
 		vi.resetModules();
 		vi.useFakeTimers();
-		fixture.api.mockReset().mockImplementation(async (endpoint: string) => endpoint === 'calls/rooms/join' ? { id: 'participant-a', roomId: 'room-a', userId: 'user-a', role: fixture.role, isMuted: fixture.participantMuted } : {});
+		fixture.volumeRegistry = {};
+		fixture.volumeGate = null;
+		fixture.volumeStores.length = 0;
+		fixture.api.mockReset().mockImplementation(async (endpoint: string) => {
+			if (endpoint === 'calls/rooms/join') return { id: 'participant-a', roomId: 'room-a', userId: 'user-a', role: fixture.role, isMuted: fixture.participantMuted };
+			if (endpoint === 'i/registry/get-all') return { ...fixture.volumeRegistry };
+			return {};
+		});
 		fixture.ready.mockClear();
 		fixture.identifyParticipant.mockClear();
 		fixture.toast.mockClear();
@@ -138,6 +197,12 @@ describe('Calls session device handoff', () => {
 		fixture.remoteTrackCallbacks.length = 0;
 		fixture.audioGains.length = 0;
 		fixture.audioSources.length = 0;
+		fixture.prefer.s.callsInputVolume = 100;
+		fixture.prefer.s.callsOutputVolume = 100;
+		fixture.prefer.s.callsMicrophone = '';
+		fixture.prefer.s.callsCamera = '';
+		fixture.prefer.s.callsOutputDevice = '';
+		fixture.prefer.commit.mockClear();
 		fixture.closeAudio.mockReset().mockResolvedValue(undefined);
 		fixture.resumeOutput.mockReset().mockResolvedValue(undefined);
 		vi.stubGlobal('AudioContext', class {
@@ -445,10 +510,88 @@ describe('Calls session device handoff', () => {
 			await session.leave();
 			expect(document.querySelector('audio')).toBeNull();
 			expect(session.getParticipantVolume('user-b')).toBe(100);
+			expect(fixture.volumeRegistry.participantVolumes).not.toHaveProperty('user-b');
 		} finally {
 			play.mockRestore();
 			pause.mockRestore();
 		}
+	});
+
+	test('saves participant volume to the account registry and restores it on the next playback', async () => {
+		const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+		const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+		const receive = (participantId: string, publicationId: string) => {
+			const track = Object.assign(new EventTarget(), { kind: 'audio' }) as MediaStreamTrack;
+			fixture.remoteTrackCallbacks.at(-1)!(track, { id: publicationId, participantId, mediaKind: 'audio', mediaSource: 'microphone' });
+			return fixture.audioGains.at(-1)!;
+		};
+		try {
+			await session.join('room-a', false);
+			expect(fixture.volumeStores[0].key).toBe('calls');
+			expect(fixture.volumeStores[0].def.participantVolumes.where).toBe('account');
+			expect(fixture.api).toHaveBeenCalledWith('i/registry/get-all', { scope: ['client', 'calls'] });
+			session.participants.value.push({ ...session.participants.value[0], id: 'participant-b', userId: 'user-b' });
+			const first = receive('participant-b', 'publication-b');
+			session.setParticipantVolume('user-b', 0);
+			expect(fixture.api).toHaveBeenCalledWith('i/registry/set', {
+				scope: ['client', 'calls'],
+				key: 'participantVolumes',
+				value: { 'user-b': 0 },
+			});
+			session.setParticipantVolume('user-b', 40);
+			expect(first.gain.value).toBe(0.4);
+			expect(fixture.prefer.commit).not.toHaveBeenCalledWith('callsParticipantVolumes', expect.anything());
+			await session.leave();
+
+			vi.resetModules();
+			const reloaded = (await import('@/utility/calls-session.js')).useCallsSession();
+			await reloaded.join('room-a', false);
+			reloaded.participants.value.push({ ...reloaded.participants.value[0], id: 'participant-b', userId: 'user-b' });
+			const again = receive('participant-b', 'publication-b-again');
+			expect(again.gain.value).toBe(0.4);
+			expect(reloaded.getParticipantVolume('user-b')).toBe(40);
+			await reloaded.leave();
+		} finally {
+			play.mockRestore();
+			pause.mockRestore();
+		}
+	});
+
+	test('does not play a saved participant at full volume before the registry load finishes', async () => {
+		const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+		const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+		let releaseLoad!: () => void;
+		fixture.volumeGate = new Promise<void>(resolve => { releaseLoad = resolve; });
+		fixture.volumeRegistry.participantVolumes = { 'user-b': 40 };
+		let gain: { value: number } | undefined;
+		fixture.connectMedia.mockImplementationOnce(() => {
+			session.participants.value.push({ ...session.participants.value[0], id: 'participant-b', userId: 'user-b' });
+			const track = Object.assign(new EventTarget(), { kind: 'audio' }) as MediaStreamTrack;
+			fixture.remoteTrackCallbacks.at(-1)!(track, { id: 'publication-b', participantId: 'participant-b', mediaKind: 'audio', mediaSource: 'microphone' });
+			gain = fixture.audioGains.at(-1)!.gain;
+		});
+		try {
+			const joining = session.join('room-a', false);
+			await vi.waitFor(() => expect(gain).toBeDefined());
+			expect(gain!.value).toBe(0);
+			releaseLoad();
+			await joining;
+			expect(gain!.value).toBe(0.4);
+			await session.leave();
+		} finally {
+			play.mockRestore();
+			pause.mockRestore();
+		}
+	});
+
+	test('keeps every saved participant volume instead of dropping old ones', async () => {
+		await session.join('room-a', false);
+		for (let index = 0; index < 101; index++) session.setParticipantVolume(`user-${index}`, index === 100 ? 0 : 10);
+		const saved = fixture.volumeRegistry.participantVolumes as Record<string, number>;
+		expect(Object.keys(saved)).toHaveLength(101);
+		expect(saved['user-0']).toBe(10);
+		expect(saved['user-100']).toBe(0);
+		await session.leave();
 	});
 
 	test('sets each screen audio volume independently from the microphone and cleans up on leave', async () => {

@@ -54,11 +54,20 @@ export class MiAnnouncement {
 	})
 	public needConfirmationToRead: boolean;
 
+	@Column('boolean', { default: false })
+	public reactionsEnabled: boolean;
+
 	@Index()
 	@Column('boolean', {
 		default: true,
 	})
 	public isActive: boolean;
+
+	@Column('timestamp with time zone', {
+		comment: 'The date after which the Announcement is automatically archived.',
+		nullable: true,
+	})
+	public autoArchiveAt: Date | null;
 
 	@Index()
 	@Column('boolean', {

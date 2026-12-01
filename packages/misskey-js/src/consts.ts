@@ -37,6 +37,7 @@ export const notificationTypes = [
 	'test',
 	'login',
 	'createToken',
+	'pointReceived',
 ] as const;
 
 export const noteVisibilities = ['public', 'home', 'followers', 'specified'] as const;
@@ -234,6 +235,14 @@ export const rolePolicies = [
 	'canImportMuting',
 	'canImportUserLists',
 	'chatAvailability',
+	'canJoinCalls',
+	'canSpeakInCalls',
+	'canPublishCallsVideo',
+	'canShareCallsScreen',
+	'callsRoomSpeakerLimit',
+	'callsRoomListenerLimit',
+	'canSendPoints',
+	'eventCreationDailyLimit',
 	'uploadableFileTypes',
 	'noteDraftLimit',
 	'scheduledNoteLimit',

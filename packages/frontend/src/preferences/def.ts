@@ -57,6 +57,14 @@ type OmitStrict<T, K extends keyof T> = T extends any ? Pick<T, Exclude<keyof T,
 // NOTE: デフォルト値は他の設定の状態に依存してはならない(依存していた場合、ユーザーがその設定項目単体で「初期値にリセット」した場合不具合の原因になる)
 
 export const PREF_DEF = definePreferences({
+	callsMicrophone: { default: '' },
+	callsCamera: { default: '' },
+	callsOutputDevice: { default: '' },
+	callsInputVolume: { default: 100 },
+	callsOutputVolume: { default: 100 },
+	callsAutoGainControl: { default: true },
+	callsNoiseSuppression: { default: 'rnnoise' as 'rnnoise' | 'webrtc' | 'none' },
+	callsInputSensitivity: { default: -100 },
 	accounts: {
 		default: [] as [host: string, user: {
 			id: string;
@@ -355,9 +363,6 @@ export const PREF_DEF = definePreferences({
 	notificationStackAxis: {
 		default: 'horizontal' as 'vertical' | 'horizontal',
 	},
-	enableCondensedLine: {
-		default: true,
-	},
 	keepScreenOn: {
 		default: false,
 	},
@@ -372,6 +377,12 @@ export const PREF_DEF = definePreferences({
 			disableUrlPreview: false,
 			code: false,
 		} as DataSaverStore,
+	},
+	autoplayEmbededPlayerOfUrlPreview: {
+		default: false,
+	},
+	expandUrlPreviewAutomatically: {
+		default: false,
 	},
 	hemisphere: {
 		default: hemisphere as 'N' | 'S',
@@ -523,6 +534,25 @@ export const PREF_DEF = definePreferences({
 	},
 	'sound.on.chatMessage': {
 		default: { type: 'syuilo/waon', volume: 1 } as SoundStore,
+	},
+
+	'sound.on.callsJoin': {
+		default: { type: 'mattyatea/self_join', volume: 0.5 } as SoundStore,
+	},
+	'sound.on.callsLeave': {
+		default: { type: 'mattyatea/self_leave', volume: 0.5 } as SoundStore,
+	},
+	'sound.on.callsParticipantJoin': {
+		default: { type: 'mattyatea/other_join', volume: 0.5 } as SoundStore,
+	},
+	'sound.on.callsParticipantLeave': {
+		default: { type: 'mattyatea/other_leave', volume: 0.5 } as SoundStore,
+	},
+	'sound.on.callsMute': {
+		default: { type: 'mattyatea/mute', volume: 0.5 } as SoundStore,
+	},
+	'sound.on.callsUnmute': {
+		default: { type: 'mattyatea/unmute', volume: 0.5 } as SoundStore,
 	},
 
 	'deck.alwaysShowMainColumn': {

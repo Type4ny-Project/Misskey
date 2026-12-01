@@ -29,6 +29,9 @@ export const ROUTE_DEF = [{
 	path: '/timeline',
 	component: PageTimeline,
 }, {
+	path: '/\\:my/:path(*)?',
+	redirect: (_props, fullPath) => $i ? fullPath.replace('/:my', `/@${$i.username}`) : '/',
+}, {
 	path: '/@:username/pages/:pageName(*)',
 	component: page(() => import('@/pages/page.vue')),
 }, {
@@ -144,6 +147,10 @@ export const ROUTE_DEF = [{
 		path: '/statusbar',
 		name: 'statusbar',
 		component: page(() => import('@/pages/settings/statusbar.vue')),
+	}, {
+		path: '/calls',
+		name: 'calls',
+		component: page(() => import('@/pages/settings/calls.vue')),
 	}, {
 		path: '/sounds',
 		name: 'sounds',

@@ -33,6 +33,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 							</div>
 						</MkA>
 					</div>
+					<MkAnnouncementReactions :announcement="announcement" interactive @update="paginator.updateItem(announcement.id, a => ({ ...a, ...$event }))"/>
 					<div v-if="tab !== 'past' && $i != null && !announcement.silence && !announcement.isRead" :class="$style.footer">
 						<MkButton primary @click="read(announcement)"><i class="ti ti-check"></i> {{ i18n.ts.gotIt }}</MkButton>
 					</div>
@@ -48,13 +49,14 @@ import { ref, computed, markRaw } from 'vue';
 import * as Misskey from 'misskey-js';
 import MkPagination from '@/components/MkPagination.vue';
 import MkButton from '@/components/MkButton.vue';
+import MkAnnouncementReactions from '@/components/MkAnnouncementReactions.vue';
 import MkInfo from '@/components/MkInfo.vue';
 import * as os from '@/os.js';
 import { misskeyApi } from '@/utility/misskey-api.js';
 import { i18n } from '@/i18n.js';
 import { definePage } from '@/page.js';
 import { $i } from '@/i.js';
-import { updateCurrentAccountPartial } from '@/accounts.js';
+import { updateCurrentAccount } from '@/accounts.js';
 import { Paginator } from '@/utility/paginator.js';
 
 const paginator = markRaw(new Paginator('announcements', {
@@ -83,7 +85,7 @@ async function read(target: Misskey.entities.Announcement) {
 		isRead: true,
 	}));
 	misskeyApi('i/read-announcement', { announcementId: target.id });
-	updateCurrentAccountPartial({
+	updateCurrentAccount({
 		unreadAnnouncements: $i.unreadAnnouncements.filter(a => a.id !== target.id),
 	});
 }

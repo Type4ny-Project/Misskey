@@ -4,13 +4,13 @@
 
 ```ts
 
-import type { AuthenticationResponseJSON } from '@simplewebauthn/browser';
+import type { AuthenticationResponseJSON as AuthenticationResponseJSON_2 } from '@simplewebauthn/browser';
 import { EventEmitter } from 'eventemitter3';
 import { Options } from 'reconnecting-websocket';
 import type { PublicKeyCredentialCreationOptionsJSON as PublicKeyCredentialCreationOptionsJSON_2 } from '@simplewebauthn/browser';
 import type { PublicKeyCredentialRequestOptionsJSON as PublicKeyCredentialRequestOptionsJSON_2 } from '@simplewebauthn/browser';
 import _ReconnectingWebSocket from 'reconnecting-websocket';
-import type { RegistrationResponseJSON } from '@simplewebauthn/browser';
+import type { RegistrationResponseJSON as RegistrationResponseJSON_2 } from '@simplewebauthn/browser';
 
 // Warning: (ae-forgotten-export) The symbol "components" needs to be exported by the entry point index.d.ts
 //
@@ -135,6 +135,12 @@ type AdminAnnouncementsListRequest = operations['admin___announcements___list'][
 
 // @public (undocumented)
 type AdminAnnouncementsListResponse = operations['admin___announcements___list']['responses']['200']['content']['application/json'];
+
+// @public (undocumented)
+type AdminAnnouncementsReactionsRequest = operations['admin___announcements___reactions']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type AdminAnnouncementsReactionsResponse = operations['admin___announcements___reactions']['responses']['200']['content']['application/json'];
 
 // @public (undocumented)
 type AdminAnnouncementsUpdateRequest = operations['admin___announcements___update']['requestBody']['content']['application/json'];
@@ -541,6 +547,12 @@ type AnnouncementCreated = {
 };
 
 // @public (undocumented)
+type AnnouncementsReactRequest = operations['announcements___react']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type AnnouncementsReactResponse = operations['announcements___react']['responses']['200']['content']['application/json'];
+
+// @public (undocumented)
 type AnnouncementsRequest = operations['announcements']['requestBody']['content']['application/json'];
 
 // @public (undocumented)
@@ -835,6 +847,9 @@ type CallsRoomsListRequest = operations['calls___rooms___list']['requestBody']['
 type CallsRoomsListResponse = operations['calls___rooms___list']['responses']['200']['content']['application/json'];
 
 // @public (undocumented)
+type CallsRoomsMuteParticipantRequest = operations['calls___rooms___mute-participant']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
 type CallsRoomsOpenRequest = operations['calls___rooms___open']['requestBody']['content']['application/json'];
 
 // @public (undocumented)
@@ -863,6 +878,21 @@ type CallsRoomsShowRequest = operations['calls___rooms___show']['requestBody']['
 
 // @public (undocumented)
 type CallsRoomsShowResponse = operations['calls___rooms___show']['responses']['200']['content']['application/json'];
+
+// @public (undocumented)
+type CallsRoomsStopParticipantVideoRequest = operations['calls___rooms___stop-participant-video']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type CallsRoomsTransferHostRequest = operations['calls___rooms___transfer-host']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type CallsRoomsTransferHostResponse = operations['calls___rooms___transfer-host']['responses']['200']['content']['application/json'];
+
+// @public (undocumented)
+type CallsRoomsUpdateTitleRequest = operations['calls___rooms___update-title']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type CallsRoomsUpdateTitleResponse = operations['calls___rooms___update-title']['responses']['200']['content']['application/json'];
 
 // @public (undocumented)
 type CallsUsersActiveRoomsRequest = operations['calls___users___active-rooms']['requestBody']['content']['application/json'];
@@ -1032,6 +1062,16 @@ export type Channels = {
         };
         receives: null;
     };
+    clip: {
+        params: {
+            clipId: string;
+        };
+        events: {
+            updated: () => void;
+            deleted: () => void;
+        };
+        receives: null;
+    };
     drive: {
         params: null;
         events: {
@@ -1191,6 +1231,9 @@ export type Channels = {
             roomId: string;
         };
         events: {
+            title: (payload: CallsRoomEventBase & {
+                title: string;
+            }) => void;
             lifecycle: (payload: CallsRoomEventBase & {
                 state: 'scheduled' | 'open' | 'ended' | 'cancelled';
                 reason?: 'host-timeout';
@@ -1198,6 +1241,13 @@ export type Channels = {
             participant: (payload: CallsRoomEventBase & {
                 participantId: string;
                 action: 'joined' | 'left' | 'removed' | 'updated';
+                participant?: CallsParticipant & {
+                    user: (UserLite & {
+                        isFollowing: boolean;
+                        isFollowed: boolean;
+                    }) | null;
+                };
+                moderatorUserIds?: string[];
             }) => void;
             role: (payload: CallsRoomEventBase & {
                 participantId: string;
@@ -1221,6 +1271,10 @@ export type Channels = {
                 mediaKind: 'audio' | 'video';
                 mediaSource?: 'microphone' | 'camera' | 'screen';
             }) => void;
+            videoStopped: (payload: CallsRoomEventBase & {
+                participantId: string;
+                mediaSource: 'camera' | 'screen';
+            }) => void;
             revoked: (payload: CallsRoomEventBase & {
                 participantId?: string;
                 connectionId?: string;
@@ -1235,6 +1289,10 @@ export type Channels = {
                 connectionId: string;
                 generation: number;
             };
+            ready: {
+                connectionId: string;
+                generation: number;
+            };
         };
     };
     callsRooms: {
@@ -1245,7 +1303,7 @@ export type Channels = {
                 room: CallsRoom;
             }) => void;
             updated: (payload: {
-                action: 'open' | 'ended' | 'cancelled' | 'participants';
+                action: 'open' | 'ended' | 'cancelled' | 'participants' | 'title';
                 room: CallsRoom;
             }) => void;
         };
@@ -1968,6 +2026,8 @@ declare namespace entities {
         AdminAnnouncementsDeleteRequest,
         AdminAnnouncementsListRequest,
         AdminAnnouncementsListResponse,
+        AdminAnnouncementsReactionsRequest,
+        AdminAnnouncementsReactionsResponse,
         AdminAnnouncementsUpdateRequest,
         AdminAvatarDecorationsCreateRequest,
         AdminAvatarDecorationsCreateResponse,
@@ -2102,6 +2162,8 @@ declare namespace entities {
         AdminUpdateUserNoteRequest,
         AnnouncementsRequest,
         AnnouncementsResponse,
+        AnnouncementsReactRequest,
+        AnnouncementsReactResponse,
         AnnouncementsShowRequest,
         AnnouncementsShowResponse,
         AntennasCreateRequest,
@@ -2168,6 +2230,7 @@ declare namespace entities {
         CallsRoomsLeaveRequest,
         CallsRoomsListRequest,
         CallsRoomsListResponse,
+        CallsRoomsMuteParticipantRequest,
         CallsRoomsOpenRequest,
         CallsRoomsOpenResponse,
         CallsRoomsRemoveParticipantRequest,
@@ -2178,6 +2241,11 @@ declare namespace entities {
         CallsRoomsSetRoleResponse,
         CallsRoomsShowRequest,
         CallsRoomsShowResponse,
+        CallsRoomsStopParticipantVideoRequest,
+        CallsRoomsTransferHostRequest,
+        CallsRoomsTransferHostResponse,
+        CallsRoomsUpdateTitleRequest,
+        CallsRoomsUpdateTitleResponse,
         CallsUsersActiveRoomsRequest,
         CallsUsersActiveRoomsResponse,
         ChannelsCreateRequest,
@@ -3152,7 +3220,7 @@ type I2faKeyDoneRequest_2 = {
     password: string;
     token?: string | null;
     name: string;
-    credential: RegistrationResponseJSON;
+    credential: RegistrationResponseJSON_2;
 };
 
 // @public (undocumented)
@@ -3767,7 +3835,7 @@ type Notification_2 = components['schemas']['Notification'];
 type NotificationsCreateRequest = operations['notifications___create']['requestBody']['content']['application/json'];
 
 // @public (undocumented)
-export const notificationTypes: readonly ["note", "follow", "mention", "reply", "renote", "quote", "reaction", "pollEnded", "scheduledNotePosted", "scheduledNotePostFailed", "receiveFollowRequest", "followRequestAccepted", "app", "roleAssigned", "chatRoomInvitationReceived", "achievementEarned", "exportCompleted", "test", "login", "createToken"];
+export const notificationTypes: readonly ["note", "follow", "mention", "reply", "renote", "quote", "reaction", "pollEnded", "scheduledNotePosted", "scheduledNotePostFailed", "receiveFollowRequest", "followRequestAccepted", "app", "roleAssigned", "chatRoomInvitationReceived", "achievementEarned", "exportCompleted", "test", "login", "createToken", "pointReceived"];
 
 // @public (undocumented)
 export function nyaize(text: string): string;
@@ -3993,7 +4061,7 @@ type RoleLite = components['schemas']['RoleLite'];
 type RolePolicies = components['schemas']['RolePolicies'];
 
 // @public (undocumented)
-export const rolePolicies: readonly ["gtlAvailable", "ltlAvailable", "canPublicNote", "canChangeReactionAcceptance", "mentionLimit", "canInvite", "inviteLimit", "inviteLimitCycle", "inviteExpirationTime", "canManageCustomEmojis", "canManageAvatarDecorations", "canSearchNotes", "canSearchUsers", "canUseTranslator", "canHideAds", "canCreateChannel", "driveCapacityMb", "maxFileSizeMb", "alwaysMarkNsfw", "canUpdateBioMedia", "pinLimit", "antennaLimit", "wordMuteLimit", "webhookLimit", "clipLimit", "noteEachClipsLimit", "userListLimit", "userEachUserListsLimit", "rateLimitFactor", "avatarDecorationLimit", "canImportAntennas", "canImportBlocking", "canImportFollowing", "canImportMuting", "canImportUserLists", "chatAvailability", "uploadableFileTypes", "noteDraftLimit", "scheduledNoteLimit", "watermarkAvailable", "loginBonusGrantEnabled", "reactionLimit"];
+export const rolePolicies: readonly ["gtlAvailable", "ltlAvailable", "canPublicNote", "canChangeReactionAcceptance", "mentionLimit", "canInvite", "inviteLimit", "inviteLimitCycle", "inviteExpirationTime", "canManageCustomEmojis", "canManageAvatarDecorations", "canSearchNotes", "canSearchUsers", "canUseTranslator", "canHideAds", "canCreateChannel", "driveCapacityMb", "maxFileSizeMb", "alwaysMarkNsfw", "canUpdateBioMedia", "pinLimit", "antennaLimit", "wordMuteLimit", "webhookLimit", "clipLimit", "noteEachClipsLimit", "userListLimit", "userEachUserListsLimit", "rateLimitFactor", "avatarDecorationLimit", "canImportAntennas", "canImportBlocking", "canImportFollowing", "canImportMuting", "canImportUserLists", "chatAvailability", "canJoinCalls", "canSpeakInCalls", "canPublishCallsVideo", "canShareCallsScreen", "callsRoomSpeakerLimit", "callsRoomListenerLimit", "canSendPoints", "eventCreationDailyLimit", "uploadableFileTypes", "noteDraftLimit", "scheduledNoteLimit", "watermarkAvailable", "loginBonusGrantEnabled", "reactionLimit"];
 
 // @public (undocumented)
 type RolesListResponse = operations['roles___list']['responses']['200']['content']['application/json'];
@@ -4047,7 +4115,7 @@ type SigninFlowRequest = {
     username: string;
     password?: string;
     token?: string;
-    credential?: AuthenticationResponseJSON;
+    credential?: AuthenticationResponseJSON_2;
     'hcaptcha-response'?: string | null;
     'g-recaptcha-response'?: string | null;
     'turnstile-response'?: string | null;
@@ -4077,7 +4145,7 @@ type SigninWithPasskeyInitResponse = {
 
 // @public (undocumented)
 type SigninWithPasskeyRequest = {
-    credential?: AuthenticationResponseJSON;
+    credential?: AuthenticationResponseJSON_2;
     context?: string;
 };
 
@@ -4414,9 +4482,9 @@ type VerifyEmailRequest = operations['verify-email']['requestBody']['content']['
 // Warnings were encountered during analysis:
 //
 // src/streaming.ts:57:3 - (ae-forgotten-export) The symbol "ReconnectingWebSocket" needs to be exported by the entry point index.d.ts
-// src/streaming.types.ts:236:4 - (ae-forgotten-export) The symbol "ReversiUpdateKey" needs to be exported by the entry point index.d.ts
-// src/streaming.types.ts:251:4 - (ae-forgotten-export) The symbol "ReversiUpdateSettings" needs to be exported by the entry point index.d.ts
-// src/streaming.types.ts:308:4 - (ae-forgotten-export) The symbol "CallsRoomEventBase" needs to be exported by the entry point index.d.ts
+// src/streaming.types.ts:247:4 - (ae-forgotten-export) The symbol "ReversiUpdateKey" needs to be exported by the entry point index.d.ts
+// src/streaming.types.ts:262:4 - (ae-forgotten-export) The symbol "ReversiUpdateSettings" needs to be exported by the entry point index.d.ts
+// src/streaming.types.ts:319:4 - (ae-forgotten-export) The symbol "CallsRoomEventBase" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

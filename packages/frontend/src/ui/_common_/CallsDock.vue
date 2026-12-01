@@ -123,7 +123,7 @@ import { callsWindowRoomId, openCallsRoom } from '@/utility/calls-window.js';
 import { useCallsSession } from '@/utility/calls-session.js';
 import { misskeyApi } from '@/utility/misskey-api.js';
 import MkA from '@/components/global/MkA.vue';
-import { acct, userPage } from '@/filters/user.js';
+import { acct, userPage } from '@@/js/user.js';
 
 const session = useCallsSession();
 const expanded = ref(false);
@@ -199,7 +199,7 @@ onMounted(() => window.addEventListener('pointerdown', onWindowPointerDown));
 onBeforeUnmount(() => window.removeEventListener('pointerdown', onWindowPointerDown));
 
 function openConnectionInfo(): void {
-	void session.openAudioSettings('statistics');
+	void session.openAudioSettings('general');
 }
 
 </script>

@@ -13,6 +13,7 @@ const fixture = vi.hoisted(() => ({
 	audioGains: [] as Array<{ gain: { value: number }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }>,
 	audioSources: [] as Array<{ connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }>,
 	closeAudio: vi.fn(),
+	resumeOutput: vi.fn(),
 	toast: vi.fn(),
 	playSound: vi.fn(),
 	alert: vi.fn(),
@@ -93,7 +94,7 @@ vi.mock('@/utility/calls-media.js', () => ({
 			this.onState('connected');
 			this.callbacks?.ready?.();
 		});
-		public setMuted = vi.fn();
+		public setMuted = vi.fn().mockResolvedValue(undefined);
 		constructor(_roomId: string, _role: string, private onState: (state: string) => void, onRemoteTrack: typeof fixture.remoteTrackCallbacks[number], _onStats: unknown, previousConnection?: { connectionId: string; generation: number }, public replaceExisting = false, private callbacks?: { ready?: () => void }) {
 			this.connectionIdentity = previousConnection ?? { connectionId: `device-${fixture.controllers.length}`, generation: 1 };
 			fixture.controllers.push(this);
@@ -137,10 +138,11 @@ describe('Calls session device handoff', () => {
 		fixture.audioGains.length = 0;
 		fixture.audioSources.length = 0;
 		fixture.closeAudio.mockReset().mockResolvedValue(undefined);
+		fixture.resumeOutput.mockReset().mockResolvedValue(undefined);
 		vi.stubGlobal('AudioContext', class {
 			state = 'running';
 			onstatechange: (() => void) | null = null;
-			resume = vi.fn().mockResolvedValue(undefined);
+			resume = fixture.resumeOutput;
 			close = fixture.closeAudio;
 			createMediaStreamDestination() { return { stream: new MediaStream() }; }
 			createMediaStreamSource() {
@@ -373,15 +375,36 @@ describe('Calls session device handoff', () => {
 		expect(session.microphones.value).toEqual([]);
 		expect(session.muted.value).toBe(true);
 		expect(fixture.setMuted).toHaveBeenCalledWith(true);
-		fixture.controllers[0].switchMicrophone.mockRejectedValueOnce(new DOMException('No microphone', 'NotFoundError'));
+		fixture.controllers[0].setMuted.mockClear().mockRejectedValueOnce(new DOMException('No microphone', 'NotFoundError'));
 		await session.toggleMute();
 		expect(session.muted.value).toBe(true);
 		expect(session.isActive.value).toBe(true);
 		expect(fixture.alert).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
 		await session.toggleMute();
-		expect(fixture.controllers[0].switchMicrophone).toHaveBeenCalledTimes(2);
+		expect(fixture.controllers[0].setMuted.mock.calls).toEqual([[false], [false]]);
 		expect(session.muted.value).toBe(false);
 		expect(fixture.setMuted).toHaveBeenLastCalledWith(false);
+	});
+
+	test('waits for capture to resume before announcing unmute and ignores repeated clicks', async () => {
+		fixture.role = 'host';
+		await session.join('room-a', false);
+		fixture.setMuted.mockClear();
+		let resumeCapture!: () => void;
+		fixture.controllers[0].setMuted.mockClear().mockImplementationOnce(() => new Promise<void>(resolve => { resumeCapture = resolve; }));
+		const unmuting = session.toggleMute();
+		await session.toggleMute();
+		expect(fixture.controllers[0].setMuted).toHaveBeenCalledOnce();
+		expect(session.muted.value).toBe(true);
+		expect(fixture.setMuted).not.toHaveBeenCalled();
+		resumeCapture();
+		await unmuting;
+		expect(session.muted.value).toBe(false);
+		expect(fixture.setMuted).toHaveBeenLastCalledWith(false);
+		await session.toggleMute();
+		expect(fixture.controllers[0].setMuted).toHaveBeenLastCalledWith(true);
+		expect(session.muted.value).toBe(true);
+		expect(fixture.setMuted).toHaveBeenLastCalledWith(true);
 	});
 
 	test('adjusts only the selected user audio, retains volume for replacement tracks and clears it on leaving', async () => {
@@ -566,6 +589,45 @@ describe('Calls session device handoff', () => {
 		expect(fixture.controllers[0].switchMicrophone).toHaveBeenLastCalledWith('headset');
 		await session.leave();
 		expect(session.getAudioSettings()).toMatchObject({ microphoneId: 'headset', cameraId: 'usb-camera' });
+	});
+
+	test.each([false, true])('starts audio within the join gesture before awaiting a saved output device (switching rooms: %s)', async switchingRooms => {
+		const original = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'setSinkId');
+		const setSinkId = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(HTMLMediaElement.prototype, 'setSinkId', { configurable: true, value: setSinkId });
+		const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+		vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+		try {
+			vi.resetModules();
+			session = (await import('@/utility/calls-session.js')).useCallsSession();
+			if (switchingRooms) await session.join('room-a', false);
+			play.mockClear();
+			fixture.resumeOutput.mockClear();
+			let restoreOutput!: () => void;
+			setSinkId.mockImplementationOnce(() => new Promise<void>(resolve => { restoreOutput = resolve; }));
+			let inGesture = true;
+			play.mockImplementation(function (this: HTMLMediaElement) {
+				return this.muted || inGesture ? Promise.resolve() : Promise.reject(new DOMException('Autoplay blocked', 'NotAllowedError'));
+			});
+			const joining = session.join(switchingRooms ? 'room-b' : 'room-a', false);
+			inGesture = false;
+			expect(play).toHaveBeenCalledOnce();
+			expect(fixture.resumeOutput).toHaveBeenCalledOnce();
+			restoreOutput();
+			await joining;
+			for (const id of ['first', 'second']) {
+				fixture.remoteTrackCallbacks.at(-1)!(Object.assign(new EventTarget(), { kind: 'audio' }) as MediaStreamTrack,
+					{ id, participantId: id, mediaKind: 'audio', mediaSource: 'microphone' });
+			}
+			await Promise.resolve();
+			expect(session.needsAudioResume.value).toBe(false);
+			expect(play.mock.contexts.filter(element => element instanceof HTMLMediaElement && !element.muted)).toHaveLength(1);
+		} finally {
+			await session.leave();
+			play.mockRestore();
+			if (original) Object.defineProperty(HTMLMediaElement.prototype, 'setSinkId', original);
+			else delete (HTMLMediaElement.prototype as Partial<HTMLMediaElement>).setSinkId;
+		}
 	});
 
 	test('reuses the unlocked mixed output when additional speakers arrive', async () => {

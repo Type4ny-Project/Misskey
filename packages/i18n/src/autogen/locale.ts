@@ -727,6 +727,10 @@ export interface Locale extends ILocale {
      */
     "selectAntenna": string;
     /**
+     * クリップを選択
+     */
+    "selectClip": string;
+    /**
      * アンテナを編集
      */
     "editAntenna": string;
@@ -1614,6 +1618,10 @@ export interface Locale extends ILocale {
      * このフォルダは空でないため、削除できません。
      */
     "hasChildFilesOrFolders": string;
+    /**
+     * このフォルダは既定アップロード先に指定されています。削除すると、既定アップロード先は解除され、ファイルはルートにアップロードされます。
+     */
+    "uploadFolderDeletionConfirm": string;
     /**
      * URLをコピー
      */
@@ -4281,6 +4289,10 @@ export interface Locale extends ILocale {
      */
     "cannotUploadBecauseUnallowedFileType": string;
     /**
+     * アップロード先のフォルダが見つかりません。既定アップロード先の設定を確認してください。
+     */
+    "cannotUploadBecauseNoSuchFolder": string;
+    /**
      * ベータ
      */
     "beta": string;
@@ -5425,6 +5437,15 @@ export interface Locale extends ILocale {
      */
     "keepOriginalFilenameDescription": string;
     /**
+     * センシティブなメディアは選択できません
+     */
+    "cannotSelectSensitiveMedia": string;
+    /**
+     * 自分でセンシティブ設定を行っていないのにこのエラーが出ている場合、自動判定によりセンシティブなメディアとされている可能性があります。
+     * サーバーの規則に照らして不要な場合は、ファイルのセンシティブ設定を解除してもう一度お試しください。
+     */
+    "cannotSelectSensitiveMediaDescription": string;
+    /**
      * 説明文はありません
      */
     "noDescription": string;
@@ -6509,6 +6530,14 @@ export interface Locale extends ILocale {
          * 環境によっては有効化できない場合があります。
          */
         "settingsPersistence_description2": string;
+        /**
+         * URLプレビューの埋め込みプレイヤーを自動再生
+         */
+        "autoplayEmbededPlayerOfUrlPreview": string;
+        /**
+         * URLプレビューを自動展開
+         */
+        "expandUrlPreviewAutomatically": string;
         "_chat": {
             /**
              * 送信者の名前を表示
@@ -6584,7 +6613,69 @@ export interface Locale extends ILocale {
          */
         "forceBackup": string;
     };
+    "_followApproval": {
+        /**
+         * フォロー承認
+         */
+        "groupTitle": string;
+        /**
+         * すべてのフォローが承認制になるため、期間による設定は適用されません。フォローの承認制を解除すると、以下の設定が再び適用されます。
+         */
+        "inactiveDescription": string;
+        /**
+         * 新しいアカウントからのフォローを承認制にする
+         */
+        "title": string;
+        /**
+         * フォローを承認制にしている場合や、新しいアカウントからのフォローを保留する場合にも、あなたがフォローしている相手は自動承認します。
+         */
+        "autoAcceptDescription": string;
+        /**
+         * 指定した期間が経過していない相手からのフォローを、フォローリクエストとして保留します。既存のフォロワーには影響しません。フォローしている相手の自動承認が有効な場合、その相手は自動承認されます。
+         */
+        "description": string;
+        /**
+         * ローカルユーザーからのフォロー
+         */
+        "local": string;
+        /**
+         * このサーバーでのアカウント作成からの期間で判定します。
+         */
+        "localDescription": string;
+        /**
+         * リモートユーザーからのフォロー
+         */
+        "remote": string;
+        /**
+         * 相手のサーバーでの作成日時ではなく、このサーバーが初めてそのアカウントを認識してからの期間で判定します。
+         */
+        "remoteDescription": string;
+        /**
+         * 既定値を使う（現在は無効）
+         */
+        "useDefault": string;
+        /**
+         * 期間を指定する
+         */
+        "custom": string;
+        /**
+         * 承認が必要な期間
+         */
+        "period": string;
+        /**
+         * 単位
+         */
+        "unit": string;
+        /**
+         * 期間が正しくありません。1秒以上の期間を、指定できる範囲内で入力してください。
+         */
+        "invalidPeriod": string;
+    };
     "_accountSettings": {
+        /**
+         * このサーバーでは、設定済みの制限を無効にすることだけができます。一度無効にすると、再び有効にはできません。制限を解除すると、これまで見られなかった人にも投稿が表示される場合があります。
+         */
+        "lockdownDisableOnly": string;
         /**
          * コンテンツの表示にログインを必須にする
          */
@@ -6780,6 +6871,18 @@ export interface Locale extends ILocale {
          * 有効にすると、このお知らせを既読にする際に確認ダイアログが表示されます。また、一括既読操作の対象になりません。
          */
         "needConfirmationToReadDescription": string;
+        /**
+         * 自動アーカイブ日時
+         */
+        "autoArchiveAt": string;
+        /**
+         * 指定した日時を過ぎると、このお知らせは自動的にアーカイブされます。空欄の場合は自動的にアーカイブされません。
+         */
+        "autoArchiveAtDescription": string;
+        /**
+         * 自動アーカイブ日時には現在より後の日時を指定してください。
+         */
+        "autoArchiveAtMustBeInFuture": string;
         /**
          * お知らせを終了
          */
@@ -10377,6 +10480,18 @@ export interface Locale extends ILocale {
     };
     "_calls": {
         /**
+         * アクティビティ
+         */
+        "activities": string;
+        /**
+         * アクティビティ一覧に戻る
+         */
+        "backToActivities": string;
+        /**
+         * 利用できるアクティビティはまだありません
+         */
+        "noActivities": string;
+        /**
          * 通話設定
          */
         "audioSettings": string;
@@ -12398,6 +12513,14 @@ export interface Locale extends ILocale {
          */
         "login": string;
         /**
+         * {points}{pointName}を受け取りました
+         */
+        "pointReceived": ParameterizedString<"points" | "pointName">;
+        /**
+         * {name}さんから{points}{pointName}を受け取りました
+         */
+        "pointReceivedFrom": ParameterizedString<"name" | "points" | "pointName">;
+        /**
          * ログインボーナス
          */
         "loginBonus": string;
@@ -12482,6 +12605,10 @@ export interface Locale extends ILocale {
              * ログイン
              */
             "login": string;
+            /**
+             * ポイントを受け取った
+             */
+            "pointReceived": string;
             /**
              * ログインボーナス
              */
@@ -12670,6 +12797,10 @@ export interface Locale extends ILocale {
              * チャンネル
              */
             "channel": string;
+            /**
+             * クリップ
+             */
+            "clip": string;
             /**
              * メンション
              */
@@ -15016,4 +15147,16 @@ export interface Locale extends ILocale {
          */
         "sinceRegistration": string;
     };
+    /**
+     * リアクション候補
+     */
+    "emojiSuggestions": string;
+    /**
+     * 公開・ホーム投稿の本文と添付画像を外部の推薦サービスへ送ります。ローカル限定投稿も対象です。フォロワー限定・ダイレクト投稿、CW本文・センシティブ画像は送りません。有効な場合、絵文字の追加・更新・削除も同期します。
+     */
+    "emojiSuggestionsDescription": string;
+    /**
+     * Workersの /v1/suggest を指定します。現在のAI処理には数十秒かかるため、タイムアウトは120000msを目安に設定してください。
+     */
+    "emojiSuggestionsEndpointHelp": string;
 }

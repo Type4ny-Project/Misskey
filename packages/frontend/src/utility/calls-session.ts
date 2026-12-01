@@ -105,6 +105,7 @@ let reconnectCountdownTimer: number | null = null;
 let reconnectConnection: CallsRoomConnection | null = null;
 let stopReconnectRoomWatch: (() => void) | null = null;
 let cancelingSpeakerRequest = false;
+let muteBusy = false;
 let cancelCameraPreview: (() => void) | null = null;
 
 function disposeReconnectConnection(): void {
@@ -246,6 +247,25 @@ function setParticipantVolume(userId: string, volume: number): void {
 	applyParticipantVolumes();
 }
 
+function startAudioPlayback(): void {
+	if (audioOutput != null) return;
+	const output = new CallsAudioOutput(suspended => { needsAudioResume.value = suspended; });
+	audioOutput = output;
+	// Safari needs both play() and resume() within the join gesture, before network awaits.
+	audioPlayback = Promise.all([
+		output.play(),
+		supportsOutputDevice ? output.setSinkId(selectedOutputDevice.value).catch(error => {
+			console.warn('[Calls] Saved output device unavailable; using default output', error);
+		}) : undefined,
+	]).then(() => {
+		if (audioOutput === output) needsAudioResume.value = false;
+	}).catch(error => {
+		if (audioOutput !== output) return;
+		console.warn('[Calls] Audio playback failed', error);
+		needsAudioResume.value = true;
+	});
+}
+
 function addRemoteTrack(track: MediaStreamTrack, publication: CallsRemotePublication): void {
 	removeRemoteTrack(publication.id);
 	if (track.kind === 'video' && publication.mediaSource !== 'microphone') {
@@ -256,25 +276,7 @@ function addRemoteTrack(track: MediaStreamTrack, publication: CallsRemotePublica
 		return;
 	}
 	if (track.kind !== 'audio') return;
-	if (audioOutput == null) {
-		const output = new CallsAudioOutput(suspended => { needsAudioResume.value = suspended; });
-		audioOutput = output;
-		audioPlayback = (async () => {
-			if (supportsOutputDevice) {
-				try {
-					await output.setSinkId(selectedOutputDevice.value);
-				} catch (error) {
-					console.warn('[Calls] Saved output device unavailable; using default output', error);
-				}
-			}
-			await output.play();
-		})().catch(error => {
-			if (audioOutput !== output) return;
-			console.warn('[Calls] Audio playback failed', error);
-			needsAudioResume.value = true;
-		});
-	}
-	audioOutput.add(publication.id, track);
+	audioOutput?.add(publication.id, track);
 	remoteAudio.set(publication.id, { participantId: publication.participantId, track, screenPublicationId: publication.screenPublicationId });
 	if (publication.screenPublicationId != null) screenAudioIds.value = new Set(screenAudioIds.value).add(publication.screenPublicationId);
 	applyParticipantVolumes();
@@ -346,7 +348,7 @@ async function connectMedia(generation: number, previousConnection?: { connectio
 		canSpeak.value,
 	);
 	media.value = controller;
-	controller.setMuted(muted.value);
+	await controller.setMuted(muted.value);
 	await controller.setAutoGainControl(autoGainControl.value);
 	await controller.setNoiseSuppression(noiseSuppression.value);
 	controller.setInputSensitivity(inputSensitivity.value);
@@ -360,7 +362,7 @@ async function connectMedia(generation: number, previousConnection?: { connectio
 		muted.value = true;
 		connection.value?.setMuted(true);
 	}
-	controller.setMuted(muted.value);
+	await controller.setMuted(muted.value);
 	if (participant.role !== 'listener') await loadMicrophones();
 }
 
@@ -434,7 +436,9 @@ async function join(roomId: string, alreadyParticipant: boolean, reconnectToken?
 	let joinedNow = false;
 	let generation = sessionGeneration;
 	try {
-		if (currentRoomId.value != null && currentRoomId.value !== roomId) await leave();
+		const leaving = currentRoomId.value != null && currentRoomId.value !== roomId ? leave() : null;
+		startAudioPlayback();
+		if (leaving != null) await leaving;
 		generation = ++sessionGeneration;
 		currentRoomId.value = roomId;
 		const next = attachConnection(roomId);
@@ -551,19 +555,21 @@ function onReconnectStorage(event: StorageEvent): void {
 }
 
 async function toggleMute(): Promise<void> {
-	if (!isSpeaker.value || !canSpeak.value) return;
-	if (muted.value && media.value?.localTrack === null) {
-		try {
-			await media.value.switchMicrophone(selectedMicrophone.value || undefined);
-		} catch (error) {
-			console.error('[Calls] Microphone unavailable', error);
-			await alert({ type: 'error', text: i18n.ts._calls.mediaFailed });
-			return;
-		}
+	const controller = media.value;
+	if (!isSpeaker.value || !canSpeak.value || joining.value || muteBusy || controller == null) return;
+	const nextMuted = !muted.value;
+	muteBusy = true;
+	try {
+		await controller.setMuted(nextMuted);
+		if (media.value !== controller) return;
+		muted.value = nextMuted;
+		connection.value?.setMuted(nextMuted);
+	} catch (error) {
+		console.error('[Calls] Microphone unavailable', error);
+		if (media.value === controller) await alert({ type: 'error', text: i18n.ts._calls.mediaFailed });
+	} finally {
+		muteBusy = false;
 	}
-	muted.value = !muted.value;
-	media.value?.setMuted(muted.value);
-	connection.value?.setMuted(muted.value);
 }
 
 async function requestSpeaker(): Promise<void> {
@@ -865,10 +871,11 @@ watch(() => participants.value.filter(participant => participant.role !== 'liste
 });
 
 watch(() => myParticipant.value?.isMuted, value => {
-	if (value != null) {
-		muted.value = value;
-		media.value?.setMuted(value);
-	}
+	if (value == null) return;
+	muted.value = value;
+	void media.value?.setMuted(value).catch(error => {
+		console.error('[Calls] Microphone unavailable', error);
+	});
 });
 
 watch(() => myParticipant.value?.role, (role, previousRole) => {

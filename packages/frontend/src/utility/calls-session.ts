@@ -83,7 +83,8 @@ const speakerRequestResult = ref<'rejected' | null>(null);
 let audioOutput: CallsAudioOutput | null = null;
 let audioPlayback = Promise.resolve();
 const remoteAudio = new Map<string, { participantId: string; track: MediaStreamTrack; screenPublicationId?: string }>();
-const participantVolumes = shallowRef(new Map<string, number>());
+const callsParticipantVolumeLimit = 100;
+const participantVolumes = shallowRef(loadParticipantVolumes());
 const localVideos = shallowRef(new Map<string, MediaStream>());
 const screenVolumes = shallowRef(new Map<string, number>());
 const screenAudioIds = shallowRef(new Set<string>());
@@ -221,6 +222,23 @@ function removeRemoteTrack(publicationId: string): void {
 	remoteVideos.value = next;
 }
 
+function clampCallsParticipantVolume(volume: number): number {
+	if (!Number.isFinite(volume)) return 100;
+	return Math.max(0, Math.min(100, volume));
+}
+
+function loadParticipantVolumes(): Map<string, number> {
+	const stored = prefer.s.callsParticipantVolumes;
+	if (stored == null || typeof stored !== 'object' || Array.isArray(stored)) return new Map();
+
+	const entries = Object.entries(stored).flatMap(([userId, volume]) => {
+		if (typeof volume !== 'number') return [];
+		const nextVolume = clampCallsParticipantVolume(volume);
+		return nextVolume === 100 ? [] : [[userId, nextVolume] as const];
+	});
+	return new Map(entries.slice(-callsParticipantVolumeLimit));
+}
+
 function getParticipantVolume(userId: string): number {
 	return participantVolumes.value.get(userId) ?? 100;
 }
@@ -242,7 +260,14 @@ function setScreenVolume(publicationId: string, volume: number): void {
 }
 
 function setParticipantVolume(userId: string, volume: number): void {
-	participantVolumes.value = new Map(participantVolumes.value).set(userId, Math.max(0, Math.min(100, volume)));
+	const nextVolume = clampCallsParticipantVolume(volume);
+	const next = new Map(participantVolumes.value);
+	next.delete(userId);
+	if (nextVolume !== 100) next.set(userId, nextVolume);
+
+	const entries = [...next].slice(-callsParticipantVolumeLimit);
+	participantVolumes.value = new Map(entries);
+	prefer.commit('callsParticipantVolumes', Object.fromEntries(entries));
 	applyParticipantVolumes();
 }
 
@@ -391,7 +416,6 @@ async function clearSession(): Promise<void> {
 	audioOutput = null;
 	audioPlayback = Promise.resolve();
 	const closingOutput = output?.close();
-	participantVolumes.value = new Map();
 	localVideos.value = new Map();
 	remoteVideos.value = new Map();
 	needsAudioResume.value = false;

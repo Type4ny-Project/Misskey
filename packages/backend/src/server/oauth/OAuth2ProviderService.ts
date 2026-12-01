@@ -5,7 +5,7 @@
 
 import dns from 'node:dns/promises';
 import { Inject, Injectable, OnApplicationShutdown } from '@nestjs/common';
-import * as htmlParser from 'node-html-parser';
+import type * as htmlParser from 'node-html-parser';
 import httpLinkHeader from 'http-link-header';
 import ipaddr from 'ipaddr.js';
 import fastifyCors from '@fastify/cors';
@@ -29,11 +29,13 @@ import type { AccessTokensRepository, UsersRepository } from '@/models/_.js';
 import { IdService } from '@/core/IdService.js';
 import { CacheService } from '@/core/CacheService.js';
 import { CallsMediaRevocationService } from '@/core/calls/CallsMediaRevocationService.js';
-import type { MiLocalUser } from '@/models/User.js';
+import type { MiLocalUser, MiUser } from '@/models/User.js';
+import { GlobalEventService } from '@/core/GlobalEventService.js';
 import { MemoryKVCache } from '@/misc/cache.js';
 import { LoggerService } from '@/core/LoggerService.js';
 import Logger from '@/logger.js';
 import { StatusError } from '@/misc/status-error.js';
+import { parseUntrustedHtml, UNTRUSTED_HTML_MAX_LENGTH } from '@/misc/parse-untrusted-html.js';
 import { HtmlTemplateService } from '@/server/web/HtmlTemplateService.js';
 import { OAuthPage } from '@/server/web/views/oauth.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -170,7 +172,9 @@ function parseMicroformats(doc: htmlParser.HTMLElement, baseUrl: string, id: str
 
 async function discoverClientInformation(logger: Logger, httpRequestService: HttpRequestService, id: string): Promise<ClientInformation> {
 	try {
-		const res = await httpRequestService.send(id);
+		const res = await httpRequestService.send(id, {
+			size: UNTRUSTED_HTML_MAX_LENGTH,
+		});
 
 		const redirectUris: string[] = [];
 		let name = id;
@@ -236,7 +240,7 @@ async function discoverClientInformation(logger: Logger, httpRequestService: Htt
 			// and if there is an [h-app] with a url property matching the client_id URL,
 			// then it should use the name and icon and display them on the authorization prompt."
 			const text = await res.text();
-			const doc = htmlParser.parse(`<div>${text}</div>`);
+			const doc = parseUntrustedHtml(`<div>${text}</div>`);
 
 			redirectUris.push(...[...doc.querySelectorAll('link[rel=redirect_uri][href]')].map(el => el.attributes.href));
 
@@ -414,6 +418,7 @@ export class OAuth2ProviderService implements OnApplicationShutdown {
 		private cacheService: CacheService,
 		private callsMediaRevocationService: CallsMediaRevocationService,
 		private htmlTemplateService: HtmlTemplateService,
+		private globalEventService: GlobalEventService,
 		loggerService: LoggerService,
 	) {
 		this.#authorizationTransactionCache = new MemoryKVCache<AuthorizationTransaction>(1000 * 60 * 5);
@@ -509,12 +514,18 @@ export class OAuth2ProviderService implements OnApplicationShutdown {
 		return user;
 	}
 
+	#invalidateAccessTokenCache(userId: MiUser['id']): void {
+		this.cacheService.invalidateAccessTokensOfUser(userId);
+		this.globalEventService.publishInternalEvent('accessTokensRevoked', { userId });
+	}
+
 	async #revokeGrantCode(granted: AuthorizationCodeGrant, code: string): Promise<void> {
 		this.#logger.info(`Detected multiple code use from ${granted.clientId} for user ${granted.userId}. Revoking the code.`);
 		this.#grantCodeCache.delete(code);
 		granted.revoked = true;
 		if (granted.grantedToken) {
 			await this.accessTokensRepository.delete({ token: granted.grantedToken });
+			this.#invalidateAccessTokenCache(granted.userId);
 			await this.callsMediaRevocationService.revokeUser(granted.userId, 'logout');
 		}
 	}
@@ -727,6 +738,7 @@ export class OAuth2ProviderService implements OnApplicationShutdown {
 				if (granted.revoked) {
 					this.#logger.info('Canceling the token as the authorization code was revoked in parallel during the process.');
 					await this.accessTokensRepository.delete({ token: accessToken });
+					this.#invalidateAccessTokenCache(granted.userId);
 					await this.callsMediaRevocationService.revokeUser(granted.userId, 'logout');
 					throw new InvalidGrantError('grant request is invalid');
 				}

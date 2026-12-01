@@ -20,6 +20,7 @@ import { misskeyApi, misskeyApiKeepalive } from '@/utility/misskey-api.js';
 import { CallsAudioOutput } from '@/utility/calls-audio-output.js';
 import { playMisskeySfx } from '@/utility/sound.js';
 import { callsScreenWindows, clearCallsScreenWindow, clearCallsScreenWindows, showCallsScreenWindow } from '@/utility/calls-screen-window.js';
+import { getCallsParticipantVolumeStore } from '@/utility/calls-participant-volumes.js';
 
 type CallsRoomConnection = ReturnType<typeof retainCallsRoomConnection>;
 type CallsReconnectCandidate = { roomId: string; title: string; userId: string; reconnectToken: string; expiresAt: number };
@@ -83,8 +84,10 @@ const speakerRequestResult = ref<'rejected' | null>(null);
 let audioOutput: CallsAudioOutput | null = null;
 let audioPlayback = Promise.resolve();
 const remoteAudio = new Map<string, { participantId: string; track: MediaStreamTrack; screenPublicationId?: string }>();
-const callsParticipantVolumeLimit = 100;
-const participantVolumes = shallowRef(loadParticipantVolumes());
+const participantVolumes = shallowRef(new Map<string, number>());
+const pendingParticipantVolumes = new Map<string, number | null>();
+let participantVolumeLoadStarted = false;
+let participantVolumesReady = false;
 const localVideos = shallowRef(new Map<string, MediaStream>());
 const screenVolumes = shallowRef(new Map<string, number>());
 const screenAudioIds = shallowRef(new Set<string>());
@@ -227,16 +230,47 @@ function clampCallsParticipantVolume(volume: number): number {
 	return Math.max(0, Math.min(100, volume));
 }
 
-function loadParticipantVolumes(): Map<string, number> {
-	const stored = prefer.s.callsParticipantVolumes;
-	if (stored == null || typeof stored !== 'object' || Array.isArray(stored)) return new Map();
-
-	const entries = Object.entries(stored).flatMap(([userId, volume]) => {
+function participantVolumeEntries(stored: unknown): Array<[string, number]> {
+	if (stored == null || typeof stored !== 'object' || Array.isArray(stored)) return [];
+	return Object.entries(stored).flatMap(([userId, volume]) => {
 		if (typeof volume !== 'number') return [];
 		const nextVolume = clampCallsParticipantVolume(volume);
 		return nextVolume === 100 ? [] : [[userId, nextVolume] as const];
 	});
-	return new Map(entries.slice(-callsParticipantVolumeLimit));
+}
+
+function ensureCallsParticipantVolumeStore() {
+	const store = getCallsParticipantVolumeStore();
+	if (participantVolumeLoadStarted) return store;
+	participantVolumeLoadStarted = true;
+	void store.loaded.then(() => {
+		hydrateParticipantVolumes(store.s.participantVolumes);
+	}).catch(error => {
+		console.warn('[Calls] Participant volume load failed', error);
+		hydrateParticipantVolumes(store.s.participantVolumes);
+	});
+	return store;
+}
+
+function hydrateParticipantVolumes(stored: unknown): void {
+	const next = new Map(participantVolumeEntries(stored));
+	for (const [userId, volume] of pendingParticipantVolumes) {
+		if (volume == null) next.delete(userId);
+		else next.set(userId, volume);
+	}
+	const shouldSave = pendingParticipantVolumes.size > 0;
+	pendingParticipantVolumes.clear();
+	participantVolumes.value = next;
+	participantVolumesReady = true;
+	if (shouldSave) saveParticipantVolumes();
+	applyParticipantVolumes();
+}
+
+function saveParticipantVolumes(): void {
+	const store = getCallsParticipantVolumeStore();
+	void store.set('participantVolumes', Object.fromEntries(participantVolumes.value)).catch(error => {
+		console.warn('[Calls] Participant volume save failed', error);
+	});
 }
 
 function getParticipantVolume(userId: string): number {
@@ -245,8 +279,17 @@ function getParticipantVolume(userId: string): number {
 
 function applyParticipantVolumes(): void {
 	for (const [id, { participantId, screenPublicationId }] of remoteAudio) {
+		const output = outputVolume.value / 100;
+		if (screenPublicationId != null) {
+			audioOutput?.setVolume(id, output * (getScreenVolume(screenPublicationId) / 100));
+			continue;
+		}
+		if (!participantVolumesReady) {
+			audioOutput?.setVolume(id, 0);
+			continue;
+		}
 		const participant = participants.value.find(item => item.id === participantId);
-		audioOutput?.setVolume(id, (outputVolume.value / 100) * (screenPublicationId != null ? getScreenVolume(screenPublicationId) / 100 : participant == null ? 1 : getParticipantVolume(participant.userId) / 100));
+		audioOutput?.setVolume(id, output * (participant == null ? 1 : getParticipantVolume(participant.userId) / 100));
 	}
 }
 
@@ -262,12 +305,18 @@ function setScreenVolume(publicationId: string, volume: number): void {
 function setParticipantVolume(userId: string, volume: number): void {
 	const nextVolume = clampCallsParticipantVolume(volume);
 	const next = new Map(participantVolumes.value);
-	next.delete(userId);
-	if (nextVolume !== 100) next.set(userId, nextVolume);
+	if (nextVolume === 100) next.delete(userId);
+	else next.set(userId, nextVolume);
+	participantVolumes.value = next;
 
-	const entries = [...next].slice(-callsParticipantVolumeLimit);
-	participantVolumes.value = new Map(entries);
-	prefer.commit('callsParticipantVolumes', Object.fromEntries(entries));
+	if (!participantVolumesReady) {
+		ensureCallsParticipantVolumeStore();
+		pendingParticipantVolumes.set(userId, nextVolume === 100 ? null : nextVolume);
+		applyParticipantVolumes();
+		return;
+	}
+
+	saveParticipantVolumes();
 	applyParticipantVolumes();
 }
 
@@ -458,6 +507,7 @@ async function join(roomId: string, alreadyParticipant: boolean, reconnectToken?
 	joining.value = true;
 	let joinedNow = false;
 	let generation = sessionGeneration;
+	const volumeStore = ensureCallsParticipantVolumeStore();
 	try {
 		const leaving = currentRoomId.value != null && currentRoomId.value !== roomId ? leave() : null;
 		startAudioPlayback();
@@ -488,6 +538,10 @@ async function join(roomId: string, alreadyParticipant: boolean, reconnectToken?
 			}
 			await connectMedia(generation, undefined, true);
 		}
+		if (generation !== sessionGeneration) return;
+		await volumeStore.loaded.catch(error => {
+			console.warn('[Calls] Participant volume load failed', error);
+		});
 		if (generation !== sessionGeneration) return;
 		if (!sessionSoundActive) playMisskeySfx('callsJoin');
 		sessionSoundActive = true;

@@ -3,15 +3,19 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+import { getCallsConnectionInfo } from './calls-connection-info.js';
 import { detectCallsMediaCapabilities, normalizeCallsMediaError, normalizeCallsStats, preferOpus } from './calls-media-core.js';
-import type { CallsNormalizedStats } from './calls-media-core.js';
 import { createCallsNoiseSuppression } from './calls-noise-suppression.js';
-import type { CallsNoiseSuppression } from './calls-noise-suppression.js';
+import type { CallsConnectionInfo } from './calls-connection-info.js';
+import type { CallsNormalizedStats } from './calls-media-core.js';
+import type { CallsNoiseSuppression, CallsNoiseSuppressionMode } from './calls-noise-suppression.js';
 import { misskeyApi } from '@/utility/misskey-api.js';
 
 export type CallsVideoSource = 'camera' | 'screen';
 export type CallsVideoQuality = { height: 480 | 720 | 1080 | 1440 | 2160 | 'source'; frameRate: 15 | 30 | 60 | 90 | 120 | 144 };
-export type CallsRemotePublication = { id: string; participantId: string; mediaKind: 'audio' | 'video'; mediaSource: 'microphone' | CallsVideoSource };
+export type CallsRemotePublication = { id: string; participantId: string; mediaKind: 'audio' | 'video'; mediaSource: 'microphone' | CallsVideoSource; screenPublicationId?: string };
+type CallsLocalTrack = { track: MediaStreamTrack; publicationId?: string; transceiver?: RTCRtpTransceiver };
+type CallsLocalVideo = CallsLocalTrack & { source: CallsVideoSource; audio?: CallsLocalTrack };
 type CallsMicrophone = { track: MediaStreamTrack; processing: CallsNoiseSuppression | null };
 
 function videoConstraints(quality: CallsVideoQuality): MediaTrackConstraints {
@@ -37,7 +41,7 @@ export class CallsMediaController {
 	private peer: RTCPeerConnection | null = null;
 	private microphoneSender: RTCRtpSender | null = null;
 	private microphoneDeviceId: string | undefined;
-	private localVideos = new Map<CallsVideoSource, { track: MediaStreamTrack; publicationId?: string; transceiver?: RTCRtpTransceiver }>();
+	private localVideos = new Map<string, CallsLocalVideo>();
 	private remotePublications = new Map<string, CallsRemotePublication>();
 	private receivedRemoteTracks = new Map<string, MediaStreamTrack>();
 	private connectionId: string = crypto.randomUUID();
@@ -55,7 +59,10 @@ export class CallsMediaController {
 	private lastStatsAt = 0;
 	private speaking = false;
 	private muted = false;
-	private noiseSuppression = true;
+	private noiseSuppression: CallsNoiseSuppressionMode = 'rnnoise';
+	private inputSensitivity = -100;
+	private inputVolume = 100;
+	private autoGainControl = true;
 	private reconnectReason: CallsNormalizedStats['reconnectReason'] = null;
 	private reconnectStartedAt = 0;
 	private recoveryTimeMs: number | null = null;
@@ -73,9 +80,11 @@ export class CallsMediaController {
 		previousConnection?: { connectionId: string; generation: number },
 		private replaceExisting = false,
 		private videoCallbacks?: {
-			localTrack: (source: CallsVideoSource, track: MediaStreamTrack | null) => void;
+			ready?: () => void;
+			localTrack: (source: CallsVideoSource, track: MediaStreamTrack | null, id: string) => void;
 			microphoneTrack?: (track: MediaStreamTrack | null) => void;
-			noiseSuppressionChanged?: (enabled: boolean) => void;
+			noiseSuppressionChanged?: (mode: CallsNoiseSuppressionMode) => void;
+			inputLevel?: (level: number, transmitting: boolean) => void;
 			remoteRemoved: (publicationId: string) => void;
 			error: (error: unknown) => void;
 		},
@@ -85,6 +94,14 @@ export class CallsMediaController {
 			this.connectionId = previousConnection.connectionId;
 			this.generation = previousConnection.generation;
 		}
+	}
+
+	public async getConnectionInfo(): Promise<CallsConnectionInfo | null> {
+		const peer = this.peer;
+		if (peer == null) return null;
+		const report = await peer.getStats();
+		if (peer !== this.peer) return null;
+		return getCallsConnectionInfo(report, peer.connectionState, peer.getConfiguration().iceServers ?? []);
 	}
 
 	public async connect(deviceId?: string): Promise<void> {
@@ -119,35 +136,44 @@ export class CallsMediaController {
 	}
 
 	private async acquireMicrophone(deviceId?: string): Promise<CallsMicrophone> {
-		const mediaRequest = navigator.mediaDevices.getUserMedia({
-			audio: {
-				deviceId: deviceId == null ? undefined : { exact: deviceId },
-				channelCount: { ideal: 1 }, echoCancellation: { ideal: true },
-				// RNNoise owns noise suppression. Preserve browser echo cancellation and gain control.
-				noiseSuppression: false, autoGainControl: { ideal: true },
-			},
+		const audio = {
+			deviceId: deviceId == null ? undefined : { exact: deviceId },
+			channelCount: { ideal: 1 }, echoCancellation: { ideal: true },
+			// Apply browser suppression only in WebRTC mode; echo cancellation stays enabled.
+			noiseSuppression: this.noiseSuppression === 'webrtc', autoGainControl: this.autoGainControl,
+		};
+		let pending = true;
+		const mediaRequest = navigator.mediaDevices.getUserMedia({ audio }).catch(error => {
+			if (pending && deviceId != null && error instanceof DOMException && error.name === 'OverconstrainedError' && (!('constraint' in error) || error.constraint === 'deviceId')) {
+				return navigator.mediaDevices.getUserMedia({ audio: { ...audio, deviceId: undefined } });
+			}
+			throw error;
 		});
 		const stream = await new Promise<MediaStream>((resolve, reject) => {
-			const timeout = window.setTimeout(() => {
-				if (this.cancelAcquisition === cancel) this.cancelAcquisition = null;
-				reject(new DOMException('Microphone permission is still pending', 'TimeoutError'));
-			}, 30_000);
-			const cancel = () => {
+			const finish = () => {
+				pending = false;
 				window.clearTimeout(timeout);
+				if (this.cancelAcquisition === cancel) this.cancelAcquisition = null;
+			};
+			const cancel = () => {
+				finish();
 				reject(new DOMException('Microphone acquisition cancelled', 'AbortError'));
 			};
+			const timeout = window.setTimeout(() => {
+				finish();
+				reject(new DOMException('Microphone permission is still pending', 'TimeoutError'));
+			}, 30_000);
 			this.cancelAcquisition = cancel;
 			void mediaRequest.then(value => {
-				window.clearTimeout(timeout);
-				if (this.cancelAcquisition !== cancel) {
+				if (!pending) {
 					for (const track of value.getTracks()) track.stop();
 					return;
 				}
-				this.cancelAcquisition = null;
+				finish();
 				resolve(value);
 			}, error => {
-				window.clearTimeout(timeout);
-				if (this.cancelAcquisition === cancel) this.cancelAcquisition = null;
+				if (!pending) return;
+				finish();
 				reject(error);
 			});
 		});
@@ -156,26 +182,31 @@ export class CallsMediaController {
 		if (this.muted || this.isClosed()) { track.stop(); throw new DOMException('Microphone acquisition cancelled', 'AbortError'); }
 		track.enabled = !this.muted;
 		const abort = new AbortController();
-		this.cancelAcquisition = () => { track.stop(); abort.abort(); };
+		const cancelProcessing = () => { track.stop(); abort.abort(); };
+		this.cancelAcquisition = cancelProcessing;
 		let processing: CallsNoiseSuppression | null = null;
 		try {
 			processing = await createCallsNoiseSuppression(stream, error => {
-				if (this.microphone?.track !== track) return;
+				if (this.microphone?.track !== track && this.cancelAcquisition !== cancelProcessing) return;
 				console.warn('[Calls] Noise suppression failed', error);
-				this.noiseSuppression = false;
-				this.videoCallbacks?.noiseSuppressionChanged?.(false);
-			}, abort.signal);
+				this.noiseSuppression = 'none';
+				this.videoCallbacks?.noiseSuppressionChanged?.('none');
+			}, abort.signal, { rnnoise: this.noiseSuppression === 'rnnoise', inputSensitivity: this.inputSensitivity, inputVolume: this.inputVolume, onLevel: (level, transmitting) => { if (this.microphone?.track === track) this.videoCallbacks?.inputLevel?.(level, transmitting && !this.muted); } });
 			abort.signal.throwIfAborted();
-			processing.setEnabled(this.noiseSuppression);
+			await track.applyConstraints({ noiseSuppression: this.noiseSuppression === 'webrtc', autoGainControl: this.autoGainControl });
+			await processing.setEnabled(this.noiseSuppression === 'rnnoise');
+			processing.setInputSensitivity(this.inputSensitivity);
+			processing.setInputVolume(this.inputVolume);
 		} catch (error) {
 			processing?.close();
 			processing = null;
 			if (abort.signal.aborted) throw new DOMException('Microphone acquisition cancelled', 'AbortError');
+			if (this.inputSensitivity > -100 || this.inputVolume !== 100) { track.stop(); throw error; }
 			console.warn('[Calls] Noise suppression unavailable; using unprocessed microphone', error);
-			this.noiseSuppression = false;
-			this.videoCallbacks?.noiseSuppressionChanged?.(false);
+			this.noiseSuppression = 'none';
+			this.videoCallbacks?.noiseSuppressionChanged?.('none');
 		} finally {
-			this.cancelAcquisition = null;
+			if (this.cancelAcquisition === cancelProcessing) this.cancelAcquisition = null;
 		}
 		return { track, processing };
 	}
@@ -257,15 +288,24 @@ export class CallsMediaController {
 			});
 			this.publications.add(result.publicationId);
 			await this.applyNegotiation(result.negotiation);
-			await this.waitUntilPublishing(peer);
 		}
-		for (const [source, video] of this.localVideos) {
+		for (const video of this.localVideos.values()) {
 			if (video.track.readyState === 'ended') continue;
 			video.publicationId = undefined;
-			await this.publishVideo(source, video);
+			await this.publishTrack(video.source, video);
+			if (video.audio != null && video.audio.track.readyState !== 'ended') {
+				video.audio.publicationId = undefined;
+				await this.publishTrack('screen', video.audio, video.publicationId);
+			}
 		}
 		const subscribed = await this.reconcileNow();
+		// SDP exchanges stay serialized, but receiving need not wait for the sender's transport.
+		if (this.localTrack != null || subscribed) {
+			await this.waitUntilConnected(peer);
+			this.setState('connected');
+		}
 		if (this.localTrack == null && !subscribed && this.peer === peer) this.setState('connected');
+		if (this.peer === peer) this.videoCallbacks?.ready?.();
 	}
 
 	public reconcile(): Promise<boolean> {
@@ -288,13 +328,24 @@ export class CallsMediaController {
 		await this.ensureCredential();
 		const authoritative = await misskeyApi('calls/media/reconcile', { roomId: this.roomId });
 		const authoritativeOwnIds = new Set(authoritative.publications.filter(publication => publication.participantId === this.participantId).map(publication => publication.id));
-		for (const [source, video] of this.localVideos) {
+		for (const [id, video] of this.localVideos) {
+			if (video.audio?.publicationId != null && !authoritativeOwnIds.has(video.audio.publicationId)) {
+				video.audio.track.stop();
+				await video.audio.transceiver?.sender.replaceTrack(null);
+				this.publications.delete(video.audio.publicationId);
+				video.audio = undefined;
+			}
 			if (video.publicationId == null || authoritativeOwnIds.has(video.publicationId)) continue;
 			video.track.stop();
-			this.localVideos.delete(source);
+			video.audio?.track.stop();
+			this.localVideos.delete(id);
 			this.publications.delete(video.publicationId);
-			this.videoCallbacks?.localTrack(source, null);
+			this.videoCallbacks?.localTrack(video.source, null, id);
 			await video.transceiver?.sender.replaceTrack(null);
+			if (video.audio != null) {
+				await video.audio.transceiver?.sender.replaceTrack(null);
+				if (video.audio.publicationId != null) this.publications.delete(video.audio.publicationId);
+			}
 		}
 		const authoritativeRemoteIds = new Set(authoritative.publications.filter(publication => publication.participantId !== this.participantId).map(publication => publication.id));
 		for (const publicationId of this.subscribedPublications) {
@@ -303,7 +354,7 @@ export class CallsMediaController {
 				this.receivedRemoteTracks.delete(publicationId);
 				for (const [mid, publication] of this.remotePublications) {
 					if (publication.id !== publicationId) continue;
-					this.peer.getTransceivers().find(transceiver => transceiver.mid === mid)?.receiver.track.stop();
+					// The SFU can reuse this receiver for the next publication; stop() is permanent.
 					this.remotePublications.delete(mid);
 				}
 				this.videoCallbacks?.remoteRemoved(publicationId);
@@ -367,53 +418,58 @@ export class CallsMediaController {
 		});
 	}
 
-	private async waitUntilPublishing(peer: RTCPeerConnection): Promise<void> {
+	private async waitUntilConnected(peer: RTCPeerConnection): Promise<void> {
 		const deadline = Date.now() + 10_000;
 		while (Date.now() < deadline) {
 			if (peer !== this.peer) throw new DOMException('Calls media operation was replaced', 'AbortError');
-			if (peer.connectionState === 'failed') throw new Error('Publisher connection failed before sending audio packets');
-			const report = await peer.getStats();
-			let outboundReady = false;
-			let transportReady = false;
-			report.forEach(value => {
-				if (value.type === 'outbound-rtp' && value.kind === 'audio' && (value.packetsSent ?? 0) > 0 && (value.bytesSent ?? 0) > 0) outboundReady = true;
-				if (value.type === 'transport' && value.dtlsState === 'connected') transportReady = true;
-			});
-			if (peer.connectionState === 'connected' && outboundReady && transportReady) return;
+			if (peer.connectionState === 'failed') throw new Error('Calls media connection failed');
+			if (peer.connectionState === 'connected') return;
 			await new Promise(resolve => window.setTimeout(resolve, 250));
 		}
-		throw new Error('Publisher is not actually sending audio packets');
+		throw new Error('Calls media connection timed out');
 	}
 
 	public async startVideo(source: CallsVideoSource, deviceId?: string, quality: CallsVideoQuality = { height: 720, frameRate: 30 }, previewStream?: MediaStream): Promise<void> {
-		if (this.role === 'listener' || this.isClosed() || this.peer == null || this.localVideos.has(source)) {
+		if (this.role === 'listener' || this.isClosed() || this.peer == null || (source === 'camera' && this.localVideos.has('camera'))) {
 			previewStream?.getTracks().forEach(track => track.stop());
 			return;
 		}
 		// Call directly from the click handler so screen capture retains user activation.
 		const stream = source === 'camera'
 			? previewStream ?? await captureCallsCamera(deviceId, quality)
-			: await navigator.mediaDevices.getDisplayMedia({ video: videoConstraints(quality), audio: false });
+			: await navigator.mediaDevices.getDisplayMedia({ video: videoConstraints(quality), audio: true });
 		const track = stream.getVideoTracks()[0];
-		for (const extra of stream.getTracks()) if (extra !== track) extra.stop();
-		if (this.isClosed() || this.peer == null) { track?.stop(); return; }
-		if (track == null) throw new DOMException('No video track', 'NotFoundError');
+		const audio = source === 'screen' ? stream.getAudioTracks()[0] : undefined;
+		for (const extra of stream.getTracks()) if (extra !== track && extra !== audio) extra.stop();
+		if (this.isClosed() || this.peer == null) { track?.stop(); audio?.stop(); return; }
+		if (track == null) { audio?.stop(); throw new DOMException('No video track', 'NotFoundError'); }
 		track.contentHint = source === 'screen' ? 'detail' : 'motion';
-		const video = { track };
-		this.localVideos.set(source, video);
-		this.videoCallbacks?.localTrack(source, track);
+		const id = source === 'camera' ? 'camera' : crypto.randomUUID();
+		const video: CallsLocalVideo = { source, track, audio: audio == null ? undefined : { track: audio } };
+		this.localVideos.set(id, video);
+		audio?.addEventListener('ended', () => {
+			const media = video.audio;
+			if (this.localVideos.get(id) !== video || media == null || media.track !== audio) return;
+			video.audio = undefined;
+			media.track.stop();
+			void this.enqueue(() => this.closePublishedTrack(media)).catch(error => this.videoCallbacks?.error(error));
+		}, { once: true });
+		this.videoCallbacks?.localTrack(source, track, id);
 		track.addEventListener('ended', () => {
-			if (this.localVideos.get(source)?.track === track) void this.stopVideo(source).catch(error => this.videoCallbacks?.error(error));
+			if (this.localVideos.get(id)?.track === track) void this.stopVideo(source, id).catch(error => this.videoCallbacks?.error(error));
 		}, { once: true });
 		try {
-			await this.enqueue(() => this.publishVideo(source, video));
+			await this.enqueue(async () => {
+				await this.publishTrack(source, video);
+				if (video.audio != null && this.localVideos.get(id) === video) await this.publishTrack('screen', video.audio, video.publicationId);
+			});
 		} catch (error) {
-			await this.stopVideo(source).catch(() => undefined);
+			await this.stopVideo(source, id).catch(() => undefined);
 			throw error;
 		}
 	}
 
-	private async publishVideo(source: CallsVideoSource, video: { track: MediaStreamTrack; publicationId?: string; transceiver?: RTCRtpTransceiver }): Promise<void> {
+	private async publishTrack(source: CallsVideoSource, video: CallsLocalTrack, screenPublicationId?: string): Promise<void> {
 		const peer = this.peer;
 		if (peer == null || this.isClosed() || video.track.readyState === 'ended') return;
 		await this.ensureCredential();
@@ -421,8 +477,8 @@ export class CallsMediaController {
 		video.transceiver = transceiver;
 		try {
 			// Keep screen/camera encoding consistent across browser and SFU renegotiations.
-			const codecs = RTCRtpSender.getCapabilities('video')?.codecs.filter(codec => ['video/vp8', 'video/rtx'].includes(codec.mimeType.toLowerCase()));
-			if (codecs?.some(codec => codec.mimeType.toLowerCase() === 'video/vp8') && typeof transceiver.setCodecPreferences === 'function') transceiver.setCodecPreferences(codecs);
+			const codecs = RTCRtpSender.getCapabilities(video.track.kind)?.codecs.filter(codec => (video.track.kind === 'audio' ? ['audio/opus'] : ['video/vp8', 'video/rtx']).includes(codec.mimeType.toLowerCase()));
+			if (codecs?.some(codec => codec.mimeType.toLowerCase() === (video.track.kind === 'audio' ? 'audio/opus' : 'video/vp8')) && typeof transceiver.setCodecPreferences === 'function') transceiver.setCodecPreferences(codecs);
 			const offer = await peer.createOffer();
 			await peer.setLocalDescription(offer);
 			await this.waitForIceGathering(peer);
@@ -430,7 +486,7 @@ export class CallsMediaController {
 			const result = await misskeyApi('calls/media/tracks/publish', {
 				roomId: this.roomId, participantId: this.participantId!, connectionId: this.connectionId,
 				generation: this.generation, operationId: crypto.randomUUID(), mediaCredential: this.mediaCredential!,
-				mediaSource: source, mid: transceiver.mid!, sessionDescription: { type: 'offer', sdp: peer.localDescription?.sdp ?? offer.sdp ?? '' },
+				mediaSource: source, screenPublicationId, mid: transceiver.mid!, sessionDescription: { type: 'offer', sdp: peer.localDescription?.sdp ?? offer.sdp ?? '' },
 			});
 			video.publicationId = result.publicationId;
 			this.publications.add(result.publicationId);
@@ -443,18 +499,19 @@ export class CallsMediaController {
 	}
 
 	public async setVideoQuality(source: CallsVideoSource, quality: CallsVideoQuality): Promise<void> {
-		const video = this.localVideos.get(source);
-		if (video == null || this.isClosed()) return;
+		if (this.isClosed()) return;
 		await this.enqueue(async () => {
-			if (this.isClosed() || this.localVideos.get(source) !== video) return;
-			await video.track.applyConstraints(videoConstraints(quality));
+			if (this.isClosed()) return;
+			for (const video of this.localVideos.values()) {
+				if (video.source === source) await video.track.applyConstraints(videoConstraints(quality));
+			}
 		});
 	}
 
-	public async switchCamera(deviceId: string, quality: CallsVideoQuality = { height: 720, frameRate: 30 }): Promise<void> {
+	public async switchCamera(deviceId: string | undefined, quality: CallsVideoQuality = { height: 720, frameRate: 30 }): Promise<void> {
 		const video = this.localVideos.get('camera');
 		if (video == null) return;
-		const stream = await navigator.mediaDevices.getUserMedia({ video: { ...videoConstraints(quality), deviceId: { exact: deviceId } }, audio: false });
+		const stream = await navigator.mediaDevices.getUserMedia({ video: { ...videoConstraints(quality), deviceId: deviceId == null ? undefined : { exact: deviceId } }, audio: false });
 		const track = stream.getVideoTracks()[0];
 		for (const extra of stream.getTracks()) if (extra !== track) extra.stop();
 		if (track == null) throw new DOMException('No video track', 'NotFoundError');
@@ -466,7 +523,7 @@ export class CallsMediaController {
 				video.track.stop();
 				video.track = track;
 				track.contentHint = 'motion';
-				this.videoCallbacks?.localTrack('camera', track);
+				this.videoCallbacks?.localTrack('camera', track, 'camera');
 				track.addEventListener('ended', () => {
 					if (video.track === track) void this.stopVideo('camera').catch(error => this.videoCallbacks?.error(error));
 				}, { once: true });
@@ -474,22 +531,33 @@ export class CallsMediaController {
 		} catch (error) { track.stop(); throw error; }
 	}
 
-	public async stopVideo(source: CallsVideoSource): Promise<void> {
-		const video = this.localVideos.get(source);
-		if (video == null) return;
-		video.track.stop();
-		this.localVideos.delete(source);
-		this.videoCallbacks?.localTrack(source, null);
+	public async stopVideo(source: CallsVideoSource, videoId?: string): Promise<void> {
+		const videos = [...this.localVideos].filter(([id, video]) => video.source === source && (videoId == null || id === videoId));
+		for (const [id, video] of videos) {
+			video.track.stop();
+			video.audio?.track.stop();
+			this.localVideos.delete(id);
+			this.videoCallbacks?.localTrack(source, null, id);
+		}
 		await this.enqueue(async () => {
-			await video.transceiver?.sender.replaceTrack(null);
-			if (video.publicationId == null || this.isClosed()) return;
-			await this.ensureCredential();
-			await misskeyApi('calls/media/tracks/close', {
-				roomId: this.roomId, participantId: this.participantId!, connectionId: this.connectionId,
-				generation: this.generation, operationId: crypto.randomUUID(), mediaCredential: this.mediaCredential!, publicationId: video.publicationId,
-			});
-			this.publications.delete(video.publicationId);
+			for (const [, video] of videos) {
+				for (const media of [video.audio, video]) {
+					if (media == null) continue;
+					await this.closePublishedTrack(media);
+				}
+			}
 		});
+	}
+
+	private async closePublishedTrack(media: CallsLocalTrack): Promise<void> {
+		await media.transceiver?.sender.replaceTrack(null);
+		if (media.publicationId == null || this.isClosed()) return;
+		await this.ensureCredential();
+		await misskeyApi('calls/media/tracks/close', {
+			roomId: this.roomId, participantId: this.participantId!, connectionId: this.connectionId,
+			generation: this.generation, operationId: crypto.randomUUID(), mediaCredential: this.mediaCredential!, publicationId: media.publicationId,
+		});
+		this.publications.delete(media.publicationId);
 	}
 
 	public async setMuted(muted: boolean): Promise<void> {
@@ -502,23 +570,56 @@ export class CallsMediaController {
 			this.microphone = null;
 			this.localTrack = null;
 			this.videoCallbacks?.microphoneTrack?.(null);
+			this.stopStats();
 			await this.enqueue(async () => { await this.microphoneSender?.replaceTrack(null); });
 		} else if (this.role !== 'listener' && this.canUseMicrophone && !this.isClosed()) {
 			try {
 				if (this.peer != null) await this.switchMicrophone(this.microphoneDeviceId);
 				if (this.localTrack == null) throw new DOMException('No audio track', 'NotFoundError');
+				if (this.peer?.connectionState === 'connected') this.startStats();
 			} catch (error) {
 				this.muted = true;
+				this.stopStats();
 				throw error;
 			}
 		}
 	}
 
-	public setNoiseSuppression(enabled: boolean): void {
-		if (this.noiseSuppression === enabled) return;
-		if (enabled && this.microphone != null && this.microphone.processing == null) throw new Error('RNNoise is unavailable');
-		this.microphone?.processing?.setEnabled(enabled);
-		this.noiseSuppression = enabled;
+	public async setNoiseSuppression(mode: CallsNoiseSuppressionMode): Promise<void> {
+		if (this.microphone == null) { this.noiseSuppression = mode; return; }
+		await this.enqueue(async () => {
+			if (this.noiseSuppression === mode || this.microphone == null) return;
+			if (mode === 'rnnoise' && this.microphone.processing == null) throw new Error('RNNoise is unavailable');
+			const previous = this.noiseSuppression;
+			await this.microphone.track.applyConstraints({ noiseSuppression: mode === 'webrtc', autoGainControl: this.autoGainControl });
+			try {
+				await this.microphone.processing?.setEnabled(mode === 'rnnoise');
+				this.noiseSuppression = mode;
+			} catch (error) {
+				await this.microphone.track.applyConstraints({ noiseSuppression: previous === 'webrtc', autoGainControl: this.autoGainControl });
+				throw error;
+			}
+		});
+	}
+
+	public async setAutoGainControl(enabled: boolean): Promise<void> {
+		if (this.microphone == null) { this.autoGainControl = enabled; return; }
+		await this.enqueue(async () => {
+			await this.microphone?.track.applyConstraints({ autoGainControl: enabled, noiseSuppression: this.noiseSuppression === 'webrtc' });
+			this.autoGainControl = enabled;
+		});
+	}
+
+	public setInputVolume(volume: number): void {
+		if (volume !== 100 && this.microphone != null && this.microphone.processing == null) throw new Error('Audio processing is unavailable');
+		this.inputVolume = volume;
+		this.microphone?.processing?.setInputVolume(volume);
+	}
+
+	public setInputSensitivity(threshold: number): void {
+		if (threshold > -100 && this.microphone != null && this.microphone.processing == null) throw new Error('Audio processing is unavailable');
+		this.inputSensitivity = threshold;
+		this.microphone?.processing?.setInputSensitivity(threshold);
 	}
 
 	public async switchMicrophone(deviceId?: string): Promise<void> {
@@ -543,7 +644,7 @@ export class CallsMediaController {
 				}
 				this.microphone = oldMicrophone;
 				this.localTrack = oldTrack;
-				oldMicrophone?.processing?.setEnabled(this.noiseSuppression);
+				await oldMicrophone?.processing?.setEnabled(this.noiseSuppression === 'rnnoise');
 				this.videoCallbacks?.microphoneTrack?.(oldTrack);
 				await this.microphoneSender?.replaceTrack(oldTrack);
 				throw error;
@@ -633,15 +734,24 @@ export class CallsMediaController {
 	}
 
 	private startStats(): void {
-		if (this.statsTimer != null) return;
+		// Only the local microphone needs speaking detection; listening needs no polling.
+		if (this.statsTimer != null || this.muted || this.localTrack == null || this.onStats == null) return;
+		this.lastStatsBytes = 0;
 		this.lastStatsAt = performance.now();
 		this.statsTimer = window.setInterval(() => void this.sampleStats(), 500);
 	}
 
+	private stopStats(): void {
+		if (this.statsTimer != null) window.clearInterval(this.statsTimer);
+		this.statsTimer = null;
+		this.speaking = false;
+	}
+
 	private async sampleStats(): Promise<void> {
-		if (this.peer == null) return;
+		if (this.peer == null || this.muted || this.localTrack == null) return;
 		const now = performance.now();
 		const report = await this.peer.getStats();
+		if (this.muted || this.isClosed()) return;
 		const normalized = normalizeCallsStats(report, this.lastStatsBytes, Math.max((now - this.lastStatsAt) / 1000, 0.001), { reason: this.reconnectReason, recoveryTimeMs: this.recoveryTimeMs });
 		this.lastStatsAt = now;
 		let bytes = 0;
@@ -663,11 +773,9 @@ export class CallsMediaController {
 	private cleanupPeer(stopTrack: boolean): void {
 		if (this.reconnectTimer != null) window.clearTimeout(this.reconnectTimer);
 		if (this.turnRefreshTimer != null) window.clearTimeout(this.turnRefreshTimer);
-		if (this.statsTimer != null) window.clearInterval(this.statsTimer);
+		this.stopStats();
 		this.reconnectTimer = null;
 		this.turnRefreshTimer = null;
-		this.statsTimer = null;
-		this.speaking = false;
 		this.cancelMicrophoneRequest();
 		this.peer?.close();
 		this.peer = null;
@@ -677,9 +785,10 @@ export class CallsMediaController {
 		this.remotePublications.clear();
 		this.receivedRemoteTracks.clear();
 		if (stopTrack) {
-			for (const [source, video] of this.localVideos) {
+			for (const [id, video] of this.localVideos) {
 				video.track.stop();
-				this.videoCallbacks?.localTrack(source, null);
+				video.audio?.track.stop();
+				this.videoCallbacks?.localTrack(video.source, null, id);
 			}
 			this.localVideos.clear();
 		}

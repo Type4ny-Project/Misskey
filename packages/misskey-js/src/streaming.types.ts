@@ -167,6 +167,16 @@ export type Channels = {
 		};
 		receives: null;
 	};
+	clip: {
+		params: {
+			clipId: string;
+		};
+		events: {
+			updated: () => void;
+			deleted: () => void;
+		};
+		receives: null;
+	};
 	drive: {
 		params: null;
 		events: {
@@ -326,6 +336,7 @@ export type Channels = {
 			mute: boolean;
 			speaking: boolean;
 			heartbeat: { connectionId: string; generation: number };
+			ready: { connectionId: string; generation: number };
 		};
 	};
 	callsRooms: {

@@ -13,12 +13,13 @@ Call `calls/capabilities` before joining. A 1.x client requires protocol major 1
 
 ## Command and event flow
 
-1. Join with `calls/rooms/join`, fetch `calls/rooms/show`, then subscribe to `callsRoom` using `{ "roomId": "..." }`.
+1. Join with `calls/rooms/join`, retain the returned provisional participant, fetch `calls/rooms/show`, then subscribe to `callsRoom` using `{ "roomId": "..." }`. Public snapshots and user Calls presence exclude participants whose media connection is not ready.
 2. Treat WebSocket events as the normal state path. Each event body contains a monotonically increasing `sequence`, authoritative `roomRevision`, and `occurredAt` timestamp. The subscribed channel identifies the room.
 3. Ignore an event whose sequence and room revision were already applied. On a forward gap, or when a lower sequence arrives with a newer room revision after Redis-state loss, fetch a snapshot and `calls/media/reconcile` before applying later events.
 4. Create a media session and retain its short-lived media credential. The credential is bound to instance, user, application, room, participant, connection generation, capability, expiry, and nonce.
 5. Publish, subscribe, or renegotiate over HTTPS. Apply an answer directly; when an offer or `requiresImmediateRenegotiation` is returned, create an answer and send it to `calls/media/renegotiate`.
-6. Close media and leave. A terminal room event or `revoked` event requires immediate local track stop and peer-connection teardown.
+6. After initial negotiation, wait for the peer connection to connect and remote audio playback to start. Send `ready` on `callsRoom` with `{ "connectionId": "...", "generation": 1 }`. An empty listening room needs no transport or remote playback. If autoplay is blocked, wait for successful user-initiated playback before sending `ready`. The server validates the current bound media session, then emits the participant `joined` event and includes the participant in public snapshots and presence. Each new media generation must send `ready`; repeated commands for the same generation are idempotent.
+7. Close media and leave. A terminal room event or `revoked` event requires immediate local track stop and peer-connection teardown.
 
 If a heartbeat detects lost live state, the server emits `revoked` with reason `stale-generation`. Tear down the old peer connection and create a new media session/generation before republishing or resubscribing. Other revoke reasons are terminal for the current access decision and must not be retried without rejoining or refreshing authorization.
 
@@ -49,7 +50,9 @@ Retry network failures, HTTP 429, and provider 5xx responses with bounded expone
 
 Canonical error categories are `invalid-request`, `authentication-required`, `access-denied`, `not-found`, `conflict`, `stale-revision`, `stale-generation`, `rate-limited`, `provider-unavailable`, and `terminal-room`. Error details must not contain secrets, raw SDP, ICE candidate addresses, or provider identifiers.
 
-The independent browser example is in `packages/calls-reference-client`; it imports only the public `misskey-js` package.
+Clients must implement the `ready` command to appear as participants. Reload existing clients after deploying this change.
+
+The independent browser example is in `packages/calls-reference-client`; it imports only the public `misskey-js` package. Its browser integration must call `confirmReady()` after completing transport and audio playback setup, including after recovery.
 
 ## Instance operation
 
@@ -72,3 +75,5 @@ Room owners can appoint or dismiss an active non-host participant through `calls
 Only the current host can transfer an open room to an active non-host participant through `calls/rooms/transfer-host` (`roomId`, `participantId`, `expectedRevision`). Ownership and both participant roles change in one transaction: the target becomes host and the previous host remains a speaker, so their later exit does not end the room. The target's moderator assignment and speaker request are cleared. Existing participants retain access to non-public rooms; follower visibility subsequently follows the new owner. A target who already owns an active personal room is rejected with `CALLS_ACTIVE_ATTACHMENT`. A `participant` event refreshes the room and participant snapshot, and the host timeout is renewed.
 
 Host transfer checks the target’s current Calls participation permission. Its moderation log records the original actor, target and committed revision. Repeating the same request with the original `expectedRevision` can resend notifications after a committed transfer without changing ownership again, provided the recorded target is still host. Clients refresh the committed state on an ambiguous failure and retry that notification once. The previous host receives a role update, and the new host’s participant update refreshes the room snapshot for viewers.
+
+A participant may publish multiple screen videos. To attach screen audio, publish `mediaSource: screen` with `screenPublicationId` referencing their current screen video publication. This publishes an audio track, and reconcile includes its `screenPublicationId` so receivers can control each share’s volume separately from microphone volume. Screen capture requests audio through the browser picker; only audio explicitly supplied by the browser is published. Stopping a share closes both of its tracks.

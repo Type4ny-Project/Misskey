@@ -57,7 +57,7 @@ const fixture = vi.hoisted(() => {
 	volumeGate: null as Promise<void> | null,
 	volumeStores: [] as Array<{ key: string; def: { participantVolumes: { where: string; default: Record<string, number> } }; s: { participantVolumes: Record<string, number> }; set: ReturnType<typeof vi.fn> }>,
 	remoteTrackCallbacks: [] as Array<(track: MediaStreamTrack, publication: CallsRemotePublication) => void>,
-	controllers: [] as Array<{ connectionIdentity: { connectionId: string; generation: number }; replaceExisting: boolean; localTrack: { enabled: boolean } | null; setMuted: ReturnType<typeof vi.fn>; switchMicrophone: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; startVideo: ReturnType<typeof vi.fn>; stopVideo: ReturnType<typeof vi.fn>; setVideoQuality: ReturnType<typeof vi.fn>; setAutoGainControl: ReturnType<typeof vi.fn>; setNoiseSuppression: ReturnType<typeof vi.fn>; setInputVolume: ReturnType<typeof vi.fn>; setInputSensitivity: ReturnType<typeof vi.fn> }>,
+	controllers: [] as Array<{ connectionIdentity: { connectionId: string; generation: number }; replaceExisting: boolean; localTrack: { enabled: boolean } | null; setMuted: ReturnType<typeof vi.fn>; setRole: ReturnType<typeof vi.fn>; switchMicrophone: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; startVideo: ReturnType<typeof vi.fn>; stopVideo: ReturnType<typeof vi.fn>; setVideoQuality: ReturnType<typeof vi.fn>; setAutoGainControl: ReturnType<typeof vi.fn>; setNoiseSuppression: ReturnType<typeof vi.fn>; setInputVolume: ReturnType<typeof vi.fn>; setInputSensitivity: ReturnType<typeof vi.fn> }>,
 	});
 });
 
@@ -146,7 +146,8 @@ vi.mock('@/utility/calls-media.js', () => ({
 			this.onState('connected');
 			this.callbacks?.ready?.();
 		});
-		public setMuted = vi.fn();
+		public setMuted = vi.fn().mockResolvedValue(undefined);
+		public setRole = vi.fn();
 		constructor(_roomId: string, _role: string, private onState: (state: string) => void, onRemoteTrack: typeof fixture.remoteTrackCallbacks[number], _onStats: unknown, previousConnection?: { connectionId: string; generation: number }, public replaceExisting = false, private callbacks?: { ready?: () => void }) {
 			this.connectionIdentity = previousConnection ?? { connectionId: `device-${fixture.controllers.length}`, generation: 1 };
 			fixture.controllers.push(this);
@@ -440,18 +441,39 @@ describe('Calls session device handoff', () => {
 		expect(session.microphones.value).toEqual([]);
 		expect(session.muted.value).toBe(true);
 		expect(fixture.setMuted).toHaveBeenCalledWith(true);
-		fixture.controllers[0].switchMicrophone.mockRejectedValueOnce(new DOMException('No microphone', 'NotFoundError'));
+		fixture.controllers[0].setMuted.mockClear().mockRejectedValueOnce(new DOMException('No microphone', 'NotFoundError'));
 		await session.toggleMute();
 		expect(session.muted.value).toBe(true);
 		expect(session.isActive.value).toBe(true);
 		expect(fixture.alert).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
 		await session.toggleMute();
-		expect(fixture.controllers[0].switchMicrophone).toHaveBeenCalledTimes(2);
+		expect(fixture.controllers[0].setMuted.mock.calls).toEqual([[false], [false]]);
 		expect(session.muted.value).toBe(false);
 		expect(fixture.setMuted).toHaveBeenLastCalledWith(false);
 	});
 
-	test('adjusts only the selected user audio and retains volume for replacement tracks', async () => {
+	test('waits for capture to resume before announcing unmute and ignores repeated clicks', async () => {
+		fixture.role = 'host';
+		await session.join('room-a', false);
+		fixture.setMuted.mockClear();
+		let resumeCapture!: () => void;
+		fixture.controllers[0].setMuted.mockClear().mockImplementationOnce(() => new Promise<void>(resolve => { resumeCapture = resolve; }));
+		const unmuting = session.toggleMute();
+		await session.toggleMute();
+		expect(fixture.controllers[0].setMuted).toHaveBeenCalledOnce();
+		expect(session.muted.value).toBe(true);
+		expect(fixture.setMuted).not.toHaveBeenCalled();
+		resumeCapture();
+		await unmuting;
+		expect(session.muted.value).toBe(false);
+		expect(fixture.setMuted).toHaveBeenLastCalledWith(false);
+		await session.toggleMute();
+		expect(fixture.controllers[0].setMuted).toHaveBeenLastCalledWith(true);
+		expect(session.muted.value).toBe(true);
+		expect(fixture.setMuted).toHaveBeenLastCalledWith(true);
+	});
+
+	test('adjusts only the selected user audio, retains volume for replacement tracks and clears it on leaving', async () => {
 		const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
 		const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
 		try {
@@ -1047,14 +1069,18 @@ describe('Calls session device handoff', () => {
 		expect(session.replacedRoomId.value).toBeNull();
 	});
 
-	test('a listener receiving the host reconnects media and can end the room', async () => {
+	test.each(['host', 'speaker'])('a listener promoted to %s keeps media connected and muted', async role => {
 		await session.join('room-a', false);
 		const connection = fixture.connections[fixture.connections.length - 1];
-		connection.participants.value = connection.participants.value.map(participant => ({ ...participant, role: 'host' }));
-		await vi.waitFor(() => expect(fixture.controllers).toHaveLength(2));
-		expect(session.isHost.value).toBe(true);
+		connection.participants.value = connection.participants.value.map(participant => ({ ...participant, role }));
+		await nextTick();
+		expect(fixture.controllers).toHaveLength(1);
+		expect(fixture.controllers[0].close).not.toHaveBeenCalled();
+		expect(fixture.controllers[0].setRole).toHaveBeenCalledWith(role);
+		expect(session.muted.value).toBe(true);
+		expect(session.isHost.value).toBe(role === 'host');
 		await session.leave();
-		expect(fixture.api).toHaveBeenCalledWith('calls/rooms/end', expect.objectContaining({ roomId: 'room-a' }));
+		expect(fixture.api).toHaveBeenCalledWith(role === 'host' ? 'calls/rooms/end' : 'calls/rooms/leave', expect.objectContaining({ roomId: 'room-a' }));
 	});
 
 	test('the previous host leaves without ending the room after transfer', async () => {

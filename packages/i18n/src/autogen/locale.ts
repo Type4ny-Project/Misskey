@@ -10732,7 +10732,7 @@ export interface Locale extends ILocale {
          */
         "everyoneCanSpeak": string;
         /**
-         * ホストが許可したユーザーのみ
+         * ホストまたはVCモデレーターが許可したユーザーのみ
          */
         "approvedSpeakersOnly": string;
         /**
@@ -10995,7 +10995,7 @@ export interface Locale extends ILocale {
          */
         "stageCall": string;
         /**
-         * ホストが発言できる参加者を管理します。
+         * ホストとVCモデレーターが発言できる参加者を管理します。
          */
         "stageCallDescription": string;
         /**
@@ -15132,6 +15132,20 @@ export interface Locale extends ILocale {
          * エラーが発生しました
          */
         "unknownError": string;
+    };
+    "_userStats": {
+        /**
+         * 平均ノート数
+         */
+        "averageNotesPerDay": string;
+        /**
+         * {count} ノート/日
+         */
+        "notesPerDay": ParameterizedString<"count">;
+        /**
+         * 登録以来のノート数を経過日数（切り上げ）で割った平均です。
+         */
+        "sinceRegistration": string;
     };
     /**
      * リアクション候補

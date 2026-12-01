@@ -39,6 +39,8 @@ export class CallsMediaController {
 	public localTrack: MediaStreamTrack | null = null;
 	private microphone: CallsMicrophone | null = null;
 	private peer: RTCPeerConnection | null = null;
+	private microphoneSender: RTCRtpSender | null = null;
+	private microphoneDeviceId: string | undefined;
 	private localVideos = new Map<string, CallsLocalVideo>();
 	private remotePublications = new Map<string, CallsRemotePublication>();
 	private receivedRemoteTracks = new Map<string, MediaStreamTrack>();
@@ -103,13 +105,14 @@ export class CallsMediaController {
 	}
 
 	public async connect(deviceId?: string): Promise<void> {
+		this.microphoneDeviceId = deviceId;
 		const capabilities = detectCallsMediaCapabilities();
 		if (!capabilities.secureContext || !capabilities.peerConnection || !capabilities.transceiver) {
 			this.fail('unsupported');
 			return;
 		}
 		try {
-			if (this.role !== 'listener' && this.canUseMicrophone && capabilities.getUserMedia) {
+			if (this.role !== 'listener' && this.canUseMicrophone && !this.muted && capabilities.getUserMedia) {
 				this.setState('acquiring-media');
 				try {
 					const microphone = await this.acquireMicrophone(deviceId);
@@ -176,7 +179,7 @@ export class CallsMediaController {
 		});
 		const track = stream.getAudioTracks()[0];
 		if (track == null) throw new DOMException('No audio track', 'NotFoundError');
-		if (this.isClosed()) { track.stop(); throw new DOMException('Call ended', 'AbortError'); }
+		if (this.muted || this.isClosed()) { track.stop(); throw new DOMException('Microphone acquisition cancelled', 'AbortError'); }
 		track.enabled = !this.muted;
 		const abort = new AbortController();
 		const cancelProcessing = () => { track.stop(); abort.abort(); };
@@ -211,7 +214,8 @@ export class CallsMediaController {
 	private useMicrophone(microphone: CallsMicrophone): void {
 		this.microphone = microphone;
 		this.localTrack = microphone.processing?.track ?? microphone.track;
-		this.setMuted(this.muted);
+		this.localTrack.enabled = !this.muted;
+		microphone.track.enabled = !this.muted;
 		this.videoCallbacks?.microphoneTrack?.(this.localTrack);
 		microphone.track.addEventListener('ended', () => {
 			if (this.microphone === microphone) void this.recoverFromDeviceLoss();
@@ -260,6 +264,7 @@ export class CallsMediaController {
 		});
 
 		const sendTransceiver = peer.addTransceiver('audio', { direction: this.localTrack == null ? 'recvonly' : 'sendrecv' });
+		this.microphoneSender = this.localTrack == null ? null : sendTransceiver.sender;
 		const capabilities = RTCRtpReceiver.getCapabilities('audio');
 		if (capabilities != null && typeof sendTransceiver.setCodecPreferences === 'function') {
 			sendTransceiver.setCodecPreferences(preferOpus(capabilities.codecs));
@@ -270,19 +275,7 @@ export class CallsMediaController {
 		if (session.sessionDescription != null) await peer.setRemoteDescription(session.sessionDescription);
 
 		if (this.localTrack != null) {
-			await this.ensureCredential();
-			this.setState('negotiating');
-			const offer = await peer.createOffer();
-			await peer.setLocalDescription(offer);
-			await this.waitForIceGathering(peer);
-			const result = await misskeyApi('calls/media/tracks/publish', {
-				roomId: this.roomId, connectionId: this.connectionId, generation: this.generation,
-				operationId: crypto.randomUUID(),
-				participantId: this.participantId!, mediaCredential: this.mediaCredential!,
-				mid: sendTransceiver.mid ?? '0', sessionDescription: { type: 'offer', sdp: peer.localDescription?.sdp ?? offer.sdp ?? '' },
-			});
-			this.publications.add(result.publicationId);
-			await this.applyNegotiation(result.negotiation);
+			await this.publishMicrophone(peer, sendTransceiver);
 		}
 		for (const video of this.localVideos.values()) {
 			if (video.track.readyState === 'ended') continue;
@@ -301,6 +294,23 @@ export class CallsMediaController {
 		}
 		if (this.localTrack == null && !subscribed && this.peer === peer) this.setState('connected');
 		if (this.peer === peer) this.videoCallbacks?.ready?.();
+	}
+
+	private async publishMicrophone(peer: RTCPeerConnection, transceiver: RTCRtpTransceiver): Promise<void> {
+		await this.ensureCredential();
+		this.setState('negotiating');
+		const offer = await peer.createOffer();
+		await peer.setLocalDescription(offer);
+		await this.waitForIceGathering(peer);
+		const result = await misskeyApi('calls/media/tracks/publish', {
+			roomId: this.roomId, connectionId: this.connectionId, generation: this.generation,
+			operationId: crypto.randomUUID(),
+			participantId: this.participantId!, mediaCredential: this.mediaCredential!,
+			mid: transceiver.mid ?? '0', sessionDescription: { type: 'offer', sdp: peer.localDescription?.sdp ?? offer.sdp ?? '' },
+		});
+		this.publications.add(result.publicationId);
+		await this.applyNegotiation(result.negotiation);
+		await this.waitUntilPublishing(peer);
 	}
 
 	public reconcile(): Promise<boolean> {
@@ -544,6 +554,12 @@ export class CallsMediaController {
 		});
 	}
 
+	public setRole(role: 'host' | 'speaker'): void {
+		this.role = role;
+		// Refresh the listener credential before publishing with the new role.
+		this.credentialExpiresAt = 0;
+	}
+
 	private async closePublishedTrack(media: CallsLocalTrack): Promise<void> {
 		await media.transceiver?.sender.replaceTrack(null);
 		if (media.publicationId == null || this.isClosed()) return;
@@ -555,13 +571,29 @@ export class CallsMediaController {
 		this.publications.delete(media.publicationId);
 	}
 
-	public setMuted(muted: boolean): void {
+	public async setMuted(muted: boolean): Promise<void> {
+		if (this.muted === muted) return;
 		this.muted = muted;
-		if (this.localTrack != null) this.localTrack.enabled = !muted;
-		if (this.microphone != null) this.microphone.track.enabled = !muted;
-		this.microphone?.processing?.setMuted(muted);
-		if (muted) this.stopStats();
-		else if (this.peer?.connectionState === 'connected') this.startStats();
+		if (muted) {
+			this.cancelMicrophoneRequest();
+			this.microphone?.processing?.close();
+			this.microphone?.track.stop();
+			this.microphone = null;
+			this.localTrack = null;
+			this.videoCallbacks?.microphoneTrack?.(null);
+			this.stopStats();
+			await this.enqueue(async () => { await this.microphoneSender?.replaceTrack(null); });
+		} else if (this.role !== 'listener' && this.canUseMicrophone && !this.isClosed()) {
+			try {
+				if (this.peer != null) await this.switchMicrophone(this.microphoneDeviceId);
+				if (this.localTrack == null) throw new DOMException('No audio track', 'NotFoundError');
+				if (this.peer?.connectionState === 'connected') this.startStats();
+			} catch (error) {
+				this.muted = true;
+				this.stopStats();
+				throw error;
+			}
+		}
 	}
 
 	public async setNoiseSuppression(mode: CallsNoiseSuppressionMode): Promise<void> {
@@ -602,35 +634,48 @@ export class CallsMediaController {
 	}
 
 	public async switchMicrophone(deviceId?: string): Promise<void> {
-		if (!this.canUseMicrophone) return;
-		const oldTrack = this.localTrack;
-		const oldMicrophone = this.microphone;
-		const microphone = await this.acquireMicrophone(deviceId);
-		if (this.isClosed()) { microphone.processing?.close(); microphone.track.stop(); return; }
-		this.useMicrophone(microphone);
-		if (oldTrack == null && this.peer != null) {
-			await this.enqueue(() => this.createConnection());
-			return;
-		}
-		const sender = this.peer?.getSenders().find(item => item.track?.kind === 'audio');
-		try {
-			await sender?.replaceTrack(this.localTrack);
-		} catch (error) {
-			microphone.processing?.close();
-			microphone.track.stop();
-			this.microphone = oldMicrophone;
-			this.localTrack = oldTrack;
-			await oldMicrophone?.processing?.setEnabled(this.noiseSuppression === 'rnnoise');
-			this.setMuted(this.muted);
-			this.videoCallbacks?.microphoneTrack?.(oldTrack);
-			throw error;
-		}
-		oldMicrophone?.processing?.close();
-		oldMicrophone?.track.stop();
+		this.microphoneDeviceId = deviceId;
+		await this.enqueue(async () => {
+			if (this.muted || this.role === 'listener' || !this.canUseMicrophone || this.isClosed()) return;
+			const oldTrack = this.localTrack;
+			const oldMicrophone = this.microphone;
+			const microphone = await this.acquireMicrophone(deviceId);
+			if (this.muted || this.isClosed()) { microphone.processing?.close(); microphone.track.stop(); return; }
+			this.useMicrophone(microphone);
+			try {
+				if (oldTrack == null && this.peer != null) {
+					const peer = this.peer;
+					const transceiver = peer.getTransceivers()[0];
+					transceiver.direction = 'sendrecv';
+					this.microphoneSender = transceiver.sender;
+					await transceiver.sender.replaceTrack(this.localTrack);
+					await this.publishMicrophone(peer, transceiver);
+					this.setState('connected');
+				} else {
+					await this.microphoneSender?.replaceTrack(this.localTrack);
+				}
+			} catch (error) {
+				microphone.processing?.close();
+				microphone.track.stop();
+				if (this.muted || this.isClosed()) {
+					oldMicrophone?.processing?.close();
+					oldMicrophone?.track.stop();
+					throw error;
+				}
+				this.microphone = oldMicrophone;
+				this.localTrack = oldTrack;
+				await oldMicrophone?.processing?.setEnabled(this.noiseSuppression === 'rnnoise');
+				this.videoCallbacks?.microphoneTrack?.(oldTrack);
+				await this.microphoneSender?.replaceTrack(oldTrack);
+				throw error;
+			}
+			oldMicrophone?.processing?.close();
+			oldMicrophone?.track.stop();
+		});
 	}
 
 	private async recoverFromDeviceLoss(): Promise<void> {
-		if (this.role === 'listener' || !this.canUseMicrophone || this.state === 'leaving' || this.state === 'closed') return;
+		if (this.muted || this.role === 'listener' || !this.canUseMicrophone || this.isClosed()) return;
 		try {
 			await this.switchMicrophone();
 			this.scheduleReconnect('failed');
@@ -754,6 +799,7 @@ export class CallsMediaController {
 		this.cancelMicrophoneRequest();
 		this.peer?.close();
 		this.peer = null;
+		this.microphoneSender = null;
 		this.subscribedPublications.clear();
 		for (const publication of this.remotePublications.values()) this.videoCallbacks?.remoteRemoved(publication.id);
 		this.remotePublications.clear();

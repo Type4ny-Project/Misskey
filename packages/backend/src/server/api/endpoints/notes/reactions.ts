@@ -13,6 +13,7 @@ import { NoteEntityService } from '@/core/entities/NoteEntityService.js';
 import { DI } from '@/di-symbols.js';
 import { QueryService } from '@/core/QueryService.js';
 import { GetterService } from '@/server/api/GetterService.js';
+import { CacheService } from '@/core/CacheService.js';
 import { ApiError } from '../../error.js';
 
 export const meta = {
@@ -63,6 +64,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		private noteEntityService: NoteEntityService,
 		private queryService: QueryService,
 		private getterService: GetterService,
+		private cacheService: CacheService,
 	) {
 		super(meta, paramDef, async (ps, me) => {
 			const note = await this.getterService.getNote(ps.noteId).catch(err => {
@@ -85,6 +87,13 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				const suffix = '@.:';
 				const type = ps.type.endsWith(suffix) ? ps.type.slice(0, ps.type.length - suffix.length) + ':' : ps.type;
 				query.andWhere('reaction.reaction = :type', { type });
+			}
+
+			if (me) {
+				const mutedUserIds = [...await this.cacheService.userMutingsCache.fetch(me.id)].filter(id => id !== me.id);
+				if (mutedUserIds.length > 0) {
+					query.andWhere('reaction.userId NOT IN (:...mutedUserIds)', { mutedUserIds });
+				}
 			}
 
 			const reactions = await query.limit(ps.limit).getMany();

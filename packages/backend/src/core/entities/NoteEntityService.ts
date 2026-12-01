@@ -19,6 +19,7 @@ import { shouldHideNoteByTime } from '@/misc/should-hide-note-by-time.js';
 import { isQuotePacked, isRenotePacked } from '@/misc/is-renote.js';
 import { ReactionsBufferingService } from '@/core/ReactionsBufferingService.js';
 import { CacheService } from '@/core/CacheService.js';
+import { hiddenReactionsFromPairs, reactionPairsCoverCounts, subtractUserReactions, type MutedReactionExclusion } from '@/misc/hide-muted-user-reactions.js';
 import type { OnModuleInit } from '@nestjs/common';
 import type { CustomEmojiService } from '../CustomEmojiService.js';
 import type { ReactionService } from '../ReactionService.js';
@@ -47,6 +48,22 @@ function getAppearNoteIds(notes: MiNote[]): Set<string> {
 		}
 	}
 	return appearNoteIds;
+}
+
+function collectLoadedNotes(notes: readonly MiNote[]): MiNote[] {
+	const byId = new Map<MiNote['id'], MiNote>();
+	const visit = (note: MiNote | null | undefined): void => {
+		if (note == null || byId.has(note.id)) return;
+		byId.set(note.id, note);
+		visit(note.renote);
+		visit(note.reply);
+	};
+	for (const note of notes) visit(note);
+	return [...byId.values()];
+}
+
+function reactionPairsOf(note: MiNote, bufferedPairs: readonly (readonly [string, string])[] | undefined): string[] {
+	return (note.reactionAndUserPairCache ?? []).concat((bufferedPairs ?? []).map(pair => pair.join('/')));
 }
 
 async function nullIfEntityNotFound<T>(promise: Promise<T>): Promise<T | null> {
@@ -389,6 +406,99 @@ export class NoteEntityService implements OnModuleInit {
 	}
 
 	@bindThis
+	private async loadMutedReactionKeys(noteIds: MiNote['id'][], mutedUserIds: ReadonlySet<string>): Promise<Map<MiNote['id'], string[]>> {
+		const result = new Map<MiNote['id'], string[]>();
+		if (noteIds.length === 0 || mutedUserIds.size === 0) return result;
+
+		const rows = await this.noteReactionsRepository.find({
+			where: {
+				noteId: In(noteIds),
+				userId: In([...mutedUserIds]),
+			},
+			select: {
+				noteId: true,
+				reaction: true,
+			},
+		});
+
+		for (const row of rows) {
+			const key = this.reactionService.convertLegacyReaction(row.reaction);
+			const list = result.get(row.noteId);
+			if (list) {
+				list.push(key);
+			} else {
+				result.set(row.noteId, [key]);
+			}
+		}
+
+		return result;
+	}
+
+	/**
+	 * 閲覧者がミュートしているユーザーのリアクションを、その閲覧者向けの件数から除く。
+	 * ミュート集合は userMutingsCache を使い、ペアキャッシュが全件数を覆うノートには追加クエリを出さない。
+	 */
+	@bindThis
+	private async prepareMutedReactionExclusion(
+		notes: readonly MiNote[],
+		meId: MiUser['id'],
+		bufferedReactions: Map<MiNote['id'], { deltas: Record<string, number>; pairs: ([MiUser['id'], string])[] }> | null,
+	): Promise<MutedReactionExclusion> {
+		const cached = await this.cacheService.userMutingsCache.fetch(meId);
+		const mutedUserIds = new Set([...cached].filter(id => id !== meId));
+		const queried = new Map<string, readonly string[]>();
+		if (mutedUserIds.size === 0) return { mutedUserIds, queried };
+
+		const needQuery: MiNote['id'][] = [];
+		for (const note of notes) {
+			const merged = this.reactionService.convertLegacyReactions(this.reactionsBufferingService.mergeReactions(note.reactions, bufferedReactions?.get(note.id)?.deltas ?? {}));
+			const pairs = reactionPairsOf(note, bufferedReactions?.get(note.id)?.pairs);
+			if (!reactionPairsCoverCounts(merged, new Set(pairs).size)) {
+				needQuery.push(note.id);
+			}
+		}
+
+		if (needQuery.length > 0) {
+			const loaded = await this.loadMutedReactionKeys(needQuery, mutedUserIds);
+			for (const id of needQuery) {
+				queried.set(id, loaded.get(id) ?? []);
+			}
+		}
+
+		return { mutedUserIds, queried };
+	}
+
+	@bindThis
+	private async applyMutedReactionExclusion(
+		noteId: MiNote['id'],
+		reactions: MiNote['reactions'],
+		pairs: readonly string[],
+		meId: MiUser['id'] | null,
+		exclusion?: MutedReactionExclusion,
+	): Promise<MiNote['reactions']> {
+		if (meId == null || Object.keys(reactions).length === 0) return reactions;
+
+		const prepared = exclusion ?? await this.prepareMutedReactionExclusion([{
+			id: noteId,
+			reactions,
+			reactionAndUserPairCache: [...pairs],
+		} as MiNote], meId, null);
+		if (prepared.mutedUserIds.size === 0) return reactions;
+
+		let hidden: readonly string[];
+		if (prepared.queried.has(noteId)) {
+			hidden = prepared.queried.get(noteId) ?? [];
+		} else if (reactionPairsCoverCounts(reactions, new Set(pairs).size)) {
+			hidden = hiddenReactionsFromPairs(pairs, prepared.mutedUserIds, meId, reaction => this.reactionService.convertLegacyReaction(reaction));
+		} else {
+			const loaded = await this.loadMutedReactionKeys([noteId], prepared.mutedUserIds);
+			hidden = loaded.get(noteId) ?? [];
+		}
+
+		return subtractUserReactions(reactions, hidden);
+	}
+
+	@bindThis
 	public async pack(
 		src: MiNote['id'] | MiNote,
 		me?: { id: MiUser['id'] } | null | undefined,
@@ -400,7 +510,8 @@ export class NoteEntityService implements OnModuleInit {
 				bufferedReactions: Map<MiNote['id'], { deltas: Record<string, number>; pairs: ([MiUser['id'], string])[] }> | null;
 				myReactions: Map<MiNote['id'], string | null>;
 				packedFiles: Map<MiNote['fileIds'][number], Packed<'DriveFile'> | null>;
-				packedUsers: Map<MiUser['id'], Packed<'UserLite'>>
+				packedUsers: Map<MiUser['id'], Packed<'UserLite'>>;
+				mutedReactionExclusion?: MutedReactionExclusion;
 			};
 		},
 	): Promise<Packed<'Note'>> {
@@ -422,6 +533,7 @@ export class NoteEntityService implements OnModuleInit {
 		const reactions = this.reactionService.convertLegacyReactions(this.reactionsBufferingService.mergeReactions(note.reactions, bufferedReactions.deltas ?? {}));
 
 		const reactionAndUserPairCache = note.reactionAndUserPairCache.concat(bufferedReactions.pairs.map(x => x.join('/')));
+		const visibleReactions = await this.applyMutedReactionExclusion(note.id, reactions, reactionAndUserPairCache, meId, opts._hint_?.mutedReactionExclusion);
 
 		let text = note.text;
 
@@ -435,7 +547,7 @@ export class NoteEntityService implements OnModuleInit {
 				: await this.channelsRepository.findOneBy({ id: note.channelId })
 			: null;
 
-		const reactionEmojiNames = Object.keys(reactions)
+		const reactionEmojiNames = Object.keys(visibleReactions)
 			.filter(x => x.startsWith(':') && x.includes('@') && !x.includes('@.')) // リモートカスタム絵文字のみ
 			.map(x => this.reactionService.decodeReaction(x).reaction.replaceAll(':', ''));
 		const packedFiles = options?._hint_?.packedFiles;
@@ -457,8 +569,8 @@ export class NoteEntityService implements OnModuleInit {
 			visibleUserIds: note.visibility === 'specified' ? note.visibleUserIds : undefined,
 			renoteCount: note.renoteCount,
 			repliesCount: note.repliesCount,
-			reactionCount: Object.values(reactions).reduce((a, b) => a + b, 0),
-			reactions: reactions,
+			reactionCount: Object.values(visibleReactions).reduce((a, b) => a + b, 0),
+			reactions: visibleReactions,
 			reactionEmojis: this.customEmojiService.populateEmojis(reactionEmojiNames, host),
 			reactionAndUserPairCache: opts.withReactionAndUserPairCache ? reactionAndUserPairCache : undefined,
 			emojis: host != null ? this.customEmojiService.populateEmojis(note.emojis, host) : undefined,
@@ -602,6 +714,9 @@ export class NoteEntityService implements OnModuleInit {
 		];
 		const packedUsers = await this.userEntityService.packMany(users, me)
 			.then(users => new Map(users.map(u => [u.id, u])));
+		const mutedReactionExclusion = meId != null
+			? await this.prepareMutedReactionExclusion(collectLoadedNotes(notes), meId, bufferedReactions)
+			: undefined;
 
 		return await Promise.all(notes.map(n => this.pack(n, me, {
 			...options,
@@ -610,6 +725,7 @@ export class NoteEntityService implements OnModuleInit {
 				myReactions: myReactionsMap,
 				packedFiles,
 				packedUsers,
+				mutedReactionExclusion,
 			},
 		})));
 	}
@@ -681,22 +797,26 @@ export class NoteEntityService implements OnModuleInit {
 		}
 
 		const bufferedReactionsMap = this.meta.enableReactionsBuffering ? await this.reactionsBufferingService.getMany(noteIds) : null;
+		const mutedReactionExclusion = meId != null
+			? await this.prepareMutedReactionExclusion(notes, meId, bufferedReactionsMap)
+			: undefined;
 
 		const packings = notes.map(note => {
 			const bufferedReactions = bufferedReactionsMap?.get(note.id);
-			//const reactionAndUserPairCache = note.reactionAndUserPairCache.concat(bufferedReactions.pairs.map(x => x.join('/')));
-
 			const reactions = this.reactionService.convertLegacyReactions(this.reactionsBufferingService.mergeReactions(note.reactions, bufferedReactions?.deltas ?? {}));
+			const pairs = reactionPairsOf(note, bufferedReactions?.pairs);
 
-			const reactionEmojiNames = Object.keys(reactions)
-				.filter(x => x.startsWith(':') && x.includes('@') && !x.includes('@.')) // リモートカスタム絵文字のみ
-				.map(x => this.reactionService.decodeReaction(x).reaction.replaceAll(':', ''));
+			return this.applyMutedReactionExclusion(note.id, reactions, pairs, meId, mutedReactionExclusion).then(visibleReactions => {
+				const reactionEmojiNames = Object.keys(visibleReactions)
+					.filter(x => x.startsWith(':') && x.includes('@') && !x.includes('@.')) // リモートカスタム絵文字のみ
+					.map(x => this.reactionService.decodeReaction(x).reaction.replaceAll(':', ''));
 
-			return this.customEmojiService.populateEmojis(reactionEmojiNames, note.userHost).then(reactionEmojis => ({
-				id: note.id,
-				reactions,
-				reactionEmojis,
-			}));
+				return this.customEmojiService.populateEmojis(reactionEmojiNames, note.userHost).then(reactionEmojis => ({
+					id: note.id,
+					reactions: visibleReactions,
+					reactionEmojis,
+				}));
+			});
 		});
 
 		return await Promise.all(packings);

@@ -16,6 +16,7 @@ import type { GlobalEvents, StreamEventEmitter } from '@/core/GlobalEventService
 import { MiFollowing, MiUserProfile } from '@/models/_.js';
 import type { MiMeta } from '@/models/_.js';
 import { CacheService } from '@/core/CacheService.js';
+import { shouldHideMutedUserReactionEvent } from '@/misc/hide-muted-user-reactions.js';
 import { bindThis } from '@/decorators.js';
 import { NotificationService } from '@/core/NotificationService.js';
 import type { MiAccessToken } from '@/models/AccessToken.js';
@@ -249,6 +250,14 @@ export default class Connection {
 
 		// TODO: ugcVisibilityForVisitor が local の場合の扱いを NoteEntityService.shouldHideNote と揃える
 		if (this.user == null && this.meta.ugcVisibilityForVisitor === 'none') return;
+
+		// ミュートした本人にだけ、その人のリアクション増減を流さない。自分のリアクションは残す。
+		if (shouldHideMutedUserReactionEvent({
+			type: data.type,
+			reactorUserId: data.type === 'reacted' || data.type === 'unreacted' ? data.body.body?.userId : null,
+			viewerUserId: this.user?.id,
+			mutedUserIds: this.userIdsWhoMeMuting,
+		})) return;
 
 		this.sendMessageToWs('noteUpdated', {
 			id: data.body.id,

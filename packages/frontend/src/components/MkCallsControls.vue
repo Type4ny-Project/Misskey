@@ -24,6 +24,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 	</div>
 	<slot></slot>
 	<button type="button" class="_button" :class="[$style.action, $style.leave]" :aria-label="state.role === 'host' ? i18n.ts._calls.endRoom : i18n.ts._calls.leaveRoom" :title="state.role === 'host' ? i18n.ts._calls.endRoom : i18n.ts._calls.leaveRoom" :disabled="state.joining" @click="emit('leave')"><i class="ti ti-phone-off"></i></button>
+	<button type="button" class="_button" :class="$style.action" :aria-label="i18n.ts._calls.settings" :title="i18n.ts._calls.settings" @click="emit('connectionInfo')"><i class="ti ti-settings" aria-hidden="true"></i></button>
 </div>
 </template>
 
@@ -36,7 +37,7 @@ const props = defineProps<{
 	state: ReturnType<typeof useCallsSession>['controls']['value'];
 }>();
 const emit = defineEmits<{
-	(ev: 'mute' | 'camera' | 'screen' | 'speakerRequest' | 'leave'): void;
+	(ev: 'mute' | 'camera' | 'screen' | 'speakerRequest' | 'leave' | 'connectionInfo'): void;
 	(ev: 'microphoneSettings' | 'cameraSettings' | 'screenSettings', event: MouseEvent): void;
 }>();
 const videoDisabled = computed(() => props.state.joining || props.state.busy || props.state.status !== 'connected');

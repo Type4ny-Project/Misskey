@@ -23,6 +23,8 @@ test('stale actor refreshes coalesce while pending and retry after either outcom
 		staleActorRefreshes: new Set(),
 		apResolverService: { createResolver: () => resolver },
 		apPersonService: { updatePerson },
+		// Type4ny の受信ルールは、ルールが無い状態で評価させる
+		inboxRuleRepository: { find: vi.fn().mockResolvedValue([]) },
 		logger: { error, debug: vi.fn() },
 	});
 	const actor = { uri: actorUri, lastFetchedAt: null } as MiRemoteUser;
@@ -31,7 +33,7 @@ test('stale actor refreshes coalesce while pending and retry after either outcom
 	await Promise.all(Array.from({ length: 50 }, deliver));
 	await setImmediate();
 	expect(refreshActor.mock.calls).toEqual([[actorUri]]);
-	const update: IUpdate = { type: 'Update', actor: actorUri, object: person };
+	const update: IUpdate = { id: `${actorUri}#update`, type: 'Update', actor: actorUri, object: person };
 	await expect(service.performActivity(actor, update)).resolves.toBe('ok: Person updated');
 	expect(updatePerson).toHaveBeenLastCalledWith(actorUri, resolver, person);
 	await deliver();

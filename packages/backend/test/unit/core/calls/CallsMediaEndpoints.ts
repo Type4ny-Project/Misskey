@@ -10,6 +10,7 @@ import SessionCreate from '@/server/api/endpoints/calls/media/session-create.js'
 import CredentialRefresh from '@/server/api/endpoints/calls/media/credential-refresh.js';
 import { CallsMediaCredentialService } from '@/core/calls/CallsMediaCredentialService.js';
 import { StaleCallsConnectionError } from '@/core/calls/CallsLiveConnectionService.js';
+import { CloudflareRealtimeClientError, CloudflareRealtimeNotConfiguredError } from '@/core/calls/CloudflareRealtimeClient.js';
 import { CallsFeatureDisabledError, CallsRoomError } from '@/core/calls/CallsRoomService.js';
 import { CallsEntityService } from '@/core/entities/CallsEntityService.js';
 import RoomsList from '@/server/api/endpoints/calls/rooms/list.js';
@@ -39,6 +40,18 @@ test.each([
 	} };
 	const endpoint = new SessionCreate(service as never, { issue: vi.fn() } as never, guard as never);
 	await expect(endpoint.exec({ roomId: 'rooma', connectionId: 'connection-a', operationId: 'operation-a' }, { id: 'usera' } as MiLocalUser, null)).rejects.toMatchObject({ code });
+});
+
+test.each([
+	['provider', new CloudflareRealtimeClientError({ kind: 'not-found', status: 404, providerCode: 'session_not_found', providerDescription: 'secret detail', retryable: false }, 'add-tracks'), { operation: 'add-tracks', kind: 'not-found', status: 404, providerCode: 'session_not_found' }],
+	['configuration', new CloudflareRealtimeNotConfiguredError(), { kind: 'not-configured' }],
+] as const)('reports which %s step made the Calls provider unavailable', async (_name, error, info) => {
+	const service = { createSession: vi.fn().mockRejectedValue(error) };
+	const guard = { execute: (_scope: unknown, operation: () => Promise<unknown>) => operation() };
+	const endpoint = new SessionCreate(service as never, { issue: vi.fn() } as never, guard as never);
+	const failure = await endpoint.exec({ roomId: 'rooma', connectionId: 'connection-a', operationId: 'operation-a' }, { id: 'usera' } as MiLocalUser, null).catch(caught => caught);
+	expect(failure).toMatchObject({ code: 'CALLS_PROVIDER_UNAVAILABLE' });
+	expect(failure.info).toEqual(info);
 });
 
 test.each(['listener', 'speaker'] as const)('renews an expired credential using the current %s role only while its connection is current', async role => {

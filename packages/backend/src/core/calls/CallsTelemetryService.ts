@@ -15,8 +15,12 @@ export class CallsTelemetryService {
 		this.logger = loggerService.getLogger('calls');
 	}
 
-	public providerOperation(data: { operation: string; status: number; durationMs: number; outcome: 'success' | 'failure'; category?: string; retryable?: boolean }): void {
+	public providerOperation(data: { operation: string; status: number; durationMs: number; outcome: 'success' | 'failure'; category?: string; retryable?: boolean; providerCode?: string }): void {
 		this.logger.info('provider-operation', data);
+	}
+
+	public cleanupFailure(data: { operation: string; roomId: string; participantId: string; generation: number; error: string }): void {
+		this.logger.warn('cleanup-failure', data);
 	}
 
 	public lifecycle(data: { action: string; roomId: string; participantId?: string; generation?: number; applicationId?: string; reason?: string }): void {

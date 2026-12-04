@@ -77,7 +77,16 @@ export function callsMediaApiError(error: unknown): never {
 	if (error instanceof CallsApplicationDisabledError) throw new ApiError(callsMediaErrors.applicationDisabled);
 	if (error instanceof StaleCallsConnectionError) throw new ApiError(callsMediaErrors.staleConnection);
 	if (error instanceof CallsMediaAccessError || error instanceof CallsMediaBindingNotFoundError) throw new ApiError(callsMediaErrors.mediaAccessDenied);
-	if (error instanceof CloudflareRealtimeClientError || error instanceof CloudflareRealtimeNotConfiguredError) throw new ApiError(callsMediaErrors.providerUnavailable);
+	if (error instanceof CloudflareRealtimeNotConfiguredError) throw new ApiError(callsMediaErrors.providerUnavailable, { kind: 'not-configured' });
+	if (error instanceof CloudflareRealtimeClientError) {
+		// Expose only non-secret provider details so client error reports identify the failing step.
+		throw new ApiError(callsMediaErrors.providerUnavailable, {
+			operation: error.operation ?? null,
+			kind: error.detail.kind,
+			status: error.detail.status,
+			providerCode: error.detail.providerCode ?? null,
+		});
+	}
 	callsApiError(error);
 }
 

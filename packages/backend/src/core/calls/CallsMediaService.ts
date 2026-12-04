@@ -141,12 +141,14 @@ export class CallsMediaService {
 			this.telemetry.lifecycle({ action: 'track-published', roomId: input.roomId, participantId: participant.id, generation: input.generation, applicationId: connection.applicationId });
 			return { publicationId: publication.id, negotiation: response };
 		} catch (error) {
-			try {
-				if (providerMid != null) await this.provider.closeTracks(connection.sessionId, [{ mid: providerMid }], true);
-				if (publication != null) await this.bindingService.removePublication(publication.id);
-			} finally {
-				await this.quotaService.releaseTrack(connection.applicationId, trackName);
-			}
+			// A failed cleanup must not replace the reason the publication was rejected.
+			const sessionId = connection.sessionId;
+			const scope = { operation: 'publish', roomId: input.roomId, participantId: participant.id, generation: input.generation };
+			const closingMid = providerMid;
+			const createdPublication = publication;
+			if (closingMid != null) await this.cleanUp(scope, () => this.provider.closeTracks(sessionId, [{ mid: closingMid }], true));
+			if (createdPublication != null) await this.cleanUp(scope, () => this.bindingService.removePublication(createdPublication.id));
+			await this.cleanUp(scope, () => this.quotaService.releaseTrack(connection.applicationId, trackName));
 			throw error;
 		}
 	}
@@ -178,8 +180,10 @@ export class CallsMediaService {
 			await this.authorizeParticipant(user, input.roomId);
 			await this.liveConnectionService.assertCurrent(participant.id, input.connectionId, input.generation);
 		} catch (error) {
-			if (mids.length > 0) await this.provider.closeTracks(connection.sessionId, mids.map(mid => ({ mid })), true);
-			await this.bindingService.clearSubscriptions(participant.id, input.generation);
+			const sessionId = connection.sessionId;
+			const scope = { operation: 'subscribe', roomId: input.roomId, participantId: participant.id, generation: input.generation };
+			if (mids.length > 0) await this.cleanUp(scope, () => this.provider.closeTracks(sessionId, mids.map(mid => ({ mid })), true));
+			await this.cleanUp(scope, () => this.bindingService.clearSubscriptions(participant.id, input.generation));
 			throw error;
 		}
 		const subscriptions = (response.tracks ?? []).flatMap(track => {
@@ -261,5 +265,13 @@ export class CallsMediaService {
 		const participant = await this.participantsRepository.findOneBy({ roomId, userId: user.id, state: 'active' });
 		if (participant == null) throw new CallsRoomError('participant-not-found');
 		return participant;
+	}
+
+	private async cleanUp(scope: { operation: string; roomId: string; participantId: string; generation: number }, cleanup: () => Promise<unknown>): Promise<void> {
+		try {
+			await cleanup();
+		} catch (error) {
+			this.telemetry.cleanupFailure({ ...scope, error: error instanceof Error ? error.message : String(error) });
+		}
 	}
 }

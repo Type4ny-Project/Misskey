@@ -309,7 +309,7 @@ describe('CallsMediaController', () => {
 		await muting;
 		expect(peer.sender.replaceTrack).toHaveBeenLastCalledWith(null);
 		await controller.switchMicrophone('microphone-b');
-		await controller.setNoiseSuppression(false);
+		await controller.setNoiseSuppression('none');
 		expect(getUserMedia).toHaveBeenCalledTimes(2);
 		expect(camera.stop).not.toHaveBeenCalled();
 		await controller.setMuted(false);
@@ -1051,17 +1051,41 @@ describe('CallsMediaController', () => {
 		const controller = new CallsMediaController('room-a', 'listener');
 		await controller.connect();
 		const identity = controller.connectionIdentity;
-		controller.setMuted(true);
+		await controller.setMuted(true);
 		controller.setRole('speaker');
-		expect(capture).not.toHaveBeenCalled();
 		await controller.switchMicrophone();
-		expect(microphone.enabled).toBe(false);
+		// A muted speaker does not hold microphone capture until it unmutes.
+		expect(capture).not.toHaveBeenCalled();
+		expect(apiMock).not.toHaveBeenCalledWith('calls/media/tracks/publish', expect.anything());
+		await controller.setMuted(false);
+		expect(capture).toHaveBeenCalledOnce();
+		expect(controller.localTrack).toBe(microphone);
+		expect(microphone.enabled).toBe(true);
 		expect(FakePeerConnection.instances).toHaveLength(1);
 		expect(controller.connectionIdentity).toEqual(identity);
 		expect(apiMock.mock.calls.filter(([endpoint]) => endpoint === 'calls/media/session/create')).toHaveLength(1);
+		expect(apiMock.mock.calls.filter(([endpoint]) => endpoint === 'calls/media/tracks/publish')).toHaveLength(1);
 		expect(apiMock).toHaveBeenCalledWith('calls/media/tracks/publish', expect.objectContaining({ mediaCredential: 'speaker-credential' }));
-		controller.setMuted(false);
-		expect(microphone.enabled).toBe(true);
+		await controller.close();
+	});
+
+	test('a promoted speaker publishes again after the first microphone publication fails', async () => {
+		installBrowserMedia(vi.fn().mockImplementation(async () => stream(makeTrack('audio'))));
+		const respond = apiMock.getMockImplementation()!;
+		let publishAttempts = 0;
+		apiMock.mockImplementation(async (endpoint: string, ...args: unknown[]) => {
+			if (endpoint === 'calls/media/tracks/publish' && ++publishAttempts === 1) throw new Error('publish failed');
+			return respond(endpoint, ...args);
+		});
+		const controller = new CallsMediaController('room-a', 'listener');
+		await controller.connect();
+		controller.setRole('speaker');
+		await expect(controller.switchMicrophone()).rejects.toThrow('publish failed');
+		expect(controller.localTrack).toBeNull();
+		await controller.switchMicrophone();
+		expect(publishAttempts).toBe(2);
+		expect(controller.localTrack).not.toBeNull();
+		expect(FakePeerConnection.instances).toHaveLength(1);
 		await controller.close();
 	});
 

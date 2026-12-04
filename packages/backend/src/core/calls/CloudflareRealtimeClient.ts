@@ -20,8 +20,8 @@ import {
 import { CallsTelemetryService } from './CallsTelemetryService.js';
 
 export class CloudflareRealtimeClientError extends Error {
-	constructor(public readonly detail: CloudflareRealtimeProviderError) {
-		super(`Cloudflare Realtime request failed (${detail.kind}, HTTP ${detail.status})`);
+	constructor(public readonly detail: CloudflareRealtimeProviderError, public readonly operation?: string) {
+		super(`Cloudflare Realtime ${operation ?? 'request'} failed (${detail.kind}, HTTP ${detail.status})`);
 	}
 }
 
@@ -56,7 +56,11 @@ export class CloudflareRealtimeClient {
 	public async closeTracks(sessionId: string, tracks: Array<Pick<CloudflareRealtimeTrack, 'mid'>>, force = false, sessionDescription?: CloudflareRealtimeSessionDescription): Promise<CloudflareRealtimeTracksResponse> {
 		const response = await this.request<CloudflareRealtimeTracksResponse>('close-tracks', 'PUT', this.path(cloudflareRealtimeEndpoints.closeTracks, sessionId), { tracks, force, sessionDescription });
 		const failed = response.tracks?.find(track => track.errorCode != null);
-		if (failed != null) throw new CloudflareRealtimeClientError(mapCloudflareRealtimeError(200, failed));
+		if (failed != null) {
+			const detail = mapCloudflareRealtimeError(200, failed);
+			this.telemetry.providerOperation({ operation: 'close-tracks', status: 200, durationMs: 0, outcome: 'failure', category: detail.kind, retryable: detail.retryable, providerCode: detail.providerCode });
+			throw new CloudflareRealtimeClientError(detail, 'close-tracks');
+		}
 		return response;
 	}
 
@@ -92,7 +96,7 @@ export class CloudflareRealtimeClient {
 				status: 0,
 				providerDescription: error instanceof Error ? error.name : 'network error',
 				retryable: true,
-			});
+			}, operation);
 		}
 
 		const responseBody = await this.readJson(response);
@@ -103,8 +107,8 @@ export class CloudflareRealtimeClient {
 		}
 		if (!response.ok || responseBody.errorCode != null) {
 			const detail = mapCloudflareRealtimeError(response.status, responseBody);
-			this.telemetry.providerOperation({ operation, status: response.status, durationMs: performance.now() - startedAt, outcome: 'failure', category: detail.kind, retryable: detail.retryable });
-			throw new CloudflareRealtimeClientError(detail);
+			this.telemetry.providerOperation({ operation, status: response.status, durationMs: performance.now() - startedAt, outcome: 'failure', category: detail.kind, retryable: detail.retryable, providerCode: detail.providerCode });
+			throw new CloudflareRealtimeClientError(detail, operation);
 		}
 		this.telemetry.providerOperation({ operation, status: response.status, durationMs: performance.now() - startedAt, outcome: 'success' });
 		return responseBody as T;

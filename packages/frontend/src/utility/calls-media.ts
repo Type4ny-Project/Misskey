@@ -310,7 +310,6 @@ export class CallsMediaController {
 		});
 		this.publications.add(result.publicationId);
 		await this.applyNegotiation(result.negotiation);
-		await this.waitUntilPublishing(peer);
 	}
 
 	public reconcile(): Promise<boolean> {
@@ -643,13 +642,20 @@ export class CallsMediaController {
 			if (this.muted || this.isClosed()) { microphone.processing?.close(); microphone.track.stop(); return; }
 			this.useMicrophone(microphone);
 			try {
-				if (oldTrack == null && this.peer != null) {
+				// Muting keeps the published sender, so only a never-published microphone needs a new publication.
+				if (this.microphoneSender == null && this.peer != null) {
 					const peer = this.peer;
 					const transceiver = peer.getTransceivers()[0];
 					transceiver.direction = 'sendrecv';
 					this.microphoneSender = transceiver.sender;
 					await transceiver.sender.replaceTrack(this.localTrack);
-					await this.publishMicrophone(peer, transceiver);
+					try {
+						await this.publishMicrophone(peer, transceiver);
+					} catch (error) {
+						// Let a retry publish again instead of replacing a track on an unpublished sender.
+						this.microphoneSender = null;
+						throw error;
+					}
 					this.setState('connected');
 				} else {
 					await this.microphoneSender?.replaceTrack(this.localTrack);

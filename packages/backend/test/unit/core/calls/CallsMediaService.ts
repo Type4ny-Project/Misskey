@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { CallsConnectionExistsError, CallsMediaAccessError, CallsMediaService } from '@/core/calls/CallsMediaService.js';
 import { StaleCallsConnectionError } from '@/core/calls/CallsLiveConnectionService.js';
 import { CallsRoomError } from '@/core/calls/CallsRoomService.js';
+import { CloudflareRealtimeClientError } from '@/core/calls/CloudflareRealtimeClient.js';
 import type { MiCallsParticipant, MiCallsRoom, MiUser } from '@/models/_.js';
 
 const user = { id: 'user-a', host: null } as MiUser;
@@ -34,9 +35,9 @@ function createFixture(role: MiCallsParticipant['role'] = 'speaker') {
 	const events = { publish: vi.fn() };
 	const revocation = { closeGeneration: vi.fn(), revokeLostGeneration: vi.fn() };
 	const quota = { reserveSession: vi.fn(), releaseSession: vi.fn(), reserveTrack: vi.fn(), releaseTrack: vi.fn(), touch: vi.fn(), release: vi.fn() };
-	const telemetry = { lifecycle: vi.fn() };
+	const telemetry = { lifecycle: vi.fn(), cleanupFailure: vi.fn() };
 	const service = new CallsMediaService(participants as never, rooms as never, live as never, bindings as never, provider as never, events as never, revocation as never, quota as never, telemetry as never);
-	return { service, participant, participants, rooms, live, bindings, provider, events, revocation, quota };
+	return { service, participant, participants, rooms, live, bindings, provider, events, revocation, quota, telemetry };
 }
 
 describe('CallsMediaService authorization boundaries', () => {
@@ -95,6 +96,30 @@ describe('CallsMediaService authorization boundaries', () => {
 		await expect(fixture.service.publish(user, { roomId: room.id, connectionId: 'connection-a', generation: 2, mid: '0', sessionDescription: { type: 'offer', sdp: 'offer' } })).rejects.toBeInstanceOf(StaleCallsConnectionError);
 		expect(fixture.provider.closeTracks).toHaveBeenCalledWith('session-a', [{ mid: '0' }], true);
 		expect(fixture.bindings.removePublication).toHaveBeenCalledWith('publication-a');
+	});
+
+	test('a failed provider cleanup does not hide why a publication was rejected', async () => {
+		const fixture = createFixture();
+		fixture.provider.addTracks.mockResolvedValue({ tracks: [{ mid: '1' }] });
+		fixture.bindings.createPublication.mockResolvedValue({ id: 'publication-a' });
+		fixture.rooms.assertCanPublish.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new CallsRoomError('access-denied'));
+		fixture.provider.closeTracks.mockRejectedValue(new CloudflareRealtimeClientError({ kind: 'provider-error', status: 200, providerCode: 'track_not_found', retryable: false }, 'close-tracks'));
+		await expect(fixture.service.publish(user, { roomId: room.id, connectionId: 'connection-a', generation: 2, mid: '1', mediaSource: 'camera', sessionDescription: { type: 'offer', sdp: 'offer' } })).rejects.toMatchObject({ code: 'access-denied' });
+		expect(fixture.provider.closeTracks).toHaveBeenCalledWith('session-a', [{ mid: '1' }], true);
+		expect(fixture.quota.releaseTrack).toHaveBeenCalledWith('app-a', 'camera-participant-a-2-1');
+		expect(fixture.telemetry.cleanupFailure).toHaveBeenCalledWith(expect.objectContaining({ operation: 'publish', roomId: room.id, participantId: fixture.participant.id, generation: 2 }));
+	});
+
+	test('a failed provider cleanup does not hide why a subscription was rejected', async () => {
+		const fixture = createFixture('listener');
+		fixture.bindings.getPublication.mockResolvedValue({ id: 'publication-a', roomId: room.id, participantId: 'publisher', providerSessionId: 'publisher-session', providerTrackName: 'audio' });
+		fixture.participants.findBy.mockResolvedValue([{ id: 'publisher', state: 'active', role: 'speaker' }] as never);
+		fixture.provider.addTracks.mockResolvedValue({ tracks: [{ mid: '1', sessionId: 'publisher-session', trackName: 'audio' }] });
+		fixture.live.assertCurrent.mockResolvedValueOnce({ participantId: fixture.participant.id, connectionId: 'connection-a', generation: 2, applicationId: 'app-a', sessionId: 'session-a' }).mockRejectedValueOnce(new StaleCallsConnectionError());
+		fixture.provider.closeTracks.mockRejectedValue(new CloudflareRealtimeClientError({ kind: 'provider-unavailable', status: 503, retryable: true }, 'close-tracks'));
+		await expect(fixture.service.subscribe(user, { roomId: room.id, connectionId: 'connection-a', generation: 2, publicationIds: ['publication-a'] })).rejects.toBeInstanceOf(StaleCallsConnectionError);
+		expect(fixture.bindings.clearSubscriptions).toHaveBeenCalledWith(fixture.participant.id, 2);
+		expect(fixture.telemetry.cleanupFailure).toHaveBeenCalledWith(expect.objectContaining({ operation: 'subscribe' }));
 	});
 
 	test('closes a subscription completed after the listener was removed', async () => {

@@ -437,6 +437,13 @@ proxyBypassHosts:
 # * Perform image compression (on a different server resource than the main process)
 #mediaProxy: https://example.com/proxy
 
+# URL Preview Summary Proxy
+# Reference Implementation: https://github.com/misskey-dev/summaly
+# When set, this is used instead of the summary proxy URL in the control panel.
+# Misskey will point to the following URL:
+#   https://example.com/summaly?url=https%3A%2F%2Fexample.org%2F&lang=ja-JP&...
+#urlPreviewSummaryProxyUrl: https://example.com/summaly
+
 # Movie Thumbnail Generation URL
 # There is no reference implementation.
 # For example, Misskey will point to the following URL:

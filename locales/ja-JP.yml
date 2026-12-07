@@ -3621,6 +3621,7 @@ _urlPreviewSetting:
   summaryProxy: "プレビューを生成するプロキシのエンドポイント"
   summaryProxyDescription: "Misskey本体ではなく、サマリープロキシを使用してプレビューを生成します。"
   summaryProxyDescription2: "プロキシには下記パラメータがクエリ文字列として連携されます。プロキシ側がこれらをサポートしない場合、設定値は無視されます。"
+  summaryProxyFromConfigDescription: "サーバーの設定ファイル（default.yml）の urlPreviewSummaryProxyUrl で指定されているため、ここでは変更できません。"
 
 _mediaControls:
   pip: "ピクチャインピクチャ"

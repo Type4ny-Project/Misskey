@@ -278,6 +278,13 @@ proxyBypassHosts:
 # Media Proxy
 #mediaProxy: https://example.com/proxy
 
+# URL Preview Summary Proxy
+# Reference Implementation: https://github.com/misskey-dev/summaly
+# When set, this is used instead of the summary proxy URL in the control panel.
+# Misskey will point to the following URL:
+#   https://example.com/summaly?url=https%3A%2F%2Fexample.org%2F&lang=ja-JP&...
+#urlPreviewSummaryProxyUrl: https://example.com/summaly
+
 # For security reasons, uploading attachments from the intranet is prohibited,
 # but exceptions can be made from the following settings. Default value is "undefined".
 # Read changelog to learn more (Improvements of 12.90.0 (2021/09/04)).

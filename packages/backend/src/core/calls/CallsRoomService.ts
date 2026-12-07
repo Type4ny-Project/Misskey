@@ -186,7 +186,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 			userId: owner.id,
 			role: 'host',
 			state: 'active',
-			isMuted: false,
+			isMuted: true,
 			joinedAt: now,
 			leftAt: null,
 			speakerRequestedAt: null,

@@ -477,4 +477,18 @@ describe('useCallsRoom streaming updates', () => {
 		expect(fixture.api).toHaveBeenCalledTimes(2);
 		calls.dispose();
 	});
+
+	test('delivers track events even when a higher-revision mute event arrived first', async () => {
+		const calls = useCallsRoom('room-a');
+		await calls.refresh();
+		const tracksChanged = vi.fn();
+		calls.onTrackChange(tracksChanged);
+		fixture.channelHandlers.get('mute')?.({ sequence: 2, roomRevision: 2, participantId: 'participant-a', isMuted: true });
+		fixture.channelHandlers.get('mute')?.({ sequence: 3, roomRevision: 3, participantId: 'participant-a', isMuted: false });
+		// track event emitted before mute=false carries roomRevision 2 (< 3) and must not be dropped.
+		fixture.channelHandlers.get('track')?.({ sequence: 2, roomRevision: 2, participantId: 'participant-a', publicationId: 'pub-a', available: true, mediaKind: 'audio', mediaSource: 'microphone' });
+		expect(tracksChanged).toHaveBeenCalledOnce();
+		expect(calls.room.value?.revision).toBe(3);
+		calls.dispose();
+	});
 });

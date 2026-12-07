@@ -50,6 +50,8 @@ export function applyCallsCodecPreferences(transceiver: RTCRtpTransceiver, kind:
 export function waitForCallsIceGathering(peer: RTCPeerConnection, signal?: AbortSignal): Promise<void> {
 	if (signal?.aborted || peer.iceGatheringState == null || peer.iceGatheringState === 'complete') return Promise.resolve();
 	if (peer.iceConnectionState === 'connected' || peer.iceConnectionState === 'completed') return Promise.resolve();
+	const iceServers = peer.getConfiguration?.().iceServers ?? [];
+	const hasTurn = iceServers.some(server => (Array.isArray(server.urls) ? server.urls : [server.urls]).some(url => /^turns?:/i.test(url)));
 	return new Promise<void>(resolve => {
 		let graceTimer: number | null = null;
 		let maxTimer = 0;
@@ -63,10 +65,15 @@ export function waitForCallsIceGathering(peer: RTCPeerConnection, signal?: Abort
 		};
 		const onState = () => { if (peer.iceGatheringState === 'complete') finish(); };
 		const onCandidate = (event: RTCPeerConnectionIceEvent) => {
-			if (event.candidate == null) finish();
-			else if (graceTimer == null) graceTimer = window.setTimeout(finish, 500);
+			if (event.candidate == null) {
+				finish();
+				return;
+			}
+			// When TURN is configured, avoid cutting off before a relay candidate arrives on slower/mobile networks.
+			const isRelay = event.candidate.type === 'relay' || /\btyp relay\b/.test(event.candidate.candidate);
+			if ((!hasTurn || isRelay) && graceTimer == null) graceTimer = window.setTimeout(finish, 500);
 		};
-		maxTimer = window.setTimeout(finish, 2000);
+		maxTimer = window.setTimeout(finish, hasTurn ? 4_000 : 2_500);
 		peer.addEventListener('icegatheringstatechange', onState);
 		peer.addEventListener('icecandidate', onCandidate);
 		signal?.addEventListener('abort', finish, { once: true });

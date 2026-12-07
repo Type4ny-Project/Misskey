@@ -31,7 +31,9 @@ export class CallsAudioOutput {
 		receiver.muted = true;
 		receiver.srcObject = stream;
 		window.document.body.append(receiver);
-		void receiver.play().catch(() => undefined);
+		void receiver.play().catch(error => {
+			console.warn('[Calls] Hidden decoder audio play failed', error);
+		});
 		const source = this.context.createMediaStreamSource(stream);
 		const gain = this.context.createGain();
 		source.connect(gain);
@@ -64,7 +66,9 @@ export class CallsAudioOutput {
 		// Playback must start in the resume button's user gesture.
 		await Promise.all([this.context.resume(), this.element.play()]);
 		for (const input of this.inputs.values()) {
-			void input.receiver.play().catch(() => undefined);
+			void input.receiver.play().catch(error => {
+				console.warn('[Calls] Hidden decoder audio play failed', error);
+			});
 		}
 	}
 

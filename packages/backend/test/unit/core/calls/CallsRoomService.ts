@@ -165,7 +165,7 @@ describe('CallsRoomService lifecycle', () => {
 			expect(insertParticipant).not.toHaveBeenCalled();
 		} else {
 			await expect(operation).resolves.toMatchObject({ attachmentType: 'personal', chatRoomId: null });
-			expect(insertParticipant).toHaveBeenCalled();
+			expect(insertParticipant).toHaveBeenCalledWith(expect.objectContaining({ role: 'host', state: 'active', isMuted: true }));
 		}
 	});
 

@@ -47,13 +47,17 @@ export function createCallsRoomConnection(roomId: string) {
 		}
 	}
 
-	function accept(event: EventBase, apply: () => void) {
-		if (event.roomRevision < lastRoomRevision.value) return;
-		if (event.sequence <= lastSequence.value && event.roomRevision <= lastRoomRevision.value) return;
+	function accept(event: EventBase, apply: () => void, bypassRevisionGate = false) {
+		if (!bypassRevisionGate) {
+			if (event.roomRevision < lastRoomRevision.value) return;
+			if (event.sequence <= lastSequence.value && event.roomRevision <= lastRoomRevision.value) return;
+		}
 		const missedRevision = lastRoomRevision.value > 0 && event.roomRevision > lastRoomRevision.value + 1;
-		lastSequence.value = event.sequence;
-		lastRoomRevision.value = event.roomRevision;
-		if (room.value != null && room.value.revision !== event.roomRevision) room.value = { ...room.value, revision: event.roomRevision };
+		if (event.sequence > lastSequence.value) lastSequence.value = event.sequence;
+		if (event.roomRevision > lastRoomRevision.value) {
+			lastRoomRevision.value = event.roomRevision;
+			if (room.value != null && room.value.revision !== event.roomRevision) room.value = { ...room.value, revision: event.roomRevision };
+		}
 		apply();
 		if (missedRevision) {
 			void refresh().then(() => {
@@ -139,8 +143,9 @@ export function createCallsRoomConnection(roomId: string) {
 			speakingParticipantIds.value = nextParticipantIds;
 		}
 	}));
-	channel.on('track', event => accept(event, () => { for (const listener of trackListeners) listener(); }));
-	channel.on('videoStopped', event => accept(event, () => { for (const listener of trackListeners) listener(); }));
+	// Media track notifications can arrive with the pre-unmute roomRevision after the mute=false event; never drop them.
+	channel.on('track', event => accept(event, () => { for (const listener of trackListeners) listener(); }, true));
+	channel.on('videoStopped', event => accept(event, () => { for (const listener of trackListeners) listener(); }, true));
 	channel.on('speaking', event => accept(event, () => {
 		// A speaking aggregate can still contain an ID briefly after its mute event.
 		const participantIds = mutedParticipantIds.value.size === 0 ? event.participantIds : event.participantIds.filter(participantId => !mutedParticipantIds.value.has(participantId));

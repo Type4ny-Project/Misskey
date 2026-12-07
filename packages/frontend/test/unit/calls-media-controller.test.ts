@@ -112,7 +112,7 @@ describe('CallsMediaController', () => {
 			if (endpoint === 'calls/media/renegotiate') return { requiresImmediateRenegotiation: false, sessionDescription: null, trackErrors: [] };
 			return respond(endpoint);
 		});
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		const connecting = controller.connect();
 		try {
 			await vi.waitFor(() => expect(apiMock).toHaveBeenCalledWith('calls/media/renegotiate', expect.anything()));
@@ -140,7 +140,7 @@ describe('CallsMediaController', () => {
 			return respond(endpoint);
 		});
 		const ready = vi.fn();
-		const controller = new CallsMediaController('room-a', 'listener', undefined, undefined, undefined, undefined, false, { ready, localTrack: vi.fn(), remoteRemoved: vi.fn(), error: vi.fn() });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener', onReady: ready });
 		const connecting = controller.connect();
 		try {
 			await vi.waitFor(() => expect(finishNegotiation).toBeDefined());
@@ -163,7 +163,7 @@ describe('CallsMediaController', () => {
 		installBrowserMedia(getUserMedia);
 		const stats = vi.spyOn(FakePeerConnection.prototype, 'getStats').mockResolvedValue(new Map());
 		const onStats = vi.fn();
-		const controller = new CallsMediaController('room-a', 'host', undefined, undefined, onStats);
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'host', onStats });
 		await controller.setMuted(true);
 		let connected = false;
 		const connecting = controller.connect().then(() => { connected = true; });
@@ -198,7 +198,7 @@ describe('CallsMediaController', () => {
 		vi.useFakeTimers();
 		installBrowserMedia(vi.fn());
 		const stats = vi.spyOn(FakePeerConnection.prototype, 'getStats');
-		const controller = new CallsMediaController('room-a', 'listener', undefined, undefined, vi.fn());
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener', onStats: vi.fn() });
 		try {
 			await controller.connect();
 			FakePeerConnection.instances[0].dispatchEvent(new Event('connectionstatechange'));
@@ -220,7 +220,7 @@ describe('CallsMediaController', () => {
 			['source', { type: 'media-source', audioLevel }],
 		]));
 		const onStats = vi.fn();
-		const controller = new CallsMediaController('room-a', 'speaker', undefined, undefined, onStats);
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker', onStats });
 		try {
 			await controller.connect();
 			FakePeerConnection.instances[0].dispatchEvent(new Event('connectionstatechange'));
@@ -251,7 +251,7 @@ describe('CallsMediaController', () => {
 			if (endpoint === 'calls/media/tracks/publish') FakePeerConnection.instances[0].connectionState = 'connecting';
 			return respond(endpoint);
 		});
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		const connecting = expect(controller.connect()).rejects.toThrow('Calls media connection timed out');
 		try {
 			await vi.advanceTimersByTimeAsync(10_000);
@@ -272,7 +272,7 @@ describe('CallsMediaController', () => {
 		const getDisplayMedia = vi.fn().mockResolvedValue(stream(screen));
 		installBrowserMedia(getUserMedia, getDisplayMedia);
 		const localTrack = vi.fn();
-		const controller = new CallsMediaController('room-a', 'speaker', undefined, undefined, undefined, undefined, false, { localTrack, remoteRemoved: vi.fn(), error: vi.fn() });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker', onLocalTrack: localTrack });
 		await controller.connect();
 		expect(getUserMedia).toHaveBeenCalledTimes(1);
 		expect(getDisplayMedia).not.toHaveBeenCalled();
@@ -304,30 +304,20 @@ describe('CallsMediaController', () => {
 		noiseSuppressionMock.mockResolvedValueOnce(processing);
 		const getUserMedia = vi.fn().mockResolvedValueOnce(stream(audio)).mockResolvedValueOnce(stream(camera)).mockResolvedValueOnce(stream(replacement));
 		installBrowserMedia(getUserMedia);
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		await controller.connect('microphone-a');
 		await controller.startVideo('camera');
 		const peer = FakePeerConnection.instances[0];
 		const publishingCount = apiMock.mock.calls.filter(([endpoint]) => endpoint === 'calls/media/tracks/publish').length;
 
 		await controller.setMuted(true);
-		expect(audio.stop).not.toHaveBeenCalled();
-		expect(audio.enabled).toBe(false);
-		expect(processing.track.enabled).toBe(false);
-		expect(processing.setMuted).toHaveBeenLastCalledWith(true);
-
-		// Instant unmute re-enables the existing track without re-capturing.
-		await controller.setMuted(false);
-		expect(audio.enabled).toBe(true);
-		expect(processing.track.enabled).toBe(true);
-		expect(processing.setMuted).toHaveBeenLastCalledWith(false);
-		expect(getUserMedia).toHaveBeenCalledTimes(2);
-
-		// Switching microphone while muted releases the old device and acquires the new one on unmute.
-		await controller.setMuted(true);
-		await controller.switchMicrophone('microphone-b');
 		expect(audio.stop).toHaveBeenCalledOnce();
 		expect(processing.close).toHaveBeenCalledOnce();
+		expect(controller.localTrack).toBeNull();
+		expect(peer.sender.replaceTrack).toHaveBeenCalled();
+
+		// Switching microphone and settings while muted does not capture until unmute.
+		await controller.switchMicrophone('microphone-b');
 		await controller.setNoiseSuppression('none');
 		expect(getUserMedia).toHaveBeenCalledTimes(2);
 		expect(camera.stop).not.toHaveBeenCalled();
@@ -349,7 +339,7 @@ describe('CallsMediaController', () => {
 		const audio = makeTrack('audio');
 		const getUserMedia = vi.fn().mockResolvedValue(stream(audio));
 		installBrowserMedia(getUserMedia);
-		const controller = new CallsMediaController('room-a', role);
+		const controller = new CallsMediaController({ roomId: 'room-a', role });
 		await controller.setMuted(true);
 		await controller.connect('microphone-a');
 		FakePeerConnection.instances[0].connectionState = 'failed';
@@ -369,7 +359,7 @@ describe('CallsMediaController', () => {
 		const audio = makeTrack('audio');
 		const getUserMedia = vi.fn().mockResolvedValue(stream(audio));
 		installBrowserMedia(getUserMedia);
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		await controller.setMuted(true);
 		await controller.connect();
 		let finishReconnect!: (value: unknown) => void;
@@ -397,7 +387,7 @@ describe('CallsMediaController', () => {
 		const replacement = makeTrack('audio');
 		const getUserMedia = vi.fn().mockRejectedValueOnce(new DOMException('Permission denied', 'NotAllowedError')).mockResolvedValueOnce(stream(replacement));
 		installBrowserMedia(getUserMedia);
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		await controller.setMuted(true);
 		await controller.connect();
 		await expect(controller.setMuted(false)).rejects.toMatchObject({ name: 'NotAllowedError' });
@@ -414,7 +404,7 @@ describe('CallsMediaController', () => {
 		const audio = makeTrack('audio');
 		const getUserMedia = vi.fn(() => new Promise<MediaStream>(resolve => { grantCapture = resolve; }));
 		installBrowserMedia(getUserMedia);
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		await controller.setMuted(true);
 		await controller.connect();
 		const unmuting = controller.setMuted(false);
@@ -438,7 +428,7 @@ describe('CallsMediaController', () => {
 		}
 		installBrowserMedia(vi.fn().mockResolvedValue(stream(microphone)), getDisplayMedia);
 		const localTrack = vi.fn();
-		const controller = new CallsMediaController('room-a', 'speaker', undefined, undefined, undefined, undefined, false, { localTrack, remoteRemoved: vi.fn(), error: vi.fn() });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker', onLocalTrack: localTrack });
 		await controller.connect();
 		await controller.startVideo('screen');
 		await controller.startVideo('screen');
@@ -470,7 +460,7 @@ describe('CallsMediaController', () => {
 		const screen = makeTrack('video');
 		installBrowserMedia(vi.fn().mockResolvedValueOnce(stream(audio)).mockResolvedValueOnce(stream(camera)), vi.fn().mockResolvedValue(stream(screen)));
 		const localTrack = vi.fn();
-		const controller = new CallsMediaController('room-a', 'speaker', undefined, undefined, undefined, undefined, false, { localTrack, remoteRemoved: vi.fn(), error: vi.fn() });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker', onLocalTrack: localTrack });
 		await controller.connect();
 		await controller.startVideo('camera');
 		await controller.startVideo('screen');
@@ -498,7 +488,7 @@ describe('CallsMediaController', () => {
 		for (const track of tracks) getUserMedia.mockResolvedValueOnce(stream(track));
 		installBrowserMedia(getUserMedia);
 		const microphoneTrack = vi.fn();
-		const controller = new CallsMediaController('room-a', 'speaker', undefined, undefined, undefined, undefined, false, { localTrack: vi.fn(), microphoneTrack, remoteRemoved: vi.fn(), error: vi.fn() });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker', onMicrophoneTrack: microphoneTrack });
 		await controller.connect();
 		const sessionCalls = apiMock.mock.calls.filter(([endpoint]) => endpoint === 'calls/media/session/create').length;
 		const sender = FakePeerConnection.instances[0].sender;
@@ -543,7 +533,7 @@ describe('CallsMediaController', () => {
 		let finishLoading!: (value: typeof processing) => void;
 		noiseSuppressionMock.mockImplementationOnce(() => new Promise(resolve => { finishLoading = resolve; }));
 		installBrowserMedia(vi.fn().mockResolvedValue(stream(raw)));
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		const connecting = controller.connect();
 		await vi.waitFor(() => expect(finishLoading).toBeTypeOf('function'));
 		await controller.setNoiseSuppression('none');
@@ -563,7 +553,7 @@ describe('CallsMediaController', () => {
 		let finishLoading!: (value: typeof processing) => void;
 		noiseSuppressionMock.mockImplementationOnce(() => new Promise(resolve => { finishLoading = resolve; }));
 		installBrowserMedia(vi.fn().mockResolvedValue(stream(raw)));
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		const connecting = controller.connect();
 		await vi.waitFor(() => expect(finishLoading).toBeTypeOf('function'));
 		await controller.close();
@@ -582,7 +572,7 @@ describe('CallsMediaController', () => {
 		const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 		noiseSuppressionMock.mockRejectedValueOnce(new Error('WASM download failed'));
 		installBrowserMedia(vi.fn().mockResolvedValue(stream(raw)));
-		const controller = new CallsMediaController('room-a', 'speaker', undefined, undefined, undefined, undefined, false, { localTrack: vi.fn(), noiseSuppressionChanged: changed, remoteRemoved: vi.fn(), error: vi.fn() });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker', onNoiseSuppressionChanged: changed });
 		await controller.connect();
 		expect(FakePeerConnection.instances[0].sender.track).toBe(raw);
 		expect(changed).toHaveBeenCalledWith('none');
@@ -601,7 +591,7 @@ describe('CallsMediaController', () => {
 		});
 		installBrowserMedia(vi.fn().mockResolvedValue(stream(raw)));
 		const changed = vi.fn();
-		const controller = new CallsMediaController('room-a', 'speaker', undefined, undefined, undefined, undefined, false, { localTrack: vi.fn(), noiseSuppressionChanged: changed, remoteRemoved: vi.fn(), error: vi.fn() });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker', onNoiseSuppressionChanged: changed });
 		controller.setInputSensitivity(-45);
 		controller.setInputVolume(50);
 		await controller.connect();
@@ -619,15 +609,13 @@ describe('CallsMediaController', () => {
 		noiseSuppressionMock.mockResolvedValueOnce(processors[0]).mockResolvedValueOnce(processors[1]);
 		installBrowserMedia(vi.fn().mockResolvedValueOnce(stream(tracks[0])).mockResolvedValueOnce(stream(tracks[1])));
 		const microphoneTrack = vi.fn();
-		const controller = new CallsMediaController('room-a', 'speaker', undefined, undefined, undefined, undefined, false, { localTrack: vi.fn(), microphoneTrack, remoteRemoved: vi.fn(), error: vi.fn() });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker', onMicrophoneTrack: microphoneTrack });
 		await controller.connect();
 		await controller.setMuted(true);
-		expect(tracks[0].enabled).toBe(false);
-		expect(processors[0].setMuted).toHaveBeenLastCalledWith(true);
-		await controller.switchMicrophone('other-mic');
 		expect(tracks[0].stop).toHaveBeenCalledOnce();
 		expect(processors[0].close).toHaveBeenCalledOnce();
 		expect(controller.localTrack).toBeNull();
+		await controller.switchMicrophone('other-mic');
 		expect(tracks[1].stop).not.toHaveBeenCalled();
 		expect(processors[1].close).not.toHaveBeenCalled();
 		expect(microphoneTrack).toHaveBeenLastCalledWith(null);
@@ -640,7 +628,7 @@ describe('CallsMediaController', () => {
 		noiseSuppressionMock.mockResolvedValueOnce(processors[0]).mockResolvedValueOnce(processors[1]);
 		installBrowserMedia(vi.fn().mockResolvedValueOnce(stream(tracks[0])).mockResolvedValueOnce(stream(tracks[1])));
 		const microphoneTrack = vi.fn();
-		const controller = new CallsMediaController('room-a', 'speaker', undefined, undefined, undefined, undefined, false, { localTrack: vi.fn(), microphoneTrack, remoteRemoved: vi.fn(), error: vi.fn() });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker', onMicrophoneTrack: microphoneTrack });
 		await controller.connect();
 		const sender = FakePeerConnection.instances[0].sender;
 		sender.replaceTrack.mockClear();
@@ -667,7 +655,7 @@ describe('CallsMediaController', () => {
 		const getUserMedia = vi.fn().mockResolvedValueOnce(stream(audio)).mockResolvedValue(stream(video));
 		const getDisplayMedia = vi.fn().mockResolvedValue(stream(video));
 		installBrowserMedia(getUserMedia, getDisplayMedia);
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		await controller.connect();
 		await controller.startVideo(source, undefined, { height: 1080, frameRate: 60 });
 		const capture = source === 'camera' ? getUserMedia : getDisplayMedia;
@@ -692,7 +680,7 @@ describe('CallsMediaController', () => {
 		const camera = makeTrack('video');
 		const getUserMedia = vi.fn().mockResolvedValue(stream(audio));
 		installBrowserMedia(getUserMedia);
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		await controller.connect();
 		await controller.startVideo('camera', undefined, { height: 720, frameRate: 30 }, stream(camera));
 		expect(getUserMedia).toHaveBeenCalledTimes(1);
@@ -708,7 +696,7 @@ describe('CallsMediaController', () => {
 		const localTrack = vi.fn();
 		const getUserMedia = vi.fn().mockResolvedValueOnce(stream(audio)).mockResolvedValueOnce(stream(camera)).mockResolvedValueOnce(stream(replacement));
 		installBrowserMedia(getUserMedia);
-		const controller = new CallsMediaController('room-a', 'speaker', undefined, undefined, undefined, undefined, false, { localTrack, remoteRemoved: vi.fn(), error: vi.fn() });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker', onLocalTrack: localTrack });
 		await controller.connect();
 		await controller.startVideo('camera');
 		await controller.switchCamera('camera-b');
@@ -727,7 +715,7 @@ describe('CallsMediaController', () => {
 		const camera = makeTrack('video');
 		let grantCapture!: (value: MediaStream) => void;
 		installBrowserMedia(vi.fn().mockResolvedValueOnce(stream(audio)).mockImplementationOnce(() => new Promise(resolve => { grantCapture = resolve; })));
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		await controller.connect();
 		const starting = controller.startVideo('camera');
 		await controller.close();
@@ -741,7 +729,7 @@ describe('CallsMediaController', () => {
 		const audio = makeTrack('audio');
 		const camera = makeTrack('video');
 		installBrowserMedia(vi.fn().mockResolvedValueOnce(stream(audio)).mockResolvedValueOnce(stream(camera)));
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		await controller.connect();
 		const description = stage === 'local description' ? vi.spyOn(FakePeerConnection.prototype, 'setLocalDescription').mockRejectedValueOnce(new Error('video unavailable')) : null;
 		if (stage === 'publication') apiMock.mockRejectedValueOnce(new Error('video unavailable'));
@@ -770,7 +758,7 @@ describe('CallsMediaController', () => {
 		});
 		const onRemoteTrack = vi.fn();
 		const remoteRemoved = vi.fn();
-		const controller = new CallsMediaController('room-a', 'listener', undefined, onRemoteTrack, undefined, undefined, false, { localTrack: vi.fn(), remoteRemoved, error: vi.fn() });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener', onRemoteTrack, onRemoteRemoved: remoteRemoved });
 		await controller.connect();
 		expect(onRemoteTrack).toHaveBeenCalledWith(remote, publication);
 		available = false;
@@ -801,7 +789,7 @@ describe('CallsMediaController', () => {
 			this.dispatchEvent(Object.assign(new Event('track'), { track: remote, transceiver }));
 		});
 		const onRemoteTrack = vi.fn();
-		const controller = new CallsMediaController('room-a', 'host', undefined, onRemoteTrack);
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'host', onRemoteTrack });
 		await controller.connect();
 		expect(onRemoteTrack).not.toHaveBeenCalled();
 		available = true;
@@ -836,7 +824,7 @@ describe('CallsMediaController', () => {
 		});
 		const received = vi.fn();
 		const removed = vi.fn();
-		const controller = new CallsMediaController('room-a', 'listener', undefined, received, undefined, undefined, false, { localTrack: vi.fn(), remoteRemoved: removed, error: vi.fn() });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener', onRemoteTrack: received, onRemoteRemoved: removed });
 		try {
 			await controller.connect();
 			expect(received).toHaveBeenLastCalledWith(remote, first);
@@ -872,7 +860,7 @@ describe('CallsMediaController', () => {
 				this.dispatchEvent(Object.assign(new Event('track'), { track: remote, transceiver }));
 			}
 		});
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		try {
 			await controller.setMuted(true);
 			await controller.connect();
@@ -906,7 +894,7 @@ describe('CallsMediaController', () => {
 			}
 			return fallback(endpoint, input);
 		});
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		try {
 			await controller.setMuted(true);
 			await controller.connect();
@@ -927,7 +915,7 @@ describe('CallsMediaController', () => {
 		const getUserMedia = vi.fn();
 		installBrowserMedia(getUserMedia);
 		const states: string[] = [];
-		const controller = new CallsMediaController('room-a', 'listener', state => states.push(state));
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener', onState: state => states.push(state) });
 
 		await controller.connect();
 
@@ -939,7 +927,7 @@ describe('CallsMediaController', () => {
 
 	test('recovery identifies the connection generation it is replacing', async () => {
 		installBrowserMedia(vi.fn());
-		const controller = new CallsMediaController('room-a', 'listener', undefined, undefined, undefined, { connectionId: 'existing-device', generation: 7 });
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener', previousConnection: { connectionId: 'existing-device', generation: 7 } });
 		await controller.connect();
 		expect(apiMock).toHaveBeenCalledWith('calls/media/session/create', expect.objectContaining({ connectionId: 'existing-device', expectedGeneration: 7, replaceExisting: false }));
 		await controller.close();
@@ -948,7 +936,7 @@ describe('CallsMediaController', () => {
 	test('an unconfirmed handoff does not rotate the existing device TURN credentials', async () => {
 		installBrowserMedia(vi.fn());
 		apiMock.mockRejectedValue({ code: 'CALLS_CONNECTION_EXISTS' });
-		const controller = new CallsMediaController('room-a', 'listener');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener' });
 		await expect(controller.connect()).rejects.toMatchObject({ code: 'CALLS_CONNECTION_EXISTS' });
 		expect(apiMock).not.toHaveBeenCalledWith('calls/media/turn-credentials', expect.anything());
 		expect(FakePeerConnection.instances).toHaveLength(0);
@@ -964,7 +952,7 @@ describe('CallsMediaController', () => {
 			if (endpoint === 'calls/media/tracks/subscribe') return { subscriptions: [{ publicationId: 'publication-b', mid: '1' }], requiresImmediateRenegotiation: false, sessionDescription: null, trackErrors: [] };
 			throw new Error(`unexpected endpoint: ${endpoint}`);
 		});
-		const controller = new CallsMediaController('room-a', 'listener');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener' });
 
 		await controller.connect();
 		await controller.reconcile();
@@ -990,7 +978,7 @@ describe('CallsMediaController', () => {
 			}
 			return fallback(endpoint, input);
 		});
-		const controller = new CallsMediaController('room-a', 'listener');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener' });
 		await controller.connect();
 		await controller.reconcile();
 		const batches = apiMock.mock.calls.filter(([endpoint]) => endpoint === 'calls/media/tracks/subscribe').map(([, input]) => input.publicationIds);
@@ -1004,7 +992,7 @@ describe('CallsMediaController', () => {
 		const microphone = makeTrack('audio');
 		const getUserMedia = vi.fn().mockResolvedValue(stream(microphone));
 		installBrowserMedia(getUserMedia);
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		await controller.connect();
 		const identity = controller.connectionIdentity;
 		const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -1044,7 +1032,7 @@ describe('CallsMediaController', () => {
 			if (endpoint === 'calls/media/tracks/subscribe') return { subscriptions: [{ publicationId: 'publication-b', mid: '1' }], requiresImmediateRenegotiation: false, sessionDescription: null, trackErrors: [] };
 			return respond(endpoint);
 		});
-		const controller = new CallsMediaController('room-a', 'listener');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener' });
 		try {
 			await controller.connect();
 			const peer = FakePeerConnection.instances[0]!;
@@ -1089,7 +1077,7 @@ describe('CallsMediaController', () => {
 			throw new Error(`unexpected endpoint: ${endpoint}`);
 		});
 		const states: string[] = [];
-		const controller = new CallsMediaController('room-a', 'listener', state => states.push(state));
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener', onState: state => states.push(state) });
 		const first = controller.connect();
 		const second = controller.connect();
 		await vi.waitFor(() => expect(sessionCreates).toBe(1));
@@ -1104,7 +1092,7 @@ describe('CallsMediaController', () => {
 	test('speaking permission disables microphone capture without disabling camera publication', async () => {
 		const getUserMedia = vi.fn().mockResolvedValue(stream(makeTrack('video')));
 		installBrowserMedia(getUserMedia);
-		const controller = new CallsMediaController('room-a', 'speaker', undefined, undefined, undefined, undefined, false, undefined, false);
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker', canUseMicrophone: false });
 		await controller.connect();
 		await controller.switchMicrophone();
 		expect(getUserMedia).not.toHaveBeenCalled();
@@ -1121,7 +1109,7 @@ describe('CallsMediaController', () => {
 	] as const)('%s joins without a microphone when capture fails with %s, then can enable it', async (role, errorName) => {
 		const microphone = makeTrack('audio');
 		installBrowserMedia(vi.fn().mockRejectedValueOnce(new DOMException('Microphone unavailable', errorName)).mockResolvedValue(stream(microphone)));
-		const controller = new CallsMediaController('room-a', role);
+		const controller = new CallsMediaController({ roomId: 'room-a', role });
 
 		await expect(controller.connect()).resolves.toBeUndefined();
 		expect(controller.state).toBe('connected');
@@ -1137,7 +1125,7 @@ describe('CallsMediaController', () => {
 		const microphone = makeTrack('audio');
 		const capture = vi.fn().mockResolvedValue(stream(microphone));
 		installBrowserMedia(capture);
-		const controller = new CallsMediaController('room-a', 'listener');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener' });
 		await controller.connect();
 		const identity = controller.connectionIdentity;
 		await controller.setMuted(true);
@@ -1166,7 +1154,7 @@ describe('CallsMediaController', () => {
 			if (endpoint === 'calls/media/tracks/publish' && ++publishAttempts === 1) throw new Error('publish failed');
 			return respond(endpoint, ...args);
 		});
-		const controller = new CallsMediaController('room-a', 'listener');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener' });
 		await controller.connect();
 		controller.setRole('speaker');
 		await expect(controller.switchMicrophone()).rejects.toThrow('publish failed');
@@ -1181,7 +1169,7 @@ describe('CallsMediaController', () => {
 	test('a host joins when the browser provides no capture API', async () => {
 		installBrowserMedia(vi.fn());
 		Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined });
-		const controller = new CallsMediaController('room-a', 'host');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'host' });
 		await controller.connect();
 		expect(controller.state).toBe('connected');
 		expect(controller.localTrack).toBeNull();
@@ -1194,7 +1182,7 @@ describe('CallsMediaController', () => {
 		const error = Object.assign(new DOMException('Saved device is missing', 'OverconstrainedError'), { constraint: 'deviceId' });
 		const getUserMedia = vi.fn().mockRejectedValueOnce(error).mockResolvedValue(stream(microphone));
 		installBrowserMedia(getUserMedia);
-		const controller = new CallsMediaController('room-a', 'host');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'host' });
 		await controller.connect('missing-microphone');
 		expect(getUserMedia).toHaveBeenCalledTimes(2);
 		expect(getUserMedia).toHaveBeenLastCalledWith(expect.objectContaining({ audio: expect.not.objectContaining({ deviceId: expect.anything() }) }));
@@ -1206,7 +1194,7 @@ describe('CallsMediaController', () => {
 		let failCapture!: (error: DOMException) => void;
 		const getUserMedia = vi.fn(() => new Promise<MediaStream>((_resolve, reject) => { failCapture = reject; }));
 		installBrowserMedia(getUserMedia);
-		const controller = new CallsMediaController('room-a', 'host');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'host' });
 		const connecting = controller.connect('missing-microphone');
 		controller.cancelMicrophoneRequest();
 		await connecting;
@@ -1224,7 +1212,7 @@ describe('CallsMediaController', () => {
 		installBrowserMedia(vi.fn()
 			.mockImplementationOnce(() => new Promise<MediaStream>(resolve => { finishOld = resolve; }))
 			.mockImplementationOnce(() => new Promise<MediaStream>(resolve => { finishNew = resolve; })));
-		const controller = new CallsMediaController('room-a', 'host');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'host' });
 		const first = controller.connect();
 		controller.cancelMicrophoneRequest();
 		await first;
@@ -1240,7 +1228,7 @@ describe('CallsMediaController', () => {
 
 	test('cancels a pending microphone request without creating a provider session', async () => {
 		installBrowserMedia(vi.fn(() => new Promise<MediaStream>(() => {})));
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		const connecting = controller.connect();
 		await Promise.resolve();
 		controller.cancelMicrophoneRequest();
@@ -1259,7 +1247,7 @@ describe('CallsMediaController', () => {
 			if (endpoint === 'calls/media/session/create') return new Promise(resolve => { resolveSession = resolve; });
 			throw new Error(`unexpected endpoint: ${endpoint}`);
 		});
-		const controller = new CallsMediaController('room-a', 'listener');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener' });
 		const connecting = controller.connect();
 		const queued = controller.connect();
 		await vi.waitFor(() => expect(resolveSession).toBeTypeOf('function'));
@@ -1285,7 +1273,7 @@ describe('CallsMediaController', () => {
 			if (endpoint === 'calls/media/reconcile') return { roomRevision: 1, publications: [] };
 			throw new Error(`unexpected endpoint: ${endpoint}`);
 		});
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 		await controller.connect();
 		expect(oldTrack.enabled).toBe(true);
 		await controller.switchMicrophone('new-device');
@@ -1305,11 +1293,33 @@ describe('CallsMediaController', () => {
 			if (endpoint === 'calls/media/session/create') throw new Error('provider unavailable');
 			throw new Error(`unexpected endpoint: ${endpoint}`);
 		});
-		const controller = new CallsMediaController('room-a', 'speaker');
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
 
 		await expect(controller.connect()).rejects.toThrow('provider unavailable');
 		expect(track.stop).toHaveBeenCalled();
 		expect(controller.state).toBe('failed');
 		expect(controller.failure).toBe('negotiation-failed');
+	});
+
+	test('detaches the microphone transceiver immediately when demoted to listener', async () => {
+		const track = { kind: 'audio', enabled: true, readyState: 'live', stop: vi.fn(), addEventListener: vi.fn() } as unknown as MediaStreamTrack;
+		installBrowserMedia(vi.fn().mockResolvedValue({ getAudioTracks: () => [track], getTracks: () => [track] }));
+		apiMock.mockImplementation(async (endpoint: string) => {
+			if (endpoint === 'calls/media/turn-credentials') return null;
+			if (endpoint === 'calls/media/session/create') return { participantId: 'participant-a', generation: 1, canPublish: true, mediaCredential: 'credential', credentialExpiresAt: new Date(Date.now() + 600_000).toISOString() };
+			if (endpoint === 'calls/media/tracks/publish') return { publicationId: 'pub-mic', negotiation: { requiresImmediateRenegotiation: false, sessionDescription: null, trackErrors: [] } };
+			if (endpoint === 'calls/media/reconcile') return { roomRevision: 1, publications: [{ id: 'pub-mic', participantId: 'participant-a', mediaKind: 'audio', mediaSource: 'microphone' }] };
+			throw new Error(`unexpected endpoint: ${endpoint}`);
+		});
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
+		await controller.connect();
+		const transceiver = FakePeerConnection.instances[0]!.transceivers[0]!;
+
+		controller.setRole('listener');
+		await Promise.resolve();
+
+		expect(track.stop).toHaveBeenCalled();
+		expect(transceiver.sender.replaceTrack).toHaveBeenCalledWith(null);
+		expect(transceiver.stop).toHaveBeenCalled();
 	});
 });

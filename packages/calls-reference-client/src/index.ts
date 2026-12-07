@@ -163,6 +163,8 @@ export class CallsReferenceClient {
 	private async waitForIceGathering(peer: RTCPeerConnection): Promise<void> {
 		if (peer.iceGatheringState == null || peer.iceGatheringState === 'complete') return;
 		if (peer.iceConnectionState === 'connected' || peer.iceConnectionState === 'completed') return;
+		const iceServers = peer.getConfiguration?.().iceServers ?? [];
+		const hasTurn = iceServers.some(server => (Array.isArray(server.urls) ? server.urls : [server.urls]).some(url => /^turns?:/i.test(url)));
 		await new Promise<void>(resolve => {
 			let settled = false;
 			let graceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -178,10 +180,14 @@ export class CallsReferenceClient {
 			};
 			const onState = () => { if (peer.iceGatheringState === 'complete') finish(); };
 			const onCandidate = (event: RTCPeerConnectionIceEvent) => {
-				if (event.candidate == null) finish();
-				else if (graceTimer == null) graceTimer = setTimeout(finish, 500);
+				if (event.candidate == null) {
+					finish();
+					return;
+				}
+				const isRelay = event.candidate.type === 'relay' || /\btyp relay\b/.test(event.candidate.candidate);
+				if ((!hasTurn || isRelay) && graceTimer == null) graceTimer = setTimeout(finish, 500);
 			};
-			maxTimer = setTimeout(finish, 2000);
+			maxTimer = setTimeout(finish, hasTurn ? 4_000 : 2_500);
 			peer.addEventListener?.('icegatheringstatechange', onState);
 			peer.addEventListener?.('icecandidate', onCandidate);
 		});

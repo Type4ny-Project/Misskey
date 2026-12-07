@@ -56,6 +56,7 @@ let sessionSoundActive = false;
 let cancelingSpeakerRequest = false;
 let pendingLocalMute: boolean | null = null;
 let pendingLocalMuteTimer: number | null = null;
+let reconcileRetryTimer: number | null = null;
 let cancelCameraPreview: (() => void) | null = null;
 
 const reconnect = createCallsReconnectManager();
@@ -107,6 +108,31 @@ const controls = computed(() => ({
 	speakerRequestEnabled: canSpeak.value && room.value?.mode === 'stage',
 	speakerRequested: myParticipant.value?.speakerRequestedAt != null,
 }));
+
+function clearReconcileRetry(): void {
+	if (reconcileRetryTimer != null) {
+		window.clearTimeout(reconcileRetryTimer);
+		reconcileRetryTimer = null;
+	}
+}
+
+function scheduleMediaReconcile(retry = true): void {
+	const controller = media.value;
+	if (controller == null) return;
+	void controller.reconcile().catch(error => {
+		if (media.value !== controller) return;
+		if (retry) {
+			clearReconcileRetry();
+			reconcileRetryTimer = window.setTimeout(() => {
+				reconcileRetryTimer = null;
+				scheduleMediaReconcile(false);
+			}, 1_000);
+			return;
+		}
+		console.error('[Calls] Media reconciliation failed', error);
+		toast(i18n.ts._calls.mediaFailed);
+	});
+}
 
 function clearPendingLocalMute(): void {
 	pendingLocalMute = null;
@@ -221,42 +247,40 @@ async function connectMedia(generation: number, previousConnection?: { connectio
 	if (generation !== sessionGeneration) return;
 	mediaReady.value = false;
 	const isCurrent = (controller: CallsMediaController) => generation === sessionGeneration && media.value === controller;
-	const controller = new CallsMediaController(
-		targetRoomId,
-		participant.role,
-		(state, failure) => {
+	const controller = new CallsMediaController({
+		roomId: targetRoomId,
+		role: participant.role,
+		canUseMicrophone: canSpeak.value,
+		previousConnection,
+		replaceExisting,
+		onState: (state, failure) => {
 			if (!isCurrent(controller)) return;
 			mediaState.value = state;
 			mediaFailure.value = failure;
 			if (state !== 'connected') mediaReady.value = false;
 		},
-		(track, publication) => { if (isCurrent(controller)) addRemoteTrack(track, publication); },
-		(_stats, speaking) => connection.value?.setSpeaking(speaking),
-		previousConnection,
-		replaceExisting,
-		{
-			ready() {
-				if (!isCurrent(controller)) return;
-				mediaReady.value = true;
-				void announceMediaReady(controller, generation);
-			},
-			noiseSuppressionChanged(mode) { if (isCurrent(controller)) devices.noiseSuppression.value = mode; },
-			inputLevel(level, transmitting) { if (isCurrent(controller)) { inputLevel.value = level; inputTransmitting.value = transmitting; } },
-			localTrack(_source, track, id) {
-				if (!isCurrent(controller)) return;
-				const next = new Map(localVideos.value);
-				if (track == null) next.delete(id);
-				else next.set(id, new MediaStream([track]));
-				localVideos.value = next;
-			},
-			remoteRemoved: removeRemoteTrack,
-			error: error => {
-				console.error('[Calls] Video connection failed', error);
-				void alert({ type: 'error', text: i18n.ts._calls.videoFailed });
-			},
+		onRemoteTrack: (track, publication) => { if (isCurrent(controller)) addRemoteTrack(track, publication); },
+		onStats: (_stats, speaking) => connection.value?.setSpeaking(speaking),
+		onReady: () => {
+			if (!isCurrent(controller)) return;
+			mediaReady.value = true;
+			void announceMediaReady(controller, generation);
 		},
-		canSpeak.value,
-	);
+		onNoiseSuppressionChanged: mode => { if (isCurrent(controller)) devices.noiseSuppression.value = mode; },
+		onInputLevel: (level, transmitting) => { if (isCurrent(controller)) { inputLevel.value = level; inputTransmitting.value = transmitting; } },
+		onLocalTrack: (_source, track, id) => {
+			if (!isCurrent(controller)) return;
+			const next = new Map(localVideos.value);
+			if (track == null) next.delete(id);
+			else next.set(id, new MediaStream([track]));
+			localVideos.value = next;
+		},
+		onRemoteRemoved: removeRemoteTrack,
+		onError: error => {
+			console.error('[Calls] Video connection failed', error);
+			void alert({ type: 'error', text: i18n.ts._calls.videoFailed });
+		},
+	});
 	media.value = controller;
 	await controller.setMuted(muted.value);
 	await devices.applyToController(controller);
@@ -294,6 +318,7 @@ async function clearSession(): Promise<void> {
 	resetInputMeter();
 	mediaFailure.value = null;
 	clearPendingLocalMute();
+	clearReconcileRetry();
 	muted.value = false;
 	muteBusy.value = false;
 	videoBusy.value = false;
@@ -313,7 +338,7 @@ function attachConnection(roomId: string): CallsRoomConnection {
 	disposeConnection();
 	const next = retainCallsRoomConnection(roomId);
 	connection.value = next;
-	removeTrackListener = next.onTrackChange(() => { void media.value?.reconcile(); });
+	removeTrackListener = next.onTrackChange(() => { scheduleMediaReconcile(); });
 	removeRevokedListener = next.onRevoked(event => {
 		const identity = media.value?.connectionIdentity;
 		if (event.connectionId != null && (identity?.connectionId !== event.connectionId || identity.generation !== event.generation)) return;
@@ -402,6 +427,7 @@ async function join(roomId: string, alreadyParticipant: boolean, reconnectToken?
 async function reconnectMedia(): Promise<void> {
 	if (!isActive.value) return;
 	cancelCameraPreview?.();
+	clearReconcileRetry();
 	const generation = ++sessionGeneration;
 	const controller = media.value;
 	const identity = controller?.connectionIdentity ?? undefined;
@@ -631,10 +657,7 @@ watch(muted, value => {
 }, { flush: 'sync' });
 
 watch(() => participants.value.filter(participant => participant.role !== 'listener').map(participant => participant.id).join(','), () => {
-	void media.value?.reconcile().catch(error => {
-		console.error('[Calls] Media reconciliation failed', error);
-		toast(i18n.ts._calls.mediaFailed);
-	});
+	scheduleMediaReconcile();
 });
 
 watch(() => myParticipant.value?.isMuted, value => {
@@ -645,7 +668,10 @@ watch(() => myParticipant.value?.isMuted, value => {
 	}
 	if (muted.value === value) return;
 	muted.value = value;
-	if (value) resetInputMeter();
+	if (value) {
+		resetInputMeter();
+		connection.value?.setSpeaking(false);
+	}
 	const controller = media.value;
 	void controller?.setMuted(value).catch(error => {
 		console.error('[Calls] Microphone unavailable', error);

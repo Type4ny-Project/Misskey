@@ -176,7 +176,13 @@ export class CallsMediaService {
 		if (existing.length === 0) return { requiresImmediateRenegotiation: false, tracks: [], subscriptions: [] };
 		const publishers = await this.participantsRepository.findBy({ id: In(existing.map(binding => binding.participantId)) });
 		const authorizedIds = new Set(publishers.filter(publisher => publisher.state === 'active' && publisher.role !== 'listener').map(publisher => publisher.id));
-		const publications = existing.filter(binding => authorizedIds.has(binding.participantId));
+		const publisherIds = [...new Set(existing.filter(binding => authorizedIds.has(binding.participantId)).map(binding => binding.participantId))];
+		const liveByPublisher = new Map(await Promise.all(publisherIds.map(async id => [id, await this.liveConnectionService.get(id)] as const)));
+		const publications = existing.filter(binding => {
+			if (!authorizedIds.has(binding.participantId)) return false;
+			const live = liveByPublisher.get(binding.participantId);
+			return live != null && live.generation === binding.generation;
+		});
 		if (publications.length === 0) return { requiresImmediateRenegotiation: false, tracks: [], subscriptions: [] };
 		const response = await this.provider.addTracks(connection.sessionId, publications.map(binding => ({
 			location: 'remote' as const,

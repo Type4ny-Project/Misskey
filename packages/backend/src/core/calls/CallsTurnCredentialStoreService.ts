@@ -35,32 +35,30 @@ export class CallsTurnCredentialStoreService {
 		const allUsernames = new Set(usernames);
 		if (legacyUsername != null) allUsernames.add(legacyUsername);
 		const results = await Promise.allSettled([...allUsernames].map(username => this.revokeUsername(username, participantId)));
+		const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+		if (failed != null) throw failed.reason;
+		// Only clear container keys once every credential has been revoked so failures can be retried.
 		const pipeline = this.redis.pipeline();
 		pipeline.del(participantKey);
 		pipeline.del(legacyKey);
 		await pipeline.exec();
-		const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-		if (failed != null) throw failed.reason;
 	}
 
 	public async revokeUsername(username: string, participantId?: string): Promise<void> {
 		const turn = this.config.cloudflareRealtime?.turn;
-		try {
-			if (turn != null) {
-				const response = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(turn.tokenId)}/credentials/${encodeURIComponent(username)}/revoke`, {
-					method: 'POST', headers: { Authorization: `Bearer ${turn.apiToken}` }, signal: AbortSignal.timeout(10_000),
-				});
-				if (!response.ok) throw new Error(`Cloudflare TURN credential revocation failed with status ${response.status}`);
-			}
-		} finally {
-			const pipeline = this.redis.pipeline();
-			pipeline.del(`calls:turn:${username}`);
-			if (participantId != null) {
-				pipeline.srem(this.participantKey(participantId), username);
-				pipeline.del(`calls:turn-participant:${participantId}`);
-			}
-			await pipeline.exec();
+		if (turn != null) {
+			const response = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(turn.tokenId)}/credentials/${encodeURIComponent(username)}/revoke`, {
+				method: 'POST', headers: { Authorization: `Bearer ${turn.apiToken}` }, signal: AbortSignal.timeout(10_000),
+			});
+			if (!response.ok) throw new Error(`Cloudflare TURN credential revocation failed with status ${response.status}`);
 		}
+		const pipeline = this.redis.pipeline();
+		pipeline.del(`calls:turn:${username}`);
+		if (participantId != null) {
+			pipeline.srem(this.participantKey(participantId), username);
+			pipeline.del(`calls:turn-participant:${participantId}`);
+		}
+		await pipeline.exec();
 	}
 
 	private participantKey(participantId: string): string {

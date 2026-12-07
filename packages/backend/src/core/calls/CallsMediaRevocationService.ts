@@ -62,9 +62,13 @@ export class CallsMediaRevocationService {
 	public async closeGeneration(participantId: string, generation: number): Promise<void> {
 		const publications = await this.bindings.listGenerationPublications(participantId, generation);
 		const subscriptions = await this.bindings.listSubscriptions(participantId, generation);
-		await this.closeProviderPublications(publications, subscriptions);
-		await this.bindings.clearGeneration(participantId, generation);
-		await this.bindings.clearSubscriptions(participantId, generation);
+		try {
+			await this.closeProviderPublications(publications, subscriptions);
+		} finally {
+			// Always clear local bindings so permanent provider errors cannot leave ghost tracks behind.
+			await this.bindings.clearGeneration(participantId, generation);
+			await this.bindings.clearSubscriptions(participantId, generation);
+		}
 	}
 
 	public async revokeLostGeneration(participant: MiCallsParticipant, generation: number, roomRevision: number, connectionId: string): Promise<void> {
@@ -115,12 +119,22 @@ export class CallsMediaRevocationService {
 
 	public async closeProviderPublications(publications: CallsPublicationBinding[], subscriptions: CallsSubscriptionBinding[] = []): Promise<void> {
 		const bySession = Map.groupBy([...publications, ...subscriptions], publication => publication.providerSessionId);
-		await Promise.all([...bySession].map(([sessionId, sessionPublications]) => this.provider.closeTracks(
-			sessionId,
-			sessionPublications.map(publication => ({ mid: publication.providerMid ?? undefined })),
-			true,
-		)));
-		await Promise.all(publications.map(publication => this.quota.releaseTrack(publication.applicationId, publication.providerTrackName)));
+		const results = await Promise.allSettled([...bySession].map(async ([sessionId, sessionPublications]) => {
+			await this.provider.closeTracks(
+				sessionId,
+				sessionPublications.map(publication => ({ mid: publication.providerMid ?? undefined })),
+				true,
+			);
+			return sessionId;
+		}));
+		const succeededSessions = new Set(results
+			.filter((result): result is PromiseFulfilledResult<string> => result.status === 'fulfilled')
+			.map(result => result.value));
+		await Promise.all(publications
+			.filter(publication => succeededSessions.has(publication.providerSessionId))
+			.map(publication => this.quota.releaseTrack(publication.applicationId, publication.providerTrackName)));
+		const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+		if (failed != null) throw failed.reason;
 	}
 
 	private async bestEffort(label: string, action: () => Promise<unknown>): Promise<void> {

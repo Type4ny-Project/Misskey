@@ -29,6 +29,7 @@ export class CallsMicrophoneManager {
 
 	private current: CallsMicrophoneHandle | null = null;
 	private cancelPending: (() => void) | null = null;
+	private silence: { context: AudioContext; source: ConstantSourceNode; track: MediaStreamTrack } | null = null;
 
 	constructor(private callbacks: CallsMicrophoneCallbacks = {}) {}
 
@@ -55,13 +56,52 @@ export class CallsMicrophoneManager {
 	public setMutedLocally(muted: boolean): void {
 		this.muted = muted;
 		if (muted) {
-			this.cancelAcquisition();
-			this.callbacks.onInputLevel?.(-100, false);
+			// Release the physical microphone while muted so OS mic indicators turn off and battery is preserved.
+			this.stop();
+		} else if (this.current != null) {
+			this.current.rawTrack.enabled = true;
+			this.current.outputTrack.enabled = true;
+			this.current.processing?.setMuted(false);
 		}
-		if (this.current == null) return;
-		this.current.rawTrack.enabled = !muted;
-		this.current.outputTrack.enabled = !muted;
-		this.current.processing?.setMuted(muted);
+	}
+
+	public acquireSilenceTrack(): MediaStreamTrack | null {
+		if (this.silence != null && this.silence.track.readyState === 'live') return this.silence.track;
+		this.releaseSilenceTrack();
+		if (typeof AudioContext !== 'function') return null;
+		try {
+			const context = new AudioContext();
+			if (typeof context.createMediaStreamDestination !== 'function' || typeof context.createConstantSource !== 'function') {
+				void context.close().catch(() => undefined);
+				return null;
+			}
+			const source = context.createConstantSource();
+			source.offset.value = 0;
+			const destination = context.createMediaStreamDestination();
+			source.connect(destination);
+			source.start();
+			void context.resume().catch(() => undefined);
+			const track = destination.stream.getAudioTracks()[0];
+			if (track == null) {
+				source.stop();
+				void context.close().catch(() => undefined);
+				return null;
+			}
+			this.silence = { context, source, track };
+			return track;
+		} catch {
+			return null;
+		}
+	}
+
+	public releaseSilenceTrack(): void {
+		if (this.silence == null) return;
+		const { context, source, track } = this.silence;
+		this.silence = null;
+		try { source.stop(); } catch { /* already stopped */ }
+		source.disconnect();
+		track.stop();
+		void context.close().catch(() => undefined);
 	}
 
 	public async acquire(deviceId: string | undefined, shouldAbort: () => boolean): Promise<CallsMicrophoneHandle> {

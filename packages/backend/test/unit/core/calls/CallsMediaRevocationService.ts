@@ -92,14 +92,14 @@ describe('CallsMediaRevocationService', () => {
 		expect(bindings.clearGeneration).toHaveBeenCalledWith(participant.id, 3);
 	});
 
-	test('retains close bindings when the provider fails and does not release track quota', async () => {
+	test('clears local bindings even when provider closeTracks fails while keeping unreleased track quota', async () => {
 		const bindings = { listGenerationPublications: vi.fn().mockResolvedValue([{ providerSessionId: 'session-a', providerMid: '1', applicationId: 'app-a', providerTrackName: 'audio' }]), listSubscriptions: vi.fn().mockResolvedValue([]), clearGeneration: vi.fn(), clearSubscriptions: vi.fn() };
 		const quota = { releaseTrack: vi.fn() };
 		const provider = { closeTracks: vi.fn().mockRejectedValue(new Error('close failed')) };
 		const service = new CallsMediaRevocationService({} as never, {} as never, {} as never, bindings as never, provider as never, {} as never, {} as never, quota as never);
 		await expect(service.closeGeneration(participant.id, 3)).rejects.toThrow('close failed');
-		expect(bindings.clearGeneration).not.toHaveBeenCalled();
-		expect(bindings.clearSubscriptions).not.toHaveBeenCalled();
+		expect(bindings.clearGeneration).toHaveBeenCalledWith(participant.id, 3);
+		expect(bindings.clearSubscriptions).toHaveBeenCalledWith(participant.id, 3);
 		expect(quota.releaseTrack).not.toHaveBeenCalled();
 	});
 	test('closes receive-only subscriptions on participant revocation', async () => {

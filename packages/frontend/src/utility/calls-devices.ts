@@ -84,7 +84,11 @@ export function createCallsDeviceSettings(deps: CallsDeviceSettingsDeps) {
 
 	async function switchCamera(deviceId: string): Promise<void> {
 		const controller = deps.getMedia();
-		if (controller == null) return;
+		if (controller == null) {
+			selectedCamera.value = deviceId;
+			prefer.commit('callsCamera', deviceId);
+			return;
+		}
 		deps.setVideoBusy(true);
 		try {
 			await controller.switchCamera(deviceId, videoQuality.value.camera);

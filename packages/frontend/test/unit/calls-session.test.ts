@@ -143,15 +143,21 @@ vi.mock('@/utility/calls-media.js', () => ({
 		public connect = vi.fn(async () => {
 			if (fixture.connectionExists && !this.replaceExisting) throw Object.assign(new Error('Connection exists'), { code: 'CALLS_CONNECTION_EXISTS' });
 			await fixture.connectMedia();
-			this.onState('connected');
-			this.callbacks?.ready?.();
+			this.onState?.('connected');
+			this.onReady?.();
 		});
 		public setMuted = vi.fn().mockResolvedValue(undefined);
 		public setRole = vi.fn();
-		constructor(_roomId: string, _role: string, private onState: (state: string) => void, onRemoteTrack: typeof fixture.remoteTrackCallbacks[number], _onStats: unknown, previousConnection?: { connectionId: string; generation: number }, public replaceExisting = false, private callbacks?: { ready?: () => void }) {
-			this.connectionIdentity = previousConnection ?? { connectionId: `device-${fixture.controllers.length}`, generation: 1 };
+		public replaceExisting: boolean;
+		private onState?: (state: string) => void;
+		private onReady?: () => void;
+		constructor(options: { previousConnection?: { connectionId: string; generation: number }; replaceExisting?: boolean; onState?: (state: string) => void; onRemoteTrack?: typeof fixture.remoteTrackCallbacks[number]; onReady?: () => void }) {
+			this.connectionIdentity = options.previousConnection ?? { connectionId: `device-${fixture.controllers.length}`, generation: 1 };
+			this.replaceExisting = options.replaceExisting ?? false;
+			this.onState = options.onState;
+			this.onReady = options.onReady;
 			fixture.controllers.push(this);
-			fixture.remoteTrackCallbacks.push(onRemoteTrack);
+			if (options.onRemoteTrack != null) fixture.remoteTrackCallbacks.push(options.onRemoteTrack);
 		}
 	},
 }));

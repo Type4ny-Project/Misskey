@@ -11427,6 +11427,8 @@ export interface operations {
                         urlPreviewRequireContentLength: boolean;
                         urlPreviewUserAgent: string | null;
                         urlPreviewSummaryProxyUrl: string | null;
+                        /** @description The summary proxy URL set in the config file. When set, it is used instead of urlPreviewSummaryProxyUrl. */
+                        urlPreviewSummaryProxyUrlFromConfig: string | null;
                         urlPreviewSensitiveList: string[];
                         /** @enum {string} */
                         federation: 'all' | 'specified' | 'none';

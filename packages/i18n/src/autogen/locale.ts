@@ -13686,6 +13686,10 @@ export interface Locale extends ILocale {
          * プロキシには下記パラメータがクエリ文字列として連携されます。プロキシ側がこれらをサポートしない場合、設定値は無視されます。
          */
         "summaryProxyDescription2": string;
+        /**
+         * サーバーの設定ファイル（default.yml）の urlPreviewSummaryProxyUrl で指定されているため、ここでは変更できません。
+         */
+        "summaryProxyFromConfigDescription": string;
     };
     "_mediaControls": {
         /**

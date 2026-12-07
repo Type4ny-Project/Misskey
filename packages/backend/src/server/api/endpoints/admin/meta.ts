@@ -594,6 +594,11 @@ export const meta = {
 				type: 'string',
 				optional: false, nullable: true,
 			},
+			urlPreviewSummaryProxyUrlFromConfig: {
+				type: 'string',
+				optional: false, nullable: true,
+				description: 'The summary proxy URL set in the config file. When set, it is used instead of urlPreviewSummaryProxyUrl.',
+			},
 			urlPreviewSensitiveList: {
 				type: 'array',
 				optional: false, nullable: false,
@@ -828,6 +833,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				urlPreviewRequireContentLength: instance.urlPreviewRequireContentLength,
 				urlPreviewUserAgent: instance.urlPreviewUserAgent,
 				urlPreviewSummaryProxyUrl: instance.urlPreviewSummaryProxyUrl,
+				urlPreviewSummaryProxyUrlFromConfig: this.config.urlPreviewSummaryProxyUrl,
 				urlPreviewSensitiveList: instance.urlPreviewSensitiveList,
 				federation: instance.federation,
 				federationHosts: instance.federationHosts,

@@ -134,6 +134,7 @@ type Source = {
 	inboxJobMaxAttempts?: number;
 
 	mediaProxy?: string;
+	urlPreviewSummaryProxyUrl?: string;
 	videoThumbnailGenerator?: string;
 	cloudflareRealtime?: {
 		enabled?: boolean;
@@ -262,6 +263,7 @@ export type Config = {
 	rootDir: string;
 	mediaProxy: string;
 	externalMediaProxyEnabled: boolean;
+	urlPreviewSummaryProxyUrl: string | null;
 	videoThumbnailGenerator: string | null;
 	redis: RedisOptionsResolved;
 	redisForPubsub: RedisOptionsResolved;
@@ -447,6 +449,7 @@ export function loadConfig(): Config {
 		inboxJobMaxAttempts: config.inboxJobMaxAttempts,
 		mediaProxy: externalMediaProxy ?? internalMediaProxy,
 		externalMediaProxyEnabled: externalMediaProxy !== null && externalMediaProxy !== internalMediaProxy,
+		urlPreviewSummaryProxyUrl: validateUrlPreviewSummaryProxyUrl(config.urlPreviewSummaryProxyUrl),
 		videoThumbnailGenerator: config.videoThumbnailGenerator ?
 			config.videoThumbnailGenerator.endsWith('/') ? config.videoThumbnailGenerator.substring(0, config.videoThumbnailGenerator.length - 1) : config.videoThumbnailGenerator
 			: null,
@@ -474,6 +477,18 @@ function tryCreateUrl(url: string) {
 	} catch (_) {
 		throw new Error(`url="${url}" is not a valid URL.`);
 	}
+}
+
+function validateUrlPreviewSummaryProxyUrl(value: string | undefined) {
+	const proxyUrl = value?.trim();
+	if (proxyUrl == null || proxyUrl === '') return null;
+
+	// 管理画面（meta）の値より優先するので、書き間違いは起動時に設定キーを明示して落とす
+	const parsedUrl = URL.parse(proxyUrl);
+	if (parsedUrl == null || (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:')) {
+		throw new Error(`urlPreviewSummaryProxyUrl=${JSON.stringify(value)} is invalid. It must be an http or https URL.`);
+	}
+	return proxyUrl;
 }
 
 function validateJobConcurrency(key: string, value: number | undefined) {

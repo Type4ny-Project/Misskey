@@ -35,29 +35,17 @@ export class CallsMediaRevocationService {
 		if (connection != null) {
 			// Invalidate first so an in-flight media operation cannot retain new tracks.
 			await this.liveConnections.clear(participant.id, connection.connectionId, connection.generation);
-			try {
-				await this.closeGeneration(participant.id, connection.generation);
-			} catch (error) {
-				console.error('[Calls] Provider track close failed during participant revocation', error);
-			}
+			await this.bestEffort('Provider track close failed during participant revocation', () => this.closeGeneration(participant.id, connection.generation));
 			await this.quota.release(connection.applicationId, participant.id);
 		} else {
 			// The live connection expires before its media bindings, so an absent host may still be publishing.
 			const publications = (await this.bindings.listRoomPublications(participant.roomId)).filter(binding => binding.participantId === participant.id);
 			for (const generation of new Set(publications.map(binding => binding.generation))) {
-				try {
-					await this.closeGeneration(participant.id, generation);
-				} catch (error) {
-					console.error('[Calls] Provider track close failed during participant revocation', error);
-				}
+				await this.bestEffort('Provider track close failed during participant revocation', () => this.closeGeneration(participant.id, generation));
 			}
 			for (const applicationId of new Set(publications.map(binding => binding.applicationId))) await this.quota.release(applicationId, participant.id);
 		}
-		try {
-			await this.turnCredentials.revokeParticipant(participant.id);
-		} catch (error) {
-			console.error('[Calls] TURN revocation failed during participant revocation', error);
-		}
+		await this.bestEffort('TURN revocation failed during participant revocation', () => this.turnCredentials.revokeParticipant(participant.id));
 		await this.events.publish(participant.roomId, roomRevision, 'revoked', { participantId: participant.id, reason });
 	}
 
@@ -133,5 +121,13 @@ export class CallsMediaRevocationService {
 			true,
 		)));
 		await Promise.all(publications.map(publication => this.quota.releaseTrack(publication.applicationId, publication.providerTrackName)));
+	}
+
+	private async bestEffort(label: string, action: () => Promise<unknown>): Promise<void> {
+		try {
+			await action();
+		} catch (error) {
+			console.error(`[Calls] ${label}`, error);
+		}
 	}
 }

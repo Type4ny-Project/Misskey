@@ -122,11 +122,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 			await this.callsEventService.publish(roomId, ended.revision, 'lifecycle', { state: 'ended', reason: 'host-timeout' });
 			this.callsEventService.publishRoomsList('updated', { roomId, action: 'ended' });
 			this.callsTelemetryService.lifecycle({ action: 'room-ended', roomId, reason: 'host-timeout' });
-			try {
-				await this.callsMediaRevocationService.revokeRoom(roomId, ended.revision, 'room-ended');
-			} finally {
-				await this.callsParticipantsRepository.update({ roomId, state: 'active' }, { state: 'left', leftAt: ended.endedAt, updatedAt: new Date() });
-			}
+			await this.finalizeEndedRoom(roomId, ended.revision, ended.endedAt);
 		}
 	}
 
@@ -267,13 +263,9 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		});
 		const visible: MiCallsRoom[] = [];
 		for (const room of candidates) {
-			try {
-				await this.assertCanAccess(user, room);
-				visible.push(room);
-				if (visible.length === limit) break;
-			} catch (error) {
-				if (!(error instanceof CallsRoomError) || error.code !== 'access-denied') throw error;
-			}
+			if (!await this.canAccess(user, room)) continue;
+			visible.push(room);
+			if (visible.length === limit) break;
 		}
 		return visible;
 	}
@@ -287,12 +279,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		const roomsById = new Map(rooms.map(room => [room.id, room]));
 		const accessible = new Set<string>();
 		for (const room of rooms) {
-			try {
-				await this.assertCanAccess(viewer, room);
-				accessible.add(room.id);
-			} catch (error) {
-				if (!(error instanceof CallsRoomError) || error.code !== 'access-denied') throw error;
-			}
+			if (await this.canAccess(viewer, room)) accessible.add(room.id);
 		}
 		return participants.flatMap(participant => {
 			const room = roomsById.get(participant.roomId);
@@ -332,31 +319,19 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		if (room.state !== from || !isCallsRoomTransitionAllowed(room.state, to)) throw new CallsRoomError('invalid-state');
 
 		const now = new Date();
-		const result = await this.callsRoomsRepository.createQueryBuilder()
-			.update()
-			.set({
-				state: to,
-				startedAt: to === 'open' ? now : room.startedAt,
-				endedAt: to === 'ended' || to === 'cancelled' ? now : null,
-				revision: () => '"revision" + 1',
-				updatedAt: now,
-			})
-			.where('id = :roomId AND revision = :expectedRevision', { roomId, expectedRevision })
-			.returning('*')
-			.execute();
-		if (result.affected !== 1) throw new CallsRoomError('stale-revision');
-		const updated = result.raw[0] as MiCallsRoom;
+		const updated = await this.updateRoomWithRevision(roomId, expectedRevision, {
+			state: to,
+			startedAt: to === 'open' ? now : room.startedAt,
+			endedAt: to === 'ended' || to === 'cancelled' ? now : null,
+			updatedAt: now,
+		});
 		if (to === 'open') await this.callsLiveConnectionService.touchHost(roomId);
 		else await this.callsLiveConnectionService.removeHostDeadline(roomId);
 		await this.callsEventService.publish(roomId, updated.revision, 'lifecycle', { state: updated.state });
 		this.callsTelemetryService.lifecycle({ action: `room-${updated.state}`, roomId });
 		this.callsEventService.publishRoomsList('updated', { roomId, action: updated.state as 'open' | 'ended' | 'cancelled' });
 		if (updated.state === 'ended' || updated.state === 'cancelled') {
-			try {
-				await this.callsMediaRevocationService.revokeRoom(roomId, updated.revision, 'room-ended');
-			} finally {
-				await this.callsParticipantsRepository.update({ roomId, state: 'active' }, { state: 'left', leftAt: updated.endedAt, updatedAt: new Date() });
-			}
+			await this.finalizeEndedRoom(roomId, updated.revision, updated.endedAt);
 		}
 		return updated;
 	}
@@ -520,14 +495,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		if (role === 'speaker') await this.assertCanJoin({ id: participant.userId });
 		if (role === 'speaker' && participant.role !== role) await this.assertCapacity(room, role, participant.id);
 
-		const revisionResult = await this.callsRoomsRepository.createQueryBuilder()
-			.update()
-			.set({ revision: () => '"revision" + 1', updatedAt: new Date() })
-			.where('id = :roomId AND revision = :expectedRevision AND state = :state', { roomId, expectedRevision, state: 'open' })
-			.returning('revision')
-			.execute();
-		if (revisionResult.affected !== 1) throw new CallsRoomError('stale-revision');
-		const revision = Number((revisionResult.raw[0] as { revision: number }).revision);
+		const revision = await this.bumpExpectedRevision(roomId, expectedRevision, 'open');
 		const now = new Date();
 		await this.callsParticipantsRepository.update(participant.id, {
 			role,
@@ -535,18 +503,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 			speakerRequestedAt: null,
 			updatedAt: now,
 		});
-		await this.callsModerationLogsRepository.insert({
-			id: this.idService.gen(),
-			roomId,
-			actorUserId: host.id,
-			targetParticipantId: participant.id,
-			action,
-			previousRole: participant.role,
-			nextRole: role,
-			reason: null,
-			roomRevision: revision,
-			createdAt: now,
-		});
+		await this.logModeration({ roomId, actorUserId: host.id, targetParticipantId: participant.id, action, previousRole: participant.role, nextRole: role, roomRevision: revision, createdAt: now });
 		const updated = await this.callsParticipantsRepository.findOneByOrFail({ id: participant.id });
 		await this.callsEventService.publish(roomId, revision, 'role', { participantId: participant.id, role });
 		if (role === 'speaker' && participant.role === 'listener') {
@@ -597,11 +554,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		const now = new Date();
 		await this.callsParticipantsRepository.update(participant.id, { isMuted, updatedAt: now });
 		const revision = await this.bumpRevision(roomId);
-		await this.callsModerationLogsRepository.insert({
-			id: this.idService.gen(), roomId, actorUserId: user.id, targetParticipantId: participant.id,
-			action: isMuted ? 'mute' : 'unmute', previousRole: participant.role, nextRole: participant.role,
-			reason: null, roomRevision: revision, createdAt: now,
-		});
+		await this.logModeration({ roomId, actorUserId: user.id, targetParticipantId: participant.id, action: isMuted ? 'mute' : 'unmute', previousRole: participant.role, nextRole: participant.role, roomRevision: revision, createdAt: now });
 		await this.callsEventService.publish(roomId, revision, 'mute', { participantId: participant.id, isMuted });
 		if (isMuted) await this.callsEventService.clearSpeaking?.(roomId, revision, participant.id);
 		this.callsTelemetryService.lifecycle({ action: isMuted ? 'participant-muted' : 'participant-unmuted', roomId, participantId: participant.id });
@@ -619,19 +572,10 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 			await this.callsEventService.clearSpeaking?.(roomId, room.revision, participant.id);
 			return;
 		}
-		const result = await this.callsRoomsRepository.createQueryBuilder().update()
-			.set({ revision: () => '"revision" + 1', updatedAt: new Date() })
-			.where('id = :roomId AND revision = :expectedRevision AND state = :state', { roomId, expectedRevision, state: 'open' })
-			.returning('revision').execute();
-		if (result.affected !== 1) throw new CallsRoomError('stale-revision');
-		const revision = Number((result.raw[0] as { revision: number }).revision);
+		const revision = await this.bumpExpectedRevision(roomId, expectedRevision, 'open');
 		const now = new Date();
 		await this.callsParticipantsRepository.update(participant.id, { isMuted: true, updatedAt: now });
-		await this.callsModerationLogsRepository.insert({
-			id: this.idService.gen(), roomId, actorUserId: actor.id, targetParticipantId: participant.id,
-			action: 'mute', previousRole: participant.role, nextRole: participant.role,
-			reason: null, roomRevision: revision, createdAt: now,
-		});
+		await this.logModeration({ roomId, actorUserId: actor.id, targetParticipantId: participant.id, action: 'mute', previousRole: participant.role, nextRole: participant.role, roomRevision: revision, createdAt: now });
 		await this.callsEventService.publish(roomId, revision, 'mute', { participantId: participant.id, isMuted: true });
 		await this.callsEventService.clearSpeaking?.(roomId, revision, participant.id);
 		this.callsTelemetryService.lifecycle({ action: 'participant-muted', roomId, participantId: participant.id, reason: 'moderation' });
@@ -644,12 +588,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		await this.assertCanModerateParticipants(actor, room);
 		const participant = await this.callsParticipantsRepository.findOneBy({ id: participantId, roomId, state: 'active' });
 		if (participant == null || participant.role !== 'speaker') throw new CallsRoomError('participant-not-found');
-		const result = await this.callsRoomsRepository.createQueryBuilder().update()
-			.set({ revision: () => '"revision" + 1', updatedAt: new Date() })
-			.where('id = :roomId AND revision = :expectedRevision AND state = :state', { roomId, expectedRevision, state: 'open' })
-			.returning('revision').execute();
-		if (result.affected !== 1) throw new CallsRoomError('stale-revision');
-		const revision = Number((result.raw[0] as { revision: number }).revision);
+		const revision = await this.bumpExpectedRevision(roomId, expectedRevision, 'open');
 		await this.callsMediaRevocationService.stopParticipantVideo(participant, mediaSource, revision);
 		this.callsTelemetryService.lifecycle({ action: `participant-${mediaSource}-stopped`, roomId, participantId: participant.id, reason: 'moderation' });
 	}
@@ -672,12 +611,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		if (room.state !== 'scheduled' && room.state !== 'open') throw new CallsRoomError('invalid-state');
 		const sanitizedTitle = this.sanitizeMetadata(title);
 		if (sanitizedTitle.length === 0) throw new CallsRoomError('invalid-metadata');
-		const result = await this.callsRoomsRepository.createQueryBuilder().update()
-			.set({ title: sanitizedTitle, revision: () => '"revision" + 1', updatedAt: new Date() })
-			.where('id = :roomId AND revision = :expectedRevision AND state = :state', { roomId, expectedRevision, state: room.state })
-			.returning('*').execute();
-		if (result.affected !== 1) throw new CallsRoomError('stale-revision');
-		const updated = result.raw[0] as MiCallsRoom;
+		const updated = await this.updateRoomWithRevision(roomId, expectedRevision, { title: sanitizedTitle }, room.state);
 		await this.callsEventService.publish(roomId, updated.revision, 'title', { title: updated.title });
 		this.callsEventService.publishRoomsList('updated', { roomId, action: 'title' });
 		return updated;
@@ -747,12 +681,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		if (participant == null || participant.role === 'host') throw new CallsRoomError('participant-not-found');
 		const moderatorUserIds = room.moderatorUserIds.filter(id => id !== participant.userId);
 		if (isModerator) moderatorUserIds.push(participant.userId);
-		const result = await this.callsRoomsRepository.createQueryBuilder().update()
-			.set({ moderatorUserIds, revision: () => '"revision" + 1', updatedAt: new Date() })
-			.where('id = :roomId AND revision = :expectedRevision AND state = :state', { roomId, expectedRevision, state: 'open' })
-			.returning('*').execute();
-		if (result.affected !== 1) throw new CallsRoomError('stale-revision');
-		const updated = result.raw[0] as MiCallsRoom;
+		const updated = await this.updateRoomWithRevision(roomId, expectedRevision, { moderatorUserIds }, 'open');
 		await this.callsEventService.publish(roomId, updated.revision, 'participant', { participantId, action: 'updated' });
 		return updated;
 	}
@@ -763,20 +692,12 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		await this.assertCanModerateParticipants(host, room);
 		const participant = await this.callsParticipantsRepository.findOneBy({ id: participantId, roomId, state: 'active' });
 		if (participant == null || participant.role === 'host') throw new CallsRoomError('participant-not-found');
-		const result = await this.callsRoomsRepository.createQueryBuilder().update()
-			.set({ revision: () => '"revision" + 1', updatedAt: new Date() })
-			.where('id = :roomId AND revision = :expectedRevision', { roomId, expectedRevision })
-			.returning('revision').execute();
-		if (result.affected !== 1) throw new CallsRoomError('stale-revision');
+		const revision = await this.bumpExpectedRevision(roomId, expectedRevision);
 		const now = new Date();
 		await this.callsParticipantsRepository.update(participant.id, { state: 'removed', leftAt: now, isMuted: true, updatedAt: now });
-		await this.callsModerationLogsRepository.insert({
-			id: this.idService.gen(), roomId, actorUserId: host.id, targetParticipantId: participant.id,
-			action: 'remove', previousRole: participant.role, nextRole: null, reason: reason ?? null,
-			roomRevision: Number((result.raw[0] as { revision: number }).revision), createdAt: now,
-		});
-		await this.callsEventService.publish(roomId, Number((result.raw[0] as { revision: number }).revision), 'participant', { participantId: participant.id, action: 'removed' });
-		await this.callsMediaRevocationService.revokeParticipant(participant, Number((result.raw[0] as { revision: number }).revision), 'moderation');
+		await this.logModeration({ roomId, actorUserId: host.id, targetParticipantId: participant.id, action: 'remove', previousRole: participant.role, nextRole: null, reason: reason ?? null, roomRevision: revision, createdAt: now });
+		await this.callsEventService.publish(roomId, revision, 'participant', { participantId: participant.id, action: 'removed' });
+		await this.callsMediaRevocationService.revokeParticipant(participant, revision, 'moderation');
 		this.callsTelemetryService.lifecycle({ action: 'participant-removed', roomId, participantId: participant.id, reason: 'moderation' });
 	}
 
@@ -785,6 +706,54 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		if (room.ownerUserId === actor.id || await this.roleService.isModerator(actor)) return;
 		if (!room.moderatorUserIds.includes(actor.id) || !(await this.callsParticipantsRepository.existsBy({ roomId: room.id, userId: actor.id, state: 'active' }))) throw new CallsRoomError('access-denied');
 		await this.assertCanAccess(actor, room);
+	}
+
+	private async canAccess(user: MiUser, room: MiCallsRoom): Promise<boolean> {
+		try {
+			await this.assertCanAccess(user, room);
+			return true;
+		} catch (error) {
+			if (error instanceof CallsRoomError && error.code === 'access-denied') return false;
+			throw error;
+		}
+	}
+
+	private async finalizeEndedRoom(roomId: string, revision: number, endedAt: Date | null): Promise<void> {
+		try {
+			await this.callsMediaRevocationService.revokeRoom(roomId, revision, 'room-ended');
+		} finally {
+			await this.callsParticipantsRepository.update({ roomId, state: 'active' }, { state: 'left', leftAt: endedAt, updatedAt: new Date() });
+		}
+	}
+
+	private async logModeration(entry: Pick<MiCallsModerationLog, 'roomId' | 'actorUserId' | 'targetParticipantId' | 'action' | 'previousRole' | 'nextRole' | 'roomRevision' | 'createdAt'> & { reason?: string | null }): Promise<void> {
+		await this.callsModerationLogsRepository.insert({
+			id: this.idService.gen(),
+			...entry,
+			reason: entry.reason ?? null,
+		});
+	}
+
+	private async updateRoomWithRevision(
+		roomId: string,
+		expectedRevision: number,
+		patch: Partial<Pick<MiCallsRoom, 'state' | 'startedAt' | 'endedAt' | 'title' | 'moderatorUserIds' | 'updatedAt'>>,
+		state?: MiCallsRoom['state'],
+	): Promise<MiCallsRoom> {
+		const where = state == null
+			? 'id = :roomId AND revision = :expectedRevision'
+			: 'id = :roomId AND revision = :expectedRevision AND state = :state';
+		const result = await this.callsRoomsRepository.createQueryBuilder().update()
+			.set({ updatedAt: new Date(), ...patch, revision: () => '"revision" + 1' })
+			.where(where, state == null ? { roomId, expectedRevision } : { roomId, expectedRevision, state })
+			.returning('*').execute();
+		if (result.affected !== 1) throw new CallsRoomError('stale-revision');
+		return result.raw[0] as MiCallsRoom;
+	}
+
+	private async bumpExpectedRevision(roomId: string, expectedRevision: number, state?: MiCallsRoom['state']): Promise<number> {
+		const updated = await this.updateRoomWithRevision(roomId, expectedRevision, {}, state);
+		return Number(updated.revision);
 	}
 
 	private async bumpRevision(roomId: string): Promise<number> {

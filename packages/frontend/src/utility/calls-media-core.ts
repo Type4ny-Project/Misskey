@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import type { CallsMediaFailure } from './calls-media.js';
+import type { CallsMediaFailure, CallsVideoQuality } from './calls-media.js';
 
 export function detectCallsMediaCapabilities() {
 	return {
@@ -21,15 +21,55 @@ export function normalizeCallsMediaError(error: unknown): CallsMediaFailure {
 	if (error.name === 'NotFoundError') return 'device-not-found';
 	if (error.name === 'OverconstrainedError') return 'constraint-mismatch';
 	if (error.name === 'TimeoutError') return 'permission-pending';
-	if (error.name === 'AbortError' || error.name === 'NotReadableError') return 'hardware-failure';
 	return 'hardware-failure';
 }
 
 export function preferOpus<T extends { mimeType: string }>(codecs: T[]): T[] {
-	return [...codecs].sort((left, right) => {
-		const leftOpus = left.mimeType.toLowerCase() === 'audio/opus' ? 1 : 0;
-		const rightOpus = right.mimeType.toLowerCase() === 'audio/opus' ? 1 : 0;
-		return rightOpus - leftOpus;
+	return [...codecs].sort((left, right) => Number(right.mimeType.toLowerCase() === 'audio/opus') - Number(left.mimeType.toLowerCase() === 'audio/opus'));
+}
+
+export function callsVideoConstraints(quality: CallsVideoQuality): MediaTrackConstraints {
+	if (quality.height === 'source') return { frameRate: { ideal: quality.frameRate, max: quality.frameRate } };
+	const width = { 480: 854, 720: 1280, 1080: 1920, 1440: 2560, 2160: 3840 }[quality.height];
+	return { width: { ideal: width, max: width }, height: { ideal: quality.height, max: quality.height }, frameRate: { ideal: quality.frameRate, max: quality.frameRate } };
+}
+
+export function applyCallsCodecPreferences(transceiver: RTCRtpTransceiver, kind: string): void {
+	if (typeof transceiver.setCodecPreferences !== 'function') return;
+	if (kind === 'audio') {
+		const capabilities = (typeof RTCRtpSender !== 'undefined' ? RTCRtpSender.getCapabilities?.('audio') : undefined)
+			?? (typeof RTCRtpReceiver !== 'undefined' ? RTCRtpReceiver.getCapabilities?.('audio') : undefined);
+		if (capabilities != null && capabilities.codecs.length > 0) transceiver.setCodecPreferences(preferOpus(capabilities.codecs));
+		return;
+	}
+	const codecs = (typeof RTCRtpSender !== 'undefined' ? RTCRtpSender.getCapabilities?.('video') : undefined)?.codecs
+		.filter(codec => ['video/vp8', 'video/rtx'].includes(codec.mimeType.toLowerCase()));
+	if (codecs?.some(codec => codec.mimeType.toLowerCase() === 'video/vp8')) transceiver.setCodecPreferences(codecs);
+}
+
+export function waitForCallsIceGathering(peer: RTCPeerConnection, signal?: AbortSignal): Promise<void> {
+	if (signal?.aborted || peer.iceGatheringState == null || peer.iceGatheringState === 'complete') return Promise.resolve();
+	if (peer.iceConnectionState === 'connected' || peer.iceConnectionState === 'completed') return Promise.resolve();
+	return new Promise<void>(resolve => {
+		let graceTimer: number | null = null;
+		let maxTimer = 0;
+		const finish = () => {
+			window.clearTimeout(maxTimer);
+			if (graceTimer != null) window.clearTimeout(graceTimer);
+			peer.removeEventListener('icegatheringstatechange', onState);
+			peer.removeEventListener('icecandidate', onCandidate);
+			signal?.removeEventListener('abort', finish);
+			resolve();
+		};
+		const onState = () => { if (peer.iceGatheringState === 'complete') finish(); };
+		const onCandidate = (event: RTCPeerConnectionIceEvent) => {
+			if (event.candidate == null) finish();
+			else if (graceTimer == null) graceTimer = window.setTimeout(finish, 500);
+		};
+		maxTimer = window.setTimeout(finish, 2000);
+		peer.addEventListener('icegatheringstatechange', onState);
+		peer.addEventListener('icecandidate', onCandidate);
+		signal?.addEventListener('abort', finish, { once: true });
 	});
 }
 
@@ -45,6 +85,15 @@ export type CallsNormalizedStats = {
 	reconnectReason: 'failed' | 'disconnected' | 'stale-generation' | null;
 	recoveryTimeMs: number | null;
 };
+
+export function sumCallsStatsBytes(report: { forEach(callback: (value: Record<string, unknown>) => void): void }): number {
+	let bytes = 0;
+	report.forEach(value => {
+		if (value.type === 'inbound-rtp' && typeof value.bytesReceived === 'number') bytes += value.bytesReceived;
+		if (value.type === 'outbound-rtp' && typeof value.bytesSent === 'number') bytes += value.bytesSent;
+	});
+	return bytes;
+}
 
 export function normalizeCallsStats(
 	report: { forEach(callback: (value: Record<string, unknown>) => void): void },
@@ -67,18 +116,13 @@ export function normalizeCallsStats(
 			if (typeof value.packetsLost === 'number') stats.packetsLost = (stats.packetsLost ?? 0) + value.packetsLost;
 			if (typeof value.jitter === 'number') stats.jitter = stats.jitter == null ? value.jitter : Math.max(stats.jitter, value.jitter);
 			if (typeof value.roundTripTime === 'number') stats.roundTripTime = value.roundTripTime;
-			// Never read inbound-rtp audioLevel as the local microphone level.
 			if (value.type === 'outbound-rtp' && typeof value.audioLevel === 'number') fallbackAudioLevel = value.audioLevel;
 		}
-		if (value.type === 'media-source' && (value.kind == null || value.kind === 'audio') && typeof value.audioLevel === 'number') {
-			stats.audioLevel = value.audioLevel;
-		}
-		if (value.type === 'track' && value.remoteSource !== true && typeof value.audioLevel === 'number') {
-			fallbackAudioLevel = value.audioLevel;
-		}
+		if (value.type === 'media-source' && (value.kind == null || value.kind === 'audio') && typeof value.audioLevel === 'number') stats.audioLevel = value.audioLevel;
+		if (value.type === 'track' && value.remoteSource !== true && typeof value.audioLevel === 'number') fallbackAudioLevel = value.audioLevel;
 		if (value.type === 'remote-inbound-rtp' && typeof value.roundTripTime === 'number') stats.roundTripTime = value.roundTripTime;
 	});
-	if (stats.audioLevel == null) stats.audioLevel = fallbackAudioLevel;
+	stats.audioLevel ??= fallbackAudioLevel;
 	if (elapsedSeconds > 0 && bytes >= previousBytes) stats.bitrate = ((bytes - previousBytes) * 8) / elapsedSeconds;
 	return stats;
 }

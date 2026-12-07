@@ -18,11 +18,14 @@ import Channel, { type ChannelRequest } from '../channel.js';
 
 @Injectable({ scope: Scope.TRANSIENT })
 export class CallsRoomChannel extends Channel {
+	private static readonly accessCacheTtlMs = 10_000;
 	public readonly chName = 'callsRoom';
 	public static shouldShare = false;
 	public static requireCredential = true as const;
 	public static kind = 'read:calls';
 	private roomId: string;
+	private verifiedRoomRevision = -1;
+	private accessVerifiedUntil = 0;
 
 	constructor(
 		@Inject(REQUEST) request: ChannelRequest,
@@ -41,18 +44,33 @@ export class CallsRoomChannel extends Channel {
 		try {
 			const room = await this.callsRoomService.getRoom(this.roomId);
 			await this.callsRoomService.assertCanAccess(this.user, room);
+			this.verifiedRoomRevision = room.revision;
+			this.accessVerifiedUntil = Date.now() + CallsRoomChannel.accessCacheTtlMs;
 		} catch { return false; }
 		this.subscriber.on(`callsRoomStream:${this.roomId}`, this.onEvent);
 		return true;
 	}
 
+	private canSkipAccessCheck(data: GlobalEvents['callsRoom']['payload']): boolean {
+		if (Date.now() >= this.accessVerifiedUntil) return false;
+		if (data.type === 'speaking') return true;
+		return (data.type === 'mute' || data.type === 'track' || data.type === 'videoStopped' || data.type === 'speakerRequest')
+			&& data.body.roomRevision === this.verifiedRoomRevision;
+	}
+
 	@bindThis
 	private async onEvent(data: GlobalEvents['callsRoom']['payload']) {
 		if (this.user == null) return;
+		if (this.canSkipAccessCheck(data)) {
+			this.send(data.type, data.body);
+			return;
+		}
 		let room: Awaited<ReturnType<CallsRoomService['getRoom']>>;
 		try {
 			room = await this.callsRoomService.getRoom(this.roomId);
 			await this.callsRoomService.assertCanAccess(this.user, room);
+			this.verifiedRoomRevision = room.revision;
+			this.accessVerifiedUntil = Date.now() + CallsRoomChannel.accessCacheTtlMs;
 		} catch (error) {
 			this.dispose();
 			if (error instanceof CallsFeatureDisabledError || (error instanceof CallsRoomError && error.code === 'access-denied')) {

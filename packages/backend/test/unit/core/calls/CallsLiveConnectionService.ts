@@ -21,11 +21,16 @@ class FakeRedis {
 	public async get(key: string) { return this.values.get(key) ?? null; }
 	public async incr(key: string) { const value = (this.counters.get(key) ?? 0) + 1; this.counters.set(key, value); return value; }
 	public async set(key: string, value: string) { this.values.set(key, value); return 'OK'; }
-	public async eval(_script: string, _keys: number, key: string, connectionId: string, generation: number) {
+	public async eval(script: string, _keys: number, key: string, connectionId: string, generation: number, lastSeenAt?: string) {
 		const value = this.values.get(key);
-		if (value == null) return 0;
-		const decoded = JSON.parse(value) as { connectionId: string; generation: number };
-		if (decoded.connectionId !== connectionId || decoded.generation !== generation) return 0;
+		if (value == null) return script.includes('lastSeenAt') ? null : 0;
+		const decoded = JSON.parse(value) as { connectionId: string; generation: number; lastSeenAt?: string };
+		if (decoded.connectionId !== connectionId || decoded.generation !== generation) return script.includes('lastSeenAt') ? null : 0;
+		if (script.includes('lastSeenAt')) {
+			const encoded = JSON.stringify({ ...decoded, lastSeenAt });
+			this.values.set(key, encoded);
+			return encoded;
+		}
 		this.values.delete(key);
 		return 1;
 	}
@@ -79,5 +84,13 @@ describe('CallsLiveConnectionService', () => {
 		const second = await service.replace('participant', 'connection-2');
 		expect(await service.clear('participant', 'connection-1', 1)).toBe(false);
 		expect(await service.clear('participant', 'connection-2', second.current.generation)).toBe(true);
+	});
+
+	test('heartbeat atomically rejects stale generations without overwriting the current connection', async () => {
+		const service = new CallsLiveConnectionService(new FakeRedis() as unknown as Redis.Redis);
+		await service.replace('participant', 'connection-1');
+		const second = await service.replace('participant', 'connection-2');
+		await expect(service.heartbeat('participant', 'connection-1', 1)).rejects.toBeInstanceOf(StaleCallsConnectionError);
+		expect(await service.get('participant')).toMatchObject({ connectionId: 'connection-2', generation: second.current.generation });
 	});
 });

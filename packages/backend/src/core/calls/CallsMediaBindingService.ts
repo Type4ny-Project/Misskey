@@ -100,8 +100,9 @@ export class CallsMediaBindingService {
 
 	public async listGenerationPublications(participantId: string, generation: number): Promise<CallsPublicationBinding[]> {
 		const ids = await this.redis.smembers(this.generationKey(participantId, generation));
-		const bindings = await Promise.all(ids.map(async id => this.getPublication(id).catch(() => null)));
-		return bindings.filter((binding): binding is CallsPublicationBinding => binding != null);
+		if (ids.length === 0) return [];
+		const values = await this.redis.mget(ids.map(id => this.publicationKey(id)));
+		return values.flatMap(value => value == null ? [] : [JSON.parse(value) as CallsPublicationBinding]);
 	}
 
 	public async clearGeneration(participantId: string, generation: number): Promise<CallsPublicationBinding[]> {

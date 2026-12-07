@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, test } from 'vitest';
-import { normalizeCallsMediaError, normalizeCallsStats, preferOpus } from '@/utility/calls-media-core.js';
+import { normalizeCallsMediaError, normalizeCallsStats, preferOpus, sanitizeCallsRemoteAnswerSdp } from '@/utility/calls-media-core.js';
 
 describe('Calls media browser contract', () => {
 	test('prefers Opus without removing RED, FEC, or auxiliary codecs', () => {
@@ -59,5 +59,27 @@ describe('Calls media browser contract', () => {
 		];
 		const report = { forEach(callback: (value: Record<string, unknown>) => void) { values.forEach(callback); } };
 		expect(normalizeCallsStats(report).audioLevel).toBe(0.001);
+	});
+
+	test('strips a=extmap lines only from a=inactive m-sections in remote SDP answers', () => {
+		const sdp = [
+			'v=0',
+			'a=group:BUNDLE 0 1',
+			'm=video 9 UDP/TLS/RTP/SAVPF 96',
+			'a=mid:0',
+			'a=inactive',
+			'a=extmap:1 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01',
+			'a=extmap:2 urn:ietf:params:rtp-hdrext:sdes:mid',
+			'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+			'a=mid:1',
+			'a=recvonly',
+			'a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
+			'',
+		].join('\r\n');
+		const sanitized = sanitizeCallsRemoteAnswerSdp(sdp);
+		expect(sanitized).not.toContain('a=extmap:1 ');
+		expect(sanitized).not.toContain('urn:ietf:params:rtp-hdrext:sdes:mid');
+		expect(sanitized).toContain('a=mid:0\r\na=inactive\r\nm=audio');
+		expect(sanitized).toContain('a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time');
 	});
 });

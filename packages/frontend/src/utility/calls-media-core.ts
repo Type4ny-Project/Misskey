@@ -34,6 +34,19 @@ export function callsVideoConstraints(quality: CallsVideoQuality): MediaTrackCon
 	return { width: { ideal: width, max: width }, height: { ideal: quality.height, max: quality.height }, frameRate: { ideal: quality.frameRate, max: quality.frameRate } };
 }
 
+export function sanitizeCallsRemoteAnswerSdp(sdp: string): string {
+	// Cloudflare Realtime SFU may renumber a=extmap IDs to 1..4 on a=inactive video sections,
+	// violating RFC 8285 and colliding with active BUNDLE MIDs in Chromium.
+	const lineEnding = sdp.includes('\r\n') ? '\r\n' : '\n';
+	const sections = sdp.split(/(?=^m=)/m);
+	return sections.map((section, index) => {
+		if (index === 0) return section;
+		const lines = section.split(/\r?\n/);
+		if (!lines.some(line => line === 'a=inactive')) return section;
+		return lines.filter(line => !line.startsWith('a=extmap:')).join(lineEnding);
+	}).join('');
+}
+
 export function applyCallsCodecPreferences(transceiver: RTCRtpTransceiver, kind: string): void {
 	if (typeof transceiver.setCodecPreferences !== 'function') return;
 	if (kind === 'audio') {

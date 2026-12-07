@@ -28,10 +28,10 @@ function createFixture(role: MiCallsParticipant['role'] = 'speaker') {
 		bindSession: vi.fn().mockResolvedValue(undefined),
 		assertCurrent: vi.fn().mockResolvedValue({ participantId: participant.id, connectionId: 'connection-a', generation: 2, applicationId: 'app-a', sessionId: 'session-a' }),
 		clear: vi.fn().mockResolvedValue(true),
-		heartbeat: vi.fn(),
+		heartbeat: vi.fn().mockResolvedValue({ participantId: participant.id, connectionId: 'connection-a', generation: 2, applicationId: 'app-a', sessionId: 'session-a' }),
 		touchHost: vi.fn(),
 	};
-	const bindings = { getPublication: vi.fn(), createPublication: vi.fn(), markPublicationReady: vi.fn(), removePublication: vi.fn(), listRoomPublications: vi.fn().mockResolvedValue([]), heartbeat: vi.fn(), addSubscriptions: vi.fn(), removeSubscriptions: vi.fn(), clearSubscriptions: vi.fn().mockResolvedValue([]) };
+	const bindings = { getPublication: vi.fn(), createPublication: vi.fn(), markPublicationReady: vi.fn(), removePublication: vi.fn(), listRoomPublications: vi.fn().mockResolvedValue([]), listGenerationPublications: vi.fn().mockResolvedValue([]), heartbeat: vi.fn(), addSubscriptions: vi.fn(), removeSubscriptions: vi.fn(), clearSubscriptions: vi.fn().mockResolvedValue([]) };
 	const provider = { createSession: vi.fn().mockResolvedValue({ sessionId: 'session-a' }), addTracks: vi.fn(), closeTracks: vi.fn(), renegotiate: vi.fn() };
 	const events = { publish: vi.fn() };
 	const revocation = { closeGeneration: vi.fn(), revokeLostGeneration: vi.fn() };
@@ -244,16 +244,21 @@ describe('CallsMediaService authorization boundaries', () => {
 
 	test('heartbeat turns lost Redis live state into a targeted generation reset', async () => {
 		const fixture = createFixture();
-		fixture.live.assertCurrent.mockRejectedValue(new StaleCallsConnectionError());
+		fixture.live.heartbeat.mockRejectedValue(new StaleCallsConnectionError());
 		await expect(fixture.service.heartbeat(user, room.id, 'connection-a', 7)).rejects.toBeInstanceOf(StaleCallsConnectionError);
 		expect(fixture.revocation.revokeLostGeneration).toHaveBeenCalledWith(fixture.participant, 7, room.revision, 'connection-a');
 		expect(fixture.bindings.heartbeat).not.toHaveBeenCalled();
 	});
 
-	test('heartbeat keeps the current participant publications alive', async () => {
+	test('heartbeat keeps the current participant publications alive without contending on the room lock', async () => {
 		const fixture = createFixture('host');
+		fixture.bindings.listGenerationPublications.mockResolvedValue([{ providerTrackName: 'mic-track' }]);
 		await fixture.service.heartbeat(user, room.id, 'connection-a', 2);
+		expect(fixture.live.withRoomLock).not.toHaveBeenCalled();
 		expect(fixture.bindings.heartbeat).toHaveBeenCalledWith(room.id, fixture.participant.id, 2);
+		expect(fixture.bindings.listGenerationPublications).toHaveBeenCalledWith(fixture.participant.id, 2);
+		expect(fixture.bindings.listRoomPublications).not.toHaveBeenCalled();
+		expect(fixture.quota.touch).toHaveBeenCalledWith('app-a', fixture.participant.id, ['mic-track']);
 	});
 
 	test('a new device replaces only the previous connection', async () => {
@@ -287,7 +292,7 @@ describe('CallsMediaService authorization boundaries', () => {
 
 	test('an old heartbeat targets the old device without revoking the new credentials', async () => {
 		const fixture = createFixture();
-		fixture.live.assertCurrent.mockRejectedValue(new StaleCallsConnectionError());
+		fixture.live.heartbeat.mockRejectedValue(new StaleCallsConnectionError());
 		fixture.live.get.mockResolvedValue({ connectionId: 'new-device', generation: 3 });
 		await expect(fixture.service.heartbeat(user, room.id, 'old-device', 2)).rejects.toBeInstanceOf(StaleCallsConnectionError);
 		expect(fixture.events.publish).toHaveBeenCalledWith(room.id, room.revision, 'revoked', { participantId: fixture.participant.id, reason: 'replaced', connectionId: 'old-device', generation: 2 });

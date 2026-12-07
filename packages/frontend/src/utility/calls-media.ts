@@ -10,6 +10,7 @@ import {
 	detectCallsMediaCapabilities,
 	normalizeCallsMediaError,
 	normalizeCallsStats,
+	sanitizeCallsRemoteAnswerSdp,
 	sumCallsStatsBytes,
 	waitForCallsIceGathering,
 } from './calls-media-core.js';
@@ -607,7 +608,10 @@ export class CallsMediaController {
 	private async applyNegotiation(peer: RTCPeerConnection, negotiation: CallsNegotiation, depth = 0): Promise<void> {
 		if (this.peer !== peer || negotiation.sessionDescription == null) return;
 		if (depth > 5) throw new Error('Too many consecutive renegotiations');
-		await peer.setRemoteDescription(negotiation.sessionDescription);
+		const description = negotiation.sessionDescription.type === 'answer'
+			? { type: 'answer' as const, sdp: sanitizeCallsRemoteAnswerSdp(negotiation.sessionDescription.sdp) }
+			: negotiation.sessionDescription;
+		await peer.setRemoteDescription(description);
 		if (negotiation.sessionDescription.type !== 'offer') return;
 		try {
 			await this.ensureCredential();
@@ -701,7 +705,8 @@ export class CallsMediaController {
 
 	private async abortLocalOffer(peer: RTCPeerConnection, transceiver: RTCRtpTransceiver, local: CallsLocalTrack): Promise<void> {
 		if (peer.signalingState === 'have-local-offer') await peer.setLocalDescription({ type: 'rollback' }).catch(() => undefined);
-		transceiver.stop();
+		if (transceiver.mid === '0') transceiver.direction = 'inactive';
+		else transceiver.stop();
 		local.transceiver = undefined;
 		local.publicationId = undefined;
 	}

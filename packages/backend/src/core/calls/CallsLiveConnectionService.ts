@@ -152,11 +152,27 @@ export class CallsLiveConnectionService {
 		return connection;
 	}
 
-	public async heartbeat(participantId: string, connectionId: string, generation: number): Promise<void> {
-		const connection = await this.assertCurrent(participantId, connectionId, generation);
-		connection.lastSeenAt = new Date().toISOString();
-		await this.redis.set(this.connectionKey(participantId), JSON.stringify(connection), 'EX', CallsLiveConnectionService.ttlSeconds);
+	public async heartbeat(participantId: string, connectionId: string, generation: number): Promise<CallsLiveConnection> {
+		const now = new Date().toISOString();
+		const updated = await this.redis.eval(
+			`local value = redis.call('GET', KEYS[1])
+			if not value then return nil end
+			local decoded = cjson.decode(value)
+			if decoded.connectionId ~= ARGV[1] or decoded.generation ~= tonumber(ARGV[2]) then return nil end
+			decoded.lastSeenAt = ARGV[3]
+			local encoded = cjson.encode(decoded)
+			redis.call('SET', KEYS[1], encoded, 'EX', tonumber(ARGV[4]))
+			return encoded`,
+			1,
+			this.connectionKey(participantId),
+			connectionId,
+			generation,
+			now,
+			CallsLiveConnectionService.ttlSeconds,
+		);
+		if (typeof updated !== 'string') throw new StaleCallsConnectionError();
 		await this.touchParticipantDeadline(participantId);
+		return JSON.parse(updated) as CallsLiveConnection;
 	}
 
 	public async bindSession(participantId: string, connectionId: string, generation: number, sessionId: string): Promise<void> {

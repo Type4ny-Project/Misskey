@@ -16,17 +16,31 @@ export class CallsTurnCredentialStoreService {
 	) {}
 
 	public async register(username: string, participantId: string, roomId: string, userId: string, expiresAt: string, ttl: number): Promise<void> {
-		const previous = await this.redis.get(`calls:turn-participant:${participantId}`);
-		if (previous != null && previous !== username) await this.revokeUsername(previous, participantId);
+		// Keep previous TURN credentials valid until their short TTL expires so active relays do not drop on refresh.
+		const participantKey = this.participantKey(participantId);
 		const pipeline = this.redis.pipeline();
 		pipeline.set(`calls:turn:${username}`, JSON.stringify({ roomId, participantId, userId, expiresAt }), 'EX', ttl);
-		pipeline.set(`calls:turn-participant:${participantId}`, username, 'EX', ttl);
+		pipeline.sadd(participantKey, username);
+		pipeline.expire(participantKey, ttl);
 		await pipeline.exec();
 	}
 
 	public async revokeParticipant(participantId: string): Promise<void> {
-		const username = await this.redis.get(`calls:turn-participant:${participantId}`);
-		if (username != null) await this.revokeUsername(username, participantId);
+		const participantKey = this.participantKey(participantId);
+		const legacyKey = `calls:turn-participant:${participantId}`;
+		const [usernames, legacyUsername] = await Promise.all([
+			this.redis.smembers(participantKey),
+			this.redis.get(legacyKey),
+		]);
+		const allUsernames = new Set(usernames);
+		if (legacyUsername != null) allUsernames.add(legacyUsername);
+		const results = await Promise.allSettled([...allUsernames].map(username => this.revokeUsername(username, participantId)));
+		const pipeline = this.redis.pipeline();
+		pipeline.del(participantKey);
+		pipeline.del(legacyKey);
+		await pipeline.exec();
+		const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+		if (failed != null) throw failed.reason;
 	}
 
 	public async revokeUsername(username: string, participantId?: string): Promise<void> {
@@ -41,8 +55,15 @@ export class CallsTurnCredentialStoreService {
 		} finally {
 			const pipeline = this.redis.pipeline();
 			pipeline.del(`calls:turn:${username}`);
-			if (participantId != null) pipeline.del(`calls:turn-participant:${participantId}`);
+			if (participantId != null) {
+				pipeline.srem(this.participantKey(participantId), username);
+				pipeline.del(`calls:turn-participant:${participantId}`);
+			}
 			await pipeline.exec();
 		}
+	}
+
+	private participantKey(participantId: string): string {
+		return `calls:turn-participants:${participantId}`;
 	}
 }

@@ -118,8 +118,8 @@ export function verifyCallsMediaCredential(
 	credential: string,
 	user: MiUser,
 	token: MiAccessToken | null,
-	input: { roomId: string; participantId: string; connectionId: string; generation: number; mediaSource?: 'microphone' | 'camera' | 'screen' },
+	input: { roomId: string; participantId: string; connectionId: string; generation: number; mediaSource?: 'microphone' | 'camera' | 'screen'; screenPublicationId?: string },
 	publish = false,
 ): void {
-	service.verify(credential, { ...input, userId: user.id, applicationId: callsApplicationId(token, user), publish, mediaKind: publish ? input.mediaSource == null || input.mediaSource === 'microphone' ? 'audio' : 'video' : undefined });
+	service.verify(credential, { ...input, userId: user.id, applicationId: callsApplicationId(token, user), publish, mediaKind: publish ? input.mediaSource == null || input.mediaSource === 'microphone' || input.screenPublicationId != null ? 'audio' : 'video' : undefined });
 }

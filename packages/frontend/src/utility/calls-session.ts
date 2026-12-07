@@ -109,8 +109,27 @@ let reconnectCountdownTimer: number | null = null;
 let reconnectConnection: CallsRoomConnection | null = null;
 let stopReconnectRoomWatch: (() => void) | null = null;
 let cancelingSpeakerRequest = false;
-let muteBusy = false;
+const muteBusy = ref(false);
+let pendingLocalMute: boolean | null = null;
+let pendingLocalMuteTimer: number | null = null;
 let cancelCameraPreview: (() => void) | null = null;
+
+function clearPendingLocalMute(): void {
+	pendingLocalMute = null;
+	if (pendingLocalMuteTimer != null) {
+		window.clearTimeout(pendingLocalMuteTimer);
+		pendingLocalMuteTimer = null;
+	}
+}
+
+function trackPendingLocalMute(nextMuted: boolean): void {
+	clearPendingLocalMute();
+	pendingLocalMute = nextMuted;
+	pendingLocalMuteTimer = window.setTimeout(() => {
+		pendingLocalMute = null;
+		pendingLocalMuteTimer = null;
+	}, 5_000);
+}
 
 function disposeReconnectConnection(): void {
 	stopReconnectRoomWatch?.();
@@ -202,7 +221,7 @@ const canShareScreenMedia = computed(() => isSpeaker.value && $i?.policies.canJo
 const controls = computed(() => ({
 	role: myParticipant.value?.role ?? 'listener',
 	canSpeak: isSpeaker.value && canSpeak.value, canPublishVideo: canPublishVideo.value, canShareScreen: canShareScreenMedia.value,
-	muted: muted.value, cameraOn: localVideos.value.has('camera'), screenOn: [...localVideos.value.keys()].some(id => id !== 'camera'),
+	muted: muted.value, muteBusy: muteBusy.value, cameraOn: localVideos.value.has('camera'), screenOn: [...localVideos.value.keys()].some(id => id !== 'camera'),
 	status: mediaState.value, busy: videoBusy.value, joining: joining.value, screenSupported: canShareScreen,
 	speakerRequestEnabled: canSpeak.value && room.value?.mode === 'stage',
 	speakerRequested: myParticipant.value?.speakerRequestedAt != null,
@@ -434,7 +453,10 @@ async function connectMedia(generation: number, previousConnection?: { connectio
 	}
 	if (participant.role !== 'listener' && controller.localTrack === null) {
 		muted.value = true;
-		connection.value?.setMuted(true);
+		if (!participant.isMuted) {
+			trackPendingLocalMute(true);
+			connection.value?.setMuted(true);
+		}
 	}
 	await controller.setMuted(muted.value);
 	if (participant.role !== 'listener') await loadMicrophones();
@@ -458,7 +480,9 @@ async function clearSession(): Promise<void> {
 	inputLevel.value = -100;
 	inputTransmitting.value = false;
 	mediaFailure.value = null;
+	clearPendingLocalMute();
 	muted.value = false;
+	muteBusy.value = false;
 	videoBusy.value = false;
 	for (const id of remoteAudio.keys()) removeRemoteTrack(id);
 	remoteAudio.clear();
@@ -490,8 +514,20 @@ function attachConnection(roomId: string): CallsRoomConnection {
 			return;
 		}
 		if (reason === 'stale-generation') void reconnectMedia();
-		else if (reason === 'moderation' && myParticipant.value?.role === 'listener' && room.value?.state === 'open') void reconnectMedia();
-		else void clearSession();
+		else if (reason === 'moderation' && room.value?.state === 'open') {
+			void (async () => {
+				const currentConnection = connection.value;
+				if (myParticipant.value?.role !== 'listener' && currentConnection != null) {
+					await currentConnection.refresh().catch(() => undefined);
+				}
+				if (connection.value !== currentConnection) return;
+				if (myParticipant.value?.role === 'listener' && room.value?.state === 'open') {
+					await reconnectMedia();
+				} else {
+					await clearSession();
+				}
+			})();
+		} else void clearSession();
 	});
 	return next;
 }
@@ -523,7 +559,7 @@ async function join(roomId: string, alreadyParticipant: boolean, reconnectToken?
 		await next.refresh();
 		if (myParticipant.value == null) throw new Error('Calls participant state was not created');
 		muted.value = myParticipant.value.isMuted;
-		if (startMuted && myParticipant.value.role === 'host' && !muted.value) {
+		if (startMuted && myParticipant.value.role !== 'listener' && !muted.value) {
 			muted.value = true;
 		}
 		try {
@@ -547,7 +583,10 @@ async function join(roomId: string, alreadyParticipant: boolean, reconnectToken?
 		if (!sessionSoundActive) playMisskeySfx('callsJoin');
 		sessionSoundActive = true;
 		replacedRoomId.value = null;
-		if (startMuted && myParticipant.value?.role === 'host') next.setMuted(true);
+		if (startMuted && myParticipant.value != null && myParticipant.value.role !== 'listener' && !myParticipant.value.isMuted && pendingLocalMute !== true) {
+			trackPendingLocalMute(true);
+			next.setMuted(true);
+		}
 		setReconnectCandidate(null);
 		safeRemoveReconnectCandidate();
 	} catch (error) {
@@ -588,10 +627,8 @@ async function leave(): Promise<void> {
 	safeRemoveReconnectCandidate();
 	void clearSession();
 	const request = targetIsHost && targetRoom?.state === 'open'
-		? misskeyApi('calls/rooms/end', { roomId: targetRoomId, expectedRevision: targetRoom.revision, ...identity })
-		: identity != null
-			? misskeyApi('calls/rooms/leave', { roomId: targetRoomId, ...identity })
-			: null;
+		? misskeyApi('calls/rooms/end', { roomId: targetRoomId, expectedRevision: targetRoom.revision, ...(identity ?? {}) })
+		: misskeyApi('calls/rooms/leave', { roomId: targetRoomId, ...(identity ?? {}) });
 	void request?.catch(error => {
 		console.error('[Calls] Disconnect request failed', error);
 		void alert({ type: 'error', text: i18n.ts.somethingHappened });
@@ -634,19 +671,26 @@ function onReconnectStorage(event: StorageEvent): void {
 
 async function toggleMute(): Promise<void> {
 	const controller = media.value;
-	if (!isSpeaker.value || !canSpeak.value || joining.value || muteBusy || controller == null) return;
+	if (!isSpeaker.value || !canSpeak.value || joining.value || muteBusy.value || controller == null) return;
 	const nextMuted = !muted.value;
-	muteBusy = true;
+	muteBusy.value = true;
+	trackPendingLocalMute(nextMuted);
 	try {
 		await controller.setMuted(nextMuted);
 		if (media.value !== controller) return;
 		muted.value = nextMuted;
+		if (nextMuted) {
+			inputLevel.value = -100;
+			inputTransmitting.value = false;
+			connection.value?.setSpeaking(false);
+		}
 		connection.value?.setMuted(nextMuted);
 	} catch (error) {
+		clearPendingLocalMute();
 		console.error('[Calls] Microphone unavailable', error);
 		if (media.value === controller) await alert({ type: 'error', text: i18n.ts._calls.mediaFailed });
 	} finally {
-		muteBusy = false;
+		muteBusy.value = false;
 	}
 }
 
@@ -950,17 +994,35 @@ watch(() => participants.value.filter(participant => participant.role !== 'liste
 
 watch(() => myParticipant.value?.isMuted, value => {
 	if (value == null) return;
+	if (pendingLocalMute != null) {
+		if (value === pendingLocalMute) clearPendingLocalMute();
+		return;
+	}
+	if (muted.value === value) return;
 	muted.value = value;
-	void media.value?.setMuted(value).catch(error => {
+	if (value) {
+		inputLevel.value = -100;
+		inputTransmitting.value = false;
+	}
+	const controller = media.value;
+	void controller?.setMuted(value).catch(error => {
 		console.error('[Calls] Microphone unavailable', error);
+		if (!value && media.value === controller) {
+			muted.value = true;
+			trackPendingLocalMute(true);
+			connection.value?.setMuted(true);
+		}
 	});
 });
 
 watch(() => myParticipant.value?.role, (role, previousRole) => {
+	if (role == null || previousRole == null || role === previousRole) return;
+	media.value?.setRole(role);
 	if (previousRole === 'listener' && (role === 'speaker' || role === 'host') && room.value?.state === 'open') {
 		muted.value = true;
-		media.value?.setMuted(true);
-		media.value?.setRole(role);
+		inputLevel.value = -100;
+		inputTransmitting.value = false;
+		void media.value?.setMuted(true);
 	}
 });
 

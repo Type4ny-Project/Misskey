@@ -42,9 +42,12 @@ export class CallsApplicationQuotaService {
 	}
 
 	public async release(applicationId: string, participantId: string): Promise<void> {
+		const trackKey = this.trackKey(applicationId);
+		const members = await this.redis.zrange(trackKey, 0, -1);
+		const participantTracks = members.filter(member => member === participantId || member.includes(`-${participantId}-`));
 		await Promise.all([
 			this.redis.zrem(this.sessionKey(applicationId), participantId),
-			this.redis.zrem(this.trackKey(applicationId), participantId),
+			...(participantTracks.length > 0 ? [this.redis.zrem(trackKey, ...participantTracks)] : []),
 		]);
 	}
 

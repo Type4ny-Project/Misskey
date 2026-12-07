@@ -117,6 +117,14 @@ export class CallsMediaBindingService {
 		await pipeline.exec();
 	}
 
+	public async removeSubscriptions(participantId: string, generation: number, providerSessionId: string, mids: string[]): Promise<void> {
+		if (mids.length === 0) return;
+		const key = this.subscriptionKey(participantId, generation);
+		const pipeline = this.redis.pipeline();
+		for (const providerMid of mids) pipeline.srem(key, JSON.stringify({ providerSessionId, providerMid }));
+		await pipeline.exec();
+	}
+
 	public async clearSubscriptions(participantId: string, generation: number): Promise<CallsSubscriptionBinding[]> {
 		const key = this.subscriptionKey(participantId, generation);
 		const subscriptions = await this.listSubscriptions(participantId, generation);

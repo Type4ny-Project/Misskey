@@ -54,8 +54,9 @@ export function normalizeCallsStats(
 ): CallsNormalizedStats {
 	const stats: CallsNormalizedStats = { codec: null, candidateType: null, protocol: null, bitrate: null, packetsLost: null, jitter: null, roundTripTime: null, audioLevel: null, reconnectReason: reconnect?.reason ?? null, recoveryTimeMs: reconnect?.recoveryTimeMs ?? null };
 	let bytes = 0;
+	let fallbackAudioLevel: number | null = null;
 	report.forEach(value => {
-		if (value.type === 'codec' && typeof value.mimeType === 'string') stats.codec = value.mimeType;
+		if (value.type === 'codec' && typeof value.mimeType === 'string' && (stats.codec == null || value.mimeType.toLowerCase() === 'audio/opus')) stats.codec = value.mimeType;
 		if (value.type === 'local-candidate' && typeof value.candidateType === 'string') {
 			stats.candidateType = value.candidateType;
 			stats.protocol = typeof value.protocol === 'string' ? value.protocol : null;
@@ -63,14 +64,21 @@ export function normalizeCallsStats(
 		if (value.type === 'inbound-rtp' || value.type === 'outbound-rtp') {
 			if (typeof value.bytesReceived === 'number') bytes += value.bytesReceived;
 			if (typeof value.bytesSent === 'number') bytes += value.bytesSent;
-			if (typeof value.packetsLost === 'number') stats.packetsLost = value.packetsLost;
-			if (typeof value.jitter === 'number') stats.jitter = value.jitter;
+			if (typeof value.packetsLost === 'number') stats.packetsLost = (stats.packetsLost ?? 0) + value.packetsLost;
+			if (typeof value.jitter === 'number') stats.jitter = stats.jitter == null ? value.jitter : Math.max(stats.jitter, value.jitter);
 			if (typeof value.roundTripTime === 'number') stats.roundTripTime = value.roundTripTime;
-			if (typeof value.audioLevel === 'number') stats.audioLevel = value.audioLevel;
+			// Never read inbound-rtp audioLevel as the local microphone level.
+			if (value.type === 'outbound-rtp' && typeof value.audioLevel === 'number') fallbackAudioLevel = value.audioLevel;
 		}
-		if ((value.type === 'media-source' || value.type === 'track') && typeof value.audioLevel === 'number') stats.audioLevel = value.audioLevel;
+		if (value.type === 'media-source' && (value.kind == null || value.kind === 'audio') && typeof value.audioLevel === 'number') {
+			stats.audioLevel = value.audioLevel;
+		}
+		if (value.type === 'track' && value.remoteSource !== true && typeof value.audioLevel === 'number') {
+			fallbackAudioLevel = value.audioLevel;
+		}
 		if (value.type === 'remote-inbound-rtp' && typeof value.roundTripTime === 'number') stats.roundTripTime = value.roundTripTime;
 	});
+	if (stats.audioLevel == null) stats.audioLevel = fallbackAudioLevel;
 	if (elapsedSeconds > 0 && bytes >= previousBytes) stats.bitrate = ((bytes - previousBytes) * 8) / elapsedSeconds;
 	return stats;
 }

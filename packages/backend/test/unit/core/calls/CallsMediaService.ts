@@ -4,6 +4,7 @@
  */
 
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { CallsMediaBindingNotFoundError } from '@/core/calls/CallsMediaBindingService.js';
 import { CallsConnectionExistsError, CallsMediaAccessError, CallsMediaService } from '@/core/calls/CallsMediaService.js';
 import { StaleCallsConnectionError } from '@/core/calls/CallsLiveConnectionService.js';
 import { CallsRoomError } from '@/core/calls/CallsRoomService.js';
@@ -30,7 +31,7 @@ function createFixture(role: MiCallsParticipant['role'] = 'speaker') {
 		heartbeat: vi.fn(),
 		touchHost: vi.fn(),
 	};
-	const bindings = { getPublication: vi.fn(), createPublication: vi.fn(), removePublication: vi.fn(), listRoomPublications: vi.fn().mockResolvedValue([]), heartbeat: vi.fn(), addSubscriptions: vi.fn(), clearSubscriptions: vi.fn().mockResolvedValue([]) };
+	const bindings = { getPublication: vi.fn(), createPublication: vi.fn(), removePublication: vi.fn(), listRoomPublications: vi.fn().mockResolvedValue([]), heartbeat: vi.fn(), addSubscriptions: vi.fn(), removeSubscriptions: vi.fn(), clearSubscriptions: vi.fn().mockResolvedValue([]) };
 	const provider = { createSession: vi.fn().mockResolvedValue({ sessionId: 'session-a' }), addTracks: vi.fn(), closeTracks: vi.fn(), renegotiate: vi.fn() };
 	const events = { publish: vi.fn() };
 	const revocation = { closeGeneration: vi.fn(), revokeLostGeneration: vi.fn() };
@@ -118,7 +119,8 @@ describe('CallsMediaService authorization boundaries', () => {
 		fixture.live.assertCurrent.mockResolvedValueOnce({ participantId: fixture.participant.id, connectionId: 'connection-a', generation: 2, applicationId: 'app-a', sessionId: 'session-a' }).mockRejectedValueOnce(new StaleCallsConnectionError());
 		fixture.provider.closeTracks.mockRejectedValue(new CloudflareRealtimeClientError({ kind: 'provider-unavailable', status: 503, retryable: true }, 'close-tracks'));
 		await expect(fixture.service.subscribe(user, { roomId: room.id, connectionId: 'connection-a', generation: 2, publicationIds: ['publication-a'] })).rejects.toBeInstanceOf(StaleCallsConnectionError);
-		expect(fixture.bindings.clearSubscriptions).toHaveBeenCalledWith(fixture.participant.id, 2);
+		expect(fixture.bindings.removeSubscriptions).toHaveBeenCalledWith(fixture.participant.id, 2, 'session-a', ['1']);
+		expect(fixture.bindings.clearSubscriptions).not.toHaveBeenCalled();
 		expect(fixture.telemetry.cleanupFailure).toHaveBeenCalledWith(expect.objectContaining({ operation: 'subscribe' }));
 	});
 
@@ -132,7 +134,24 @@ describe('CallsMediaService authorization boundaries', () => {
 		});
 		await expect(fixture.service.subscribe(user, { roomId: room.id, connectionId: 'connection-a', generation: 2, publicationIds: ['publication-a'] })).rejects.toMatchObject({ code: 'participant-not-found' });
 		expect(fixture.provider.closeTracks).toHaveBeenCalledWith('session-a', [{ mid: '1' }], true);
-		expect(fixture.bindings.clearSubscriptions).toHaveBeenCalledWith(fixture.participant.id, 2);
+		expect(fixture.bindings.removeSubscriptions).toHaveBeenCalledWith(fixture.participant.id, 2, 'session-a', ['1']);
+	});
+
+	test('skips vanished or demoted publications without failing remaining subscriptions in the batch', async () => {
+		const fixture = createFixture('listener');
+		fixture.bindings.getPublication.mockImplementation(async (id: string) => {
+			if (id === 'vanished') throw new CallsMediaBindingNotFoundError();
+			if (id === 'demoted') return { id: 'demoted', roomId: room.id, participantId: 'listener-b', providerSessionId: 'session-b', providerTrackName: 'audio-b', mediaKind: 'audio' };
+			return { id: 'active-pub', roomId: room.id, participantId: 'speaker-c', providerSessionId: 'session-c', providerTrackName: 'audio-c', mediaKind: 'audio' };
+		});
+		fixture.participants.findBy.mockResolvedValue([
+			{ id: 'listener-b', state: 'active', role: 'listener' },
+			{ id: 'speaker-c', state: 'active', role: 'speaker' },
+		] as never);
+		fixture.provider.addTracks.mockResolvedValue({ tracks: [{ mid: '3', sessionId: 'session-c', trackName: 'audio-c' }] });
+		const result = await fixture.service.subscribe(user, { roomId: room.id, connectionId: 'connection-a', generation: 2, publicationIds: ['vanished', 'demoted', 'active-pub'] });
+		expect(result.subscriptions).toEqual([{ publicationId: 'active-pub', mid: '3' }]);
+		expect(fixture.provider.addTracks).toHaveBeenCalledWith('session-a', [expect.objectContaining({ sessionId: 'session-c', trackName: 'audio-c' })]);
 	});
 
 	test.each(['microphone', 'camera', 'screen'] as const)('denied %s permission stops publication before provider access', async mediaSource => {

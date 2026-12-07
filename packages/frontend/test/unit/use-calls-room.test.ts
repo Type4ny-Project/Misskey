@@ -165,6 +165,7 @@ describe('useCallsRoom streaming updates', () => {
 		await calls.refresh();
 		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker' });
 		await vi.waitFor(() => expect(calls.participants.value[0]?.role).toBe('speaker'));
+		expect(calls.participants.value[0]?.isMuted).toBe(true);
 
 		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'listener' });
 		await Promise.resolve();
@@ -463,5 +464,17 @@ describe('useCallsRoom streaming updates', () => {
 		expect(speakingInvalidations).toBe(1);
 		stopRoom();
 		stopSpeaking();
+	});
+
+	test('refreshes snapshot and reconciles tracks when a room revision gap is detected', async () => {
+		const calls = useCallsRoom('room-a');
+		await calls.refresh();
+		const tracksChanged = vi.fn();
+		calls.onTrackChange(tracksChanged);
+		fixture.api.mockResolvedValueOnce({ ...snapshot, room: { ...snapshot.room, revision: 4 } });
+		fixture.channelHandlers.get('mute')?.({ sequence: 5, roomRevision: 4, participantId: 'participant-a', isMuted: true });
+		await vi.waitFor(() => expect(tracksChanged).toHaveBeenCalledOnce());
+		expect(fixture.api).toHaveBeenCalledTimes(2);
+		calls.dispose();
 	});
 });

@@ -431,6 +431,28 @@ describe('Calls session device handoff', () => {
 		expect(fixture.setMuted).toHaveBeenLastCalledWith(false);
 	});
 
+	test('ignores a stale mute echo after a rapid mute/unmute toggle', async () => {
+		fixture.role = 'host';
+		fixture.participantMuted = true;
+		await session.join('room-a', false);
+		const controller = fixture.controllers[0];
+		const connection = fixture.connections[0];
+		controller.setMuted.mockClear();
+		await session.toggleMute();
+		expect(session.muted.value).toBe(false);
+		await session.toggleMute();
+		expect(session.muted.value).toBe(true);
+		// Delayed server echo for the first unmute arrives after the user already muted again.
+		connection.participants.value = connection.participants.value.map(participant => ({ ...participant, isMuted: false }));
+		await nextTick();
+		expect(session.muted.value).toBe(true);
+		expect(controller.setMuted).toHaveBeenLastCalledWith(true);
+		// Matching echo clears the pending local mute so later moderator updates apply normally.
+		connection.participants.value = connection.participants.value.map(participant => ({ ...participant, isMuted: true }));
+		await nextTick();
+		expect(session.muted.value).toBe(true);
+	});
+
 	test('joins with zero capture devices muted and retries capture when unmuting', async () => {
 		fixture.role = 'host';
 		fixture.participantMuted = false;

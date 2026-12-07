@@ -35,15 +35,29 @@ export class CallsMediaRevocationService {
 		if (connection != null) {
 			// Invalidate first so an in-flight media operation cannot retain new tracks.
 			await this.liveConnections.clear(participant.id, connection.connectionId, connection.generation);
-			await this.closeGeneration(participant.id, connection.generation);
+			try {
+				await this.closeGeneration(participant.id, connection.generation);
+			} catch (error) {
+				console.error('[Calls] Provider track close failed during participant revocation', error);
+			}
 			await this.quota.release(connection.applicationId, participant.id);
 		} else {
 			// The live connection expires before its media bindings, so an absent host may still be publishing.
 			const publications = (await this.bindings.listRoomPublications(participant.roomId)).filter(binding => binding.participantId === participant.id);
-			for (const generation of new Set(publications.map(binding => binding.generation))) await this.closeGeneration(participant.id, generation);
+			for (const generation of new Set(publications.map(binding => binding.generation))) {
+				try {
+					await this.closeGeneration(participant.id, generation);
+				} catch (error) {
+					console.error('[Calls] Provider track close failed during participant revocation', error);
+				}
+			}
 			for (const applicationId of new Set(publications.map(binding => binding.applicationId))) await this.quota.release(applicationId, participant.id);
 		}
-		await this.turnCredentials.revokeParticipant(participant.id);
+		try {
+			await this.turnCredentials.revokeParticipant(participant.id);
+		} catch (error) {
+			console.error('[Calls] TURN revocation failed during participant revocation', error);
+		}
 		await this.events.publish(participant.roomId, roomRevision, 'revoked', { participantId: participant.id, reason });
 	}
 

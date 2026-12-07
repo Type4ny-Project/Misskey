@@ -10,12 +10,24 @@ import { CallsTurnCredentialStoreService } from '@/core/calls/CallsTurnCredentia
 
 class FakeRedis {
 	public values = new Map<string, string>();
+	public sets = new Map<string, Set<string>>();
 	public async get(key: string) { return this.values.get(key) ?? null; }
+	public async smembers(key: string) { return [...(this.sets.get(key) ?? [])]; }
 	public pipeline() {
 		const operations: Array<() => void> = [];
 		const pipeline = {
 			set: (key: string, value: string) => { operations.push(() => this.values.set(key, value)); return pipeline; },
-			del: (key: string) => { operations.push(() => this.values.delete(key)); return pipeline; },
+			sadd: (key: string, value: string) => {
+				operations.push(() => {
+					const set = this.sets.get(key) ?? new Set<string>();
+					set.add(value);
+					this.sets.set(key, set);
+				});
+				return pipeline;
+			},
+			srem: (key: string, value: string) => { operations.push(() => this.sets.get(key)?.delete(value)); return pipeline; },
+			expire: () => pipeline,
+			del: (key: string) => { operations.push(() => { this.values.delete(key); this.sets.delete(key); }); return pipeline; },
 			exec: async () => { operations.forEach(operation => operation()); return []; },
 		};
 		return pipeline;
@@ -27,18 +39,25 @@ const config = { cloudflareRealtime: { enabled: true, appId: 'app', appSecret: '
 describe('CallsTurnCredentialStoreService', () => {
 	afterEach(() => vi.unstubAllGlobals());
 
-	test('revokes a previous participant credential before registering its replacement', async () => {
+	test('keeps active TURN credentials alive across refresh and revokes all of them on participant revocation', async () => {
 		const redis = new FakeRedis();
-		redis.values.set('calls:turn-participant:participant-a', 'old-user');
 		const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
 		vi.stubGlobal('fetch', fetchMock);
 		const service = new CallsTurnCredentialStoreService(config, redis as unknown as Redis.Redis);
 
+		await service.register('old-user', 'participant-a', 'room-a', 'user-a', new Date(Date.now() + 60_000).toISOString(), 60);
 		await service.register('new-user', 'participant-a', 'room-a', 'user-a', new Date(Date.now() + 60_000).toISOString(), 60);
 
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect([...(redis.sets.get('calls:turn-participants:participant-a') ?? [])]).toEqual(['old-user', 'new-user']);
+
+		await service.revokeParticipant('participant-a');
+
 		expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/credentials/old-user/revoke'), expect.anything());
-		expect(redis.values.get('calls:turn-participant:participant-a')).toBe('new-user');
+		expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/credentials/new-user/revoke'), expect.anything());
+		expect(redis.sets.has('calls:turn-participants:participant-a')).toBe(false);
 		expect(redis.values.has('calls:turn:old-user')).toBe(false);
+		expect(redis.values.has('calls:turn:new-user')).toBe(false);
 	});
 
 	test('removes local credential state even when provider revoke fails', async () => {

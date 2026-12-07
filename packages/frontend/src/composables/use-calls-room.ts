@@ -50,10 +50,17 @@ export function createCallsRoomConnection(roomId: string) {
 	function accept(event: EventBase, apply: () => void) {
 		if (event.roomRevision < lastRoomRevision.value) return;
 		if (event.sequence <= lastSequence.value && event.roomRevision <= lastRoomRevision.value) return;
+		const missedRevision = lastRoomRevision.value > 0 && event.roomRevision > lastRoomRevision.value + 1;
 		lastSequence.value = event.sequence;
 		lastRoomRevision.value = event.roomRevision;
 		if (room.value != null && room.value.revision !== event.roomRevision) room.value = { ...room.value, revision: event.roomRevision };
 		apply();
+		if (missedRevision) {
+			void refresh().then(() => {
+				if (room.value?.state !== 'open') return;
+				for (const listener of trackListeners) listener();
+			}).catch(() => undefined);
+		}
 	}
 
 	function resetSpeakingSendGate(): void {
@@ -113,7 +120,11 @@ export function createCallsRoomConnection(roomId: string) {
 		}
 	}));
 	channel.on('role', event => accept(event, () => {
-		participants.value = participants.value.map(participant => participant.id === event.participantId ? { ...participant, role: event.role } : participant);
+		participants.value = participants.value.map(participant => {
+			if (participant.id !== event.participantId) return participant;
+			const nextMuted = event.role === 'listener' || participant.role === 'listener' ? true : participant.isMuted;
+			return { ...participant, role: event.role, isMuted: nextMuted, speakerRequestedAt: null };
+		});
 		if (room.value != null) room.value = { ...room.value, revision: event.roomRevision };
 	}));
 	channel.on('speakerRequest', event => accept(event, () => {

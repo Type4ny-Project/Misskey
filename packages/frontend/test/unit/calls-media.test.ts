@@ -51,4 +51,13 @@ describe('Calls media browser contract', () => {
 		const report = { forEach() {} };
 		expect(normalizeCallsStats(report, 0, 1, { reason: 'disconnected', recoveryTimeMs: 1234 })).toMatchObject({ reconnectReason: 'disconnected', recoveryTimeMs: 1234 });
 	});
+
+	test('ignores inbound-rtp audioLevel so remote speech does not trigger local speaking detection', () => {
+		const values = [
+			{ type: 'media-source', kind: 'audio', audioLevel: 0.001 },
+			{ type: 'inbound-rtp', kind: 'audio', bytesReceived: 4000, audioLevel: 0.85 },
+		];
+		const report = { forEach(callback: (value: Record<string, unknown>) => void) { values.forEach(callback); } };
+		expect(normalizeCallsStats(report).audioLevel).toBe(0.001);
+	});
 });

@@ -25,14 +25,13 @@ export class CallsAudioOutput {
 		this.remove(id);
 		const stream = new MediaStream([track]);
 		// Chromium needs a media element to start decoding received WebRTC audio.
+		// Never toggle the global resume prompt from a muted decoder element.
 		const receiver = new Audio();
 		receiver.hidden = true;
 		receiver.muted = true;
 		receiver.srcObject = stream;
 		window.document.body.append(receiver);
-		void receiver.play().catch(() => {
-			if (this.inputs.get(id)?.receiver === receiver) this.onSuspended(true);
-		});
+		void receiver.play().catch(() => undefined);
 		const source = this.context.createMediaStreamSource(stream);
 		const gain = this.context.createGain();
 		source.connect(gain);
@@ -63,7 +62,10 @@ export class CallsAudioOutput {
 
 	public async play(): Promise<void> {
 		// Playback must start in the resume button's user gesture.
-		await Promise.all([this.context.resume(), this.element.play(), ...[...this.inputs.values()].map(input => input.receiver.play())]);
+		await Promise.all([this.context.resume(), this.element.play()]);
+		for (const input of this.inputs.values()) {
+			void input.receiver.play().catch(() => undefined);
+		}
 	}
 
 	public async close(): Promise<void> {

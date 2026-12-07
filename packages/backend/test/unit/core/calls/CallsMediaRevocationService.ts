@@ -57,8 +57,8 @@ describe('CallsMediaRevocationService', () => {
 
 	afterEach(() => vi.unstubAllGlobals());
 
-	test('completes room revocation and releases media bindings after the provider session is gone', async () => {
-		vi.stubGlobal('fetch', vi.fn(async () => new Response('Session is gone', { status: 410 })));
+	test.each([404, 410])('completes room revocation and releases media bindings after the provider session returns %i', async status => {
+		vi.stubGlobal('fetch', vi.fn(async () => new Response('Session is gone', { status })));
 		const provider = new CloudflareRealtimeClient({ cloudflareRealtime: { enabled: true, appId: 'app', appSecret: 'secret' } } as Config, { providerOperation: vi.fn() } as never);
 		const publications = [{ participantId: participant.id, generation: 3, providerSessionId: 'session', providerMid: '0', applicationId: 'app', providerTrackName: 'audio' }];
 		const bindings = { listGenerationPublications: vi.fn().mockResolvedValue(publications), listSubscriptions: vi.fn().mockResolvedValue([]), clearGeneration: vi.fn(), clearSubscriptions: vi.fn() };

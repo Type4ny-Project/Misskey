@@ -352,7 +352,11 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		this.callsTelemetryService.lifecycle({ action: `room-${updated.state}`, roomId });
 		this.callsEventService.publishRoomsList('updated', { roomId, action: updated.state as 'open' | 'ended' | 'cancelled' });
 		if (updated.state === 'ended' || updated.state === 'cancelled') {
-			await this.callsMediaRevocationService.revokeRoom(roomId, updated.revision, 'room-ended');
+			try {
+				await this.callsMediaRevocationService.revokeRoom(roomId, updated.revision, 'room-ended');
+			} finally {
+				await this.callsParticipantsRepository.update({ roomId, state: 'active' }, { state: 'left', leftAt: updated.endedAt, updatedAt: new Date() });
+			}
 		}
 		return updated;
 	}
@@ -410,7 +414,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 			await this.callsParticipantsRepository.update(current.id, {
 				role,
 				state: 'active',
-				isMuted: room.mode === 'open',
+				isMuted: true,
 				joinedAt: now,
 				leftAt: null,
 				speakerRequestedAt: null,
@@ -424,7 +428,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 				userId: user.id,
 				role,
 				state: 'active',
-				isMuted: room.mode === 'open',
+				isMuted: true,
 				joinedAt: now,
 				leftAt: null,
 				speakerRequestedAt: null,
@@ -545,10 +549,16 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		});
 		const updated = await this.callsParticipantsRepository.findOneByOrFail({ id: participant.id });
 		await this.callsEventService.publish(roomId, revision, 'role', { participantId: participant.id, role });
+		if (role === 'speaker' && participant.role === 'listener') {
+			await this.callsEventService.publish(roomId, revision, 'mute', { participantId: participant.id, isMuted: true });
+		}
 		if (role === 'listener' && participant.speakerRequestedAt != null) {
 			await this.callsEventService.publish(roomId, revision, 'speakerRequest', { participantId: participant.id, requested: false });
 		}
-		if (role === 'listener') await this.callsMediaRevocationService.revokeParticipant(updated, revision, 'moderation');
+		if (role === 'listener') {
+			await this.callsEventService.clearSpeaking?.(roomId, revision, participant.id);
+			await this.callsMediaRevocationService.revokeParticipant(updated, revision, 'moderation');
+		}
 		this.callsTelemetryService.lifecycle({ action: `participant-${role}`, roomId, participantId: participant.id, reason: 'moderation' });
 		return updated;
 	}
@@ -593,6 +603,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 			reason: null, roomRevision: revision, createdAt: now,
 		});
 		await this.callsEventService.publish(roomId, revision, 'mute', { participantId: participant.id, isMuted });
+		if (isMuted) await this.callsEventService.clearSpeaking?.(roomId, revision, participant.id);
 		this.callsTelemetryService.lifecycle({ action: isMuted ? 'participant-muted' : 'participant-unmuted', roomId, participantId: participant.id });
 	}
 
@@ -605,6 +616,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		if (participant == null || participant.role !== 'speaker') throw new CallsRoomError('participant-not-found');
 		if (participant.isMuted) {
 			await this.callsEventService.publish(roomId, room.revision, 'mute', { participantId: participant.id, isMuted: true });
+			await this.callsEventService.clearSpeaking?.(roomId, room.revision, participant.id);
 			return;
 		}
 		const result = await this.callsRoomsRepository.createQueryBuilder().update()
@@ -621,6 +633,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 			reason: null, roomRevision: revision, createdAt: now,
 		});
 		await this.callsEventService.publish(roomId, revision, 'mute', { participantId: participant.id, isMuted: true });
+		await this.callsEventService.clearSpeaking?.(roomId, revision, participant.id);
 		this.callsTelemetryService.lifecycle({ action: 'participant-muted', roomId, participantId: participant.id, reason: 'moderation' });
 	}
 
@@ -704,7 +717,10 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 						.returning('*').execute();
 					if (result.affected !== 1) throw new CallsRoomError('stale-revision');
 					await participants.update({ roomId, userId: host.id, role: 'host' }, { role: 'speaker', updatedAt: now });
-					const promoted = await participants.update({ id: participant.id, state: 'active' }, { role: 'host', speakerRequestedAt: null, updatedAt: now });
+					const promoted = await participants.update(
+						{ id: participant.id, state: 'active' },
+						{ role: 'host', ...(participant.role === 'listener' ? { isMuted: true } : {}), speakerRequestedAt: null, updatedAt: now },
+					);
 					if (promoted.affected !== 1) throw new CallsRoomError('participant-not-found');
 					const updated = result.raw[0] as MiCallsRoom;
 					await logs.insert({ id: this.idService.gen(), roomId, actorUserId: host.id, targetParticipantId: participant.id, action: 'promote', previousRole: participant.role, nextRole: 'host', reason: 'host-transfer', roomRevision: updated.revision, createdAt: now });

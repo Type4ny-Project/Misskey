@@ -9,7 +9,7 @@ import { DI } from '@/di-symbols.js';
 import type { CallsParticipantsRepository, MiCallsParticipant, MiUser } from '@/models/_.js';
 import type { CloudflareRealtimeSessionDescription, CloudflareRealtimeTracksResponse } from './CloudflareRealtimeProviderContract.js';
 import { CallsLiveConnectionService, StaleCallsConnectionError, type CallsLiveConnection } from './CallsLiveConnectionService.js';
-import { CallsMediaBindingService, type CallsPublicationBinding } from './CallsMediaBindingService.js';
+import { CallsMediaBindingNotFoundError, CallsMediaBindingService, type CallsPublicationBinding } from './CallsMediaBindingService.js';
 import { CallsFeatureDisabledError, CallsRoomError, CallsRoomService } from './CallsRoomService.js';
 import { CloudflareRealtimeClient } from './CloudflareRealtimeClient.js';
 import { CallsEventService } from './CallsEventService.js';
@@ -163,11 +163,21 @@ export class CallsMediaService {
 		const connection = await this.liveConnectionService.assertCurrent(participant.id, input.connectionId, input.generation);
 		if (connection.sessionId == null) throw new CallsMediaAccessError();
 		await this.quotaService.touch(connection.applicationId, participant.id);
-		const publications = await Promise.all(input.publicationIds.map(id => this.bindingService.getPublication(id)));
-		if (publications.some(binding => binding.roomId !== input.roomId)) throw new CallsMediaAccessError();
-		const publishers = await this.participantsRepository.findBy({ id: In(publications.map(binding => binding.participantId)) });
+		const resolved = await Promise.all(input.publicationIds.map(async id => {
+			try {
+				return await this.bindingService.getPublication(id);
+			} catch (error) {
+				if (error instanceof CallsMediaBindingNotFoundError) return null;
+				throw error;
+			}
+		}));
+		const existing = resolved.filter((binding): binding is CallsPublicationBinding => binding != null);
+		if (existing.some(binding => binding.roomId !== input.roomId)) throw new CallsMediaAccessError();
+		if (existing.length === 0) return { requiresImmediateRenegotiation: false, tracks: [], subscriptions: [] };
+		const publishers = await this.participantsRepository.findBy({ id: In(existing.map(binding => binding.participantId)) });
 		const authorizedIds = new Set(publishers.filter(publisher => publisher.state === 'active' && publisher.role !== 'listener').map(publisher => publisher.id));
-		if (publications.some(binding => !authorizedIds.has(binding.participantId))) throw new CallsMediaAccessError();
+		const publications = existing.filter(binding => authorizedIds.has(binding.participantId));
+		if (publications.length === 0) return { requiresImmediateRenegotiation: false, tracks: [], subscriptions: [] };
 		const response = await this.provider.addTracks(connection.sessionId, publications.map(binding => ({
 			location: 'remote' as const,
 			sessionId: binding.providerSessionId,
@@ -183,7 +193,7 @@ export class CallsMediaService {
 			const sessionId = connection.sessionId;
 			const scope = { operation: 'subscribe', roomId: input.roomId, participantId: participant.id, generation: input.generation };
 			if (mids.length > 0) await this.cleanUp(scope, () => this.provider.closeTracks(sessionId, mids.map(mid => ({ mid })), true));
-			await this.cleanUp(scope, () => this.bindingService.clearSubscriptions(participant.id, input.generation));
+			if (mids.length > 0) await this.cleanUp(scope, () => this.bindingService.removeSubscriptions(participant.id, input.generation, sessionId, mids));
 			throw error;
 		}
 		const subscriptions = (response.tracks ?? []).flatMap(track => {

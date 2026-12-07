@@ -45,7 +45,14 @@ class FakeRedis {
 		this.sets.set(key, set);
 		return 1;
 	}
-	public async zrem(key: string, member: string) { return this.sets.get(key)?.delete(member) ? 1 : 0; }
+	public async zrem(key: string, ...members: string[]) {
+		const set = this.sets.get(key);
+		if (set == null) return 0;
+		let removed = 0;
+		for (const member of members) if (set.delete(member)) removed++;
+		return removed;
+	}
+	public async zrange(key: string) { return [...(this.sets.get(key)?.keys() ?? [])]; }
 	public async expire() { return 1; }
 }
 
@@ -70,11 +77,13 @@ describe('CallsApplicationQuotaService', () => {
 		await expect(service.reserveSession('app-a', 'participant-b')).resolves.toBeUndefined();
 	});
 
-	test('enforces track quota independently from session quota', async () => {
+	test('enforces track quota independently from session quota and releases participant tracks', async () => {
 		const service = new CallsApplicationQuotaService(config, new FakeRedis() as unknown as Redis.Redis);
 		await service.reserveSession('app-a', 'participant-a');
-		await service.reserveTrack('app-a', 'participant-a');
-		await expect(service.reserveTrack('app-a', 'participant-b')).rejects.toBeInstanceOf(CallsApplicationQuotaError);
+		await service.reserveTrack('app-a', 'microphone-participant-a-1-0');
+		await expect(service.reserveTrack('app-a', 'microphone-participant-b-1-0')).rejects.toBeInstanceOf(CallsApplicationQuotaError);
+		await service.release('app-a', 'participant-a');
+		await expect(service.reserveTrack('app-a', 'microphone-participant-b-1-0')).resolves.toBeUndefined();
 	});
 
 	test('reserves capacity atomically for concurrent participants', async () => {

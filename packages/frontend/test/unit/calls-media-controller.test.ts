@@ -23,14 +23,19 @@ class FakePeerConnection extends EventTarget {
 		track: null as MediaStreamTrack | null,
 		replaceTrack: vi.fn(async (track: MediaStreamTrack | null) => { this.sender.track = track; }),
 	};
-	constructor() { super(); FakePeerConnection.instances.push(this); }
-	public addTransceiver(trackOrKind: MediaStreamTrack | string) {
+	public config: RTCConfiguration | undefined;
+	constructor(config?: RTCConfiguration) { super(); this.config = config; FakePeerConnection.instances.push(this); }
+	public addTransceiver(trackOrKind: MediaStreamTrack | string, init?: RTCRtpTransceiverInit) {
+		const track = typeof trackOrKind === 'string' ? null : trackOrKind;
 		const sender = this.transceivers.length === 0 ? this.sender : {
-			track: typeof trackOrKind === 'string' ? null : trackOrKind,
-			replaceTrack: vi.fn(async (track: MediaStreamTrack | null) => { sender.track = track; }),
+			track,
+			replaceTrack: vi.fn(async (next: MediaStreamTrack | null) => { sender.track = next; }),
 		};
+		if (this.transceivers.length === 0) this.sender.track = track;
 		const transceiver = {
-			mid: String(this.transceivers.length), sender,
+			mid: String(this.transceivers.length),
+			direction: init?.direction ?? 'sendrecv',
+			sender,
 			receiver: { track: { stop: vi.fn() } },
 			setCodecPreferences: vi.fn(), stop: vi.fn(),
 		} as unknown as RTCRtpTransceiver;
@@ -41,7 +46,10 @@ class FakePeerConnection extends EventTarget {
 	public getTransceivers() { return this.transceivers; }
 	public getConfiguration() { return {}; }
 	public close() {}
-	public async setRemoteDescription() {}
+	public async setRemoteDescription(description?: RTCSessionDescriptionInit) {
+		if (description?.type === 'offer') this.signalingState = 'have-remote-offer';
+		else if (description?.type === 'answer' || description?.type === 'rollback') this.signalingState = 'stable';
+	}
 	public async setLocalDescription(description: RTCSessionDescriptionInit) { this.localDescription = description; this.signalingState = description.type === 'offer' ? 'have-local-offer' : 'stable'; }
 	public async createOffer() { return { type: 'offer' as const, sdp: 'offer' }; }
 	public async createAnswer() { return { type: 'answer' as const, sdp: 'answer' }; }
@@ -288,11 +296,11 @@ describe('CallsMediaController', () => {
 		expect(audio.stop).toHaveBeenCalled();
 	});
 
-	test('mute releases microphone capture and unmute replaces it without interrupting video or the peer', async () => {
+	test('mute disables microphone capture and suspends processing without interrupting video or the peer, and switching while muted acquires the new device on unmute', async () => {
 		const audio = makeTrack('audio');
 		const camera = makeTrack('video');
 		const replacement = makeTrack('audio');
-		const processing = { track: makeTrack('audio'), setEnabled: vi.fn(), close: vi.fn() };
+		const processing = { track: makeTrack('audio'), setInputSensitivity: vi.fn(), setInputVolume: vi.fn(), setEnabled: vi.fn(), setMuted: vi.fn(), close: vi.fn() };
 		noiseSuppressionMock.mockResolvedValueOnce(processing);
 		const getUserMedia = vi.fn().mockResolvedValueOnce(stream(audio)).mockResolvedValueOnce(stream(camera)).mockResolvedValueOnce(stream(replacement));
 		installBrowserMedia(getUserMedia);
@@ -302,13 +310,24 @@ describe('CallsMediaController', () => {
 		const peer = FakePeerConnection.instances[0];
 		const publishingCount = apiMock.mock.calls.filter(([endpoint]) => endpoint === 'calls/media/tracks/publish').length;
 
-		const muting = controller.setMuted(true);
+		await controller.setMuted(true);
+		expect(audio.stop).not.toHaveBeenCalled();
+		expect(audio.enabled).toBe(false);
+		expect(processing.track.enabled).toBe(false);
+		expect(processing.setMuted).toHaveBeenLastCalledWith(true);
+
+		// Instant unmute re-enables the existing track without re-capturing.
+		await controller.setMuted(false);
+		expect(audio.enabled).toBe(true);
+		expect(processing.track.enabled).toBe(true);
+		expect(processing.setMuted).toHaveBeenLastCalledWith(false);
+		expect(getUserMedia).toHaveBeenCalledTimes(2);
+
+		// Switching microphone while muted releases the old device and acquires the new one on unmute.
+		await controller.setMuted(true);
+		await controller.switchMicrophone('microphone-b');
 		expect(audio.stop).toHaveBeenCalledOnce();
 		expect(processing.close).toHaveBeenCalledOnce();
-		expect(controller.localTrack).toBeNull();
-		await muting;
-		expect(peer.sender.replaceTrack).toHaveBeenLastCalledWith(null);
-		await controller.switchMicrophone('microphone-b');
 		await controller.setNoiseSuppression('none');
 		expect(getUserMedia).toHaveBeenCalledTimes(2);
 		expect(camera.stop).not.toHaveBeenCalled();
@@ -374,19 +393,17 @@ describe('CallsMediaController', () => {
 		await controller.close();
 	});
 
-	test('failed unmute leaves capture stopped and can be retried', async () => {
-		const audio = makeTrack('audio');
+	test('failed unmute after joining muted stays muted and can be retried', async () => {
 		const replacement = makeTrack('audio');
-		const getUserMedia = vi.fn().mockResolvedValueOnce(stream(audio)).mockRejectedValueOnce(new DOMException('Permission denied', 'NotAllowedError')).mockResolvedValueOnce(stream(replacement));
+		const getUserMedia = vi.fn().mockRejectedValueOnce(new DOMException('Permission denied', 'NotAllowedError')).mockResolvedValueOnce(stream(replacement));
 		installBrowserMedia(getUserMedia);
 		const controller = new CallsMediaController('room-a', 'speaker');
-		await controller.connect();
 		await controller.setMuted(true);
+		await controller.connect();
 		await expect(controller.setMuted(false)).rejects.toMatchObject({ name: 'NotAllowedError' });
 		expect(controller.localTrack).toBeNull();
-		expect(FakePeerConnection.instances[0].sender.track).toBeNull();
 		await controller.switchMicrophone('microphone-b');
-		expect(getUserMedia).toHaveBeenCalledTimes(2);
+		expect(getUserMedia).toHaveBeenCalledTimes(1);
 		await controller.setMuted(false);
 		expect(controller.localTrack).toBe(replacement);
 		await controller.close();
@@ -596,7 +613,7 @@ describe('CallsMediaController', () => {
 		await controller.close();
 	});
 
-	test('failed microphone replacement releases the new processor and preserves the old muted audio', async () => {
+	test('switching microphone while muted releases the old device and defers capture until unmute', async () => {
 		const tracks = [makeTrack('audio'), makeTrack('audio')];
 		const processors = tracks.map(() => ({ track: makeTrack('audio'), setInputSensitivity: vi.fn(), setInputVolume: vi.fn(), setEnabled: vi.fn(), setMuted: vi.fn(), close: vi.fn() }));
 		noiseSuppressionMock.mockResolvedValueOnce(processors[0]).mockResolvedValueOnce(processors[1]);
@@ -605,10 +622,11 @@ describe('CallsMediaController', () => {
 		const controller = new CallsMediaController('room-a', 'speaker', undefined, undefined, undefined, undefined, false, { localTrack: vi.fn(), microphoneTrack, remoteRemoved: vi.fn(), error: vi.fn() });
 		await controller.connect();
 		await controller.setMuted(true);
-		expect(controller.localTrack).toBeNull();
+		expect(tracks[0].enabled).toBe(false);
+		expect(processors[0].setMuted).toHaveBeenLastCalledWith(true);
+		await controller.switchMicrophone('other-mic');
 		expect(tracks[0].stop).toHaveBeenCalledOnce();
 		expect(processors[0].close).toHaveBeenCalledOnce();
-		await controller.switchMicrophone('other-mic');
 		expect(controller.localTrack).toBeNull();
 		expect(tracks[1].stop).not.toHaveBeenCalled();
 		expect(processors[1].close).not.toHaveBeenCalled();
@@ -618,7 +636,7 @@ describe('CallsMediaController', () => {
 
 	test('failed microphone replacement after mute releases both microphones without restoring capture', async () => {
 		const tracks = [makeTrack('audio'), makeTrack('audio')];
-		const processors = tracks.map(() => ({ track: makeTrack('audio'), setEnabled: vi.fn(), close: vi.fn() }));
+		const processors = tracks.map(() => ({ track: makeTrack('audio'), setInputSensitivity: vi.fn(), setInputVolume: vi.fn(), setEnabled: vi.fn(), setMuted: vi.fn(), close: vi.fn() }));
 		noiseSuppressionMock.mockResolvedValueOnce(processors[0]).mockResolvedValueOnce(processors[1]);
 		installBrowserMedia(vi.fn().mockResolvedValueOnce(stream(tracks[0])).mockResolvedValueOnce(stream(tracks[1])));
 		const microphoneTrack = vi.fn();
@@ -638,7 +656,6 @@ describe('CallsMediaController', () => {
 		for (const track of tracks) expect(track.stop).toHaveBeenCalled();
 		for (const processor of processors) expect(processor.close).toHaveBeenCalled();
 		expect(controller.localTrack).toBeNull();
-		expect(sender.track).toBeNull();
 		expect(sender.replaceTrack).not.toHaveBeenCalledWith(processors[0].track);
 		expect(microphoneTrack).toHaveBeenLastCalledWith(null);
 		await controller.close();
@@ -806,20 +823,23 @@ describe('CallsMediaController', () => {
 		const fallback = apiMock.getMockImplementation()!;
 		apiMock.mockImplementation(async (endpoint, input) => {
 			if (endpoint === 'calls/media/reconcile') return { publications };
-			if (endpoint === 'calls/media/tracks/subscribe') return { subscriptions: [{ publicationId: publications[0].id, mid: '0' }], sessionDescription: null, requiresImmediateRenegotiation: false };
+			if (endpoint === 'calls/media/tracks/subscribe') return { subscriptions: [{ publicationId: publications[0].id, mid: '0' }], sessionDescription: { type: 'offer', sdp: 'subscribe-offer' }, requiresImmediateRenegotiation: true };
+			if (endpoint === 'calls/media/renegotiate') return { sessionDescription: null, requiresImmediateRenegotiation: false };
 			return fallback(endpoint, input);
 		});
-		const original = FakePeerConnection.prototype.addTransceiver;
-		const add = vi.spyOn(FakePeerConnection.prototype, 'addTransceiver').mockImplementation(function (this: FakePeerConnection, kind) {
-			const transceiver = original.call(this, kind);
-			Object.assign(transceiver.receiver, { track: remote });
-			return transceiver;
+		const setRemote = vi.spyOn(FakePeerConnection.prototype, 'setRemoteDescription').mockImplementation(async function (this: FakePeerConnection, desc?: RTCSessionDescriptionInit) {
+			if (desc?.type === 'offer' && this.transceivers.length === 0) {
+				const transceiver = { mid: '0', direction: 'recvonly', sender: { track: null, replaceTrack: vi.fn() }, receiver: { track: remote }, setCodecPreferences: vi.fn(), stop: vi.fn() } as unknown as RTCRtpTransceiver;
+				this.transceivers.push(transceiver);
+				this.dispatchEvent(Object.assign(new Event('track'), { track: remote, transceiver }));
+			}
 		});
 		const received = vi.fn();
 		const removed = vi.fn();
 		const controller = new CallsMediaController('room-a', 'listener', undefined, received, undefined, undefined, false, { localTrack: vi.fn(), remoteRemoved: removed, error: vi.fn() });
 		try {
 			await controller.connect();
+			expect(received).toHaveBeenLastCalledWith(remote, first);
 			publications = [];
 			await controller.reconcile();
 			expect(removed).toHaveBeenCalledWith('first');
@@ -830,7 +850,76 @@ describe('CallsMediaController', () => {
 			expect(received).toHaveBeenLastCalledWith(remote, second);
 		} finally {
 			await controller.close();
-			add.mockRestore();
+			setRemote.mockRestore();
+		}
+	});
+
+	test('configures max-bundle and publishes a dedicated sendonly microphone transceiver without colliding with an existing remote mid 0', async () => {
+		const remote = makeTrack('audio');
+		const microphone = makeTrack('audio');
+		installBrowserMedia(vi.fn().mockResolvedValue(stream(microphone)));
+		const fallback = apiMock.getMockImplementation()!;
+		apiMock.mockImplementation(async (endpoint, input) => {
+			if (endpoint === 'calls/media/reconcile') return { roomRevision: 1, publications: [{ id: 'remote-a', participantId: 'participant-b', mediaKind: 'audio', mediaSource: 'microphone' }] };
+			if (endpoint === 'calls/media/tracks/subscribe') return { subscriptions: [{ publicationId: 'remote-a', mid: '0' }], sessionDescription: { type: 'offer', sdp: 'subscribe-offer' }, requiresImmediateRenegotiation: true };
+			if (endpoint === 'calls/media/renegotiate') return { sessionDescription: null, requiresImmediateRenegotiation: false };
+			return fallback(endpoint, input);
+		});
+		const setRemote = vi.spyOn(FakePeerConnection.prototype, 'setRemoteDescription').mockImplementation(async function (this: FakePeerConnection, desc?: RTCSessionDescriptionInit) {
+			if (desc?.type === 'offer' && this.transceivers.length === 0) {
+				const transceiver = { mid: '0', direction: 'recvonly', sender: { track: null, replaceTrack: vi.fn() }, receiver: { track: remote }, setCodecPreferences: vi.fn(), stop: vi.fn() } as unknown as RTCRtpTransceiver;
+				this.transceivers.push(transceiver);
+				this.dispatchEvent(Object.assign(new Event('track'), { track: remote, transceiver }));
+			}
+		});
+		const controller = new CallsMediaController('room-a', 'speaker');
+		try {
+			await controller.setMuted(true);
+			await controller.connect();
+			const peer = FakePeerConnection.instances[0];
+			expect(peer.config?.bundlePolicy).toBe('max-bundle');
+			expect(peer.transceivers).toHaveLength(1);
+			expect(peer.transceivers[0].mid).toBe('0');
+			expect(peer.transceivers[0].direction).toBe('recvonly');
+
+			await controller.setMuted(false);
+			expect(peer.transceivers).toHaveLength(2);
+			expect(peer.transceivers[0].direction).toBe('recvonly');
+			expect(peer.transceivers[1].direction).toBe('sendonly');
+			expect(peer.transceivers[1].mid).toBe('1');
+			expect(apiMock).toHaveBeenCalledWith('calls/media/tracks/publish', expect.objectContaining({ mid: '1' }));
+		} finally {
+			await controller.close();
+			setRemote.mockRestore();
+		}
+	});
+
+	test('rolls back local offer when microphone publication fails and does not call createAnswer on an answer negotiation', async () => {
+		const microphone = makeTrack('audio');
+		installBrowserMedia(vi.fn().mockResolvedValue(stream(microphone)));
+		const fallback = apiMock.getMockImplementation()!;
+		let attempts = 0;
+		apiMock.mockImplementation(async (endpoint, input) => {
+			if (endpoint === 'calls/media/tracks/publish') {
+				if (++attempts === 1) throw new Error('publish failed');
+				return { publicationId: 'pub-mic', negotiation: { sessionDescription: { type: 'answer', sdp: 'answer-sdp' }, requiresImmediateRenegotiation: true, trackErrors: [] } };
+			}
+			return fallback(endpoint, input);
+		});
+		const controller = new CallsMediaController('room-a', 'speaker');
+		try {
+			await controller.setMuted(true);
+			await controller.connect();
+			const peer = FakePeerConnection.instances[0];
+			const createAnswer = vi.spyOn(peer, 'createAnswer');
+			await expect(controller.setMuted(false)).rejects.toThrow('publish failed');
+			expect(peer.signalingState).toBe('stable');
+
+			await controller.setMuted(false);
+			expect(peer.signalingState).toBe('stable');
+			expect(createAnswer).not.toHaveBeenCalled();
+		} finally {
+			await controller.close();
 		}
 	});
 

@@ -134,11 +134,9 @@ export class CallsMediaService {
 				providerTrackName: track?.trackName ?? trackName,
 				providerMid: track?.mid ?? input.mid,
 				mediaKind, mediaSource, screenPublicationId: input.screenPublicationId,
+				ready: false,
 			});
 			await this.liveConnectionService.assertCurrent(participant.id, input.connectionId, input.generation);
-			const room = await this.roomService.getRoom(input.roomId);
-			await this.eventService.publish(input.roomId, room.revision, 'track', { participantId: participant.id, publicationId: publication.id, available: true, mediaKind, mediaSource });
-			this.telemetry.lifecycle({ action: 'track-published', roomId: input.roomId, participantId: participant.id, generation: input.generation, applicationId: connection.applicationId });
 			return { publicationId: publication.id, negotiation: response };
 		} catch (error) {
 			// A failed cleanup must not replace the reason the publication was rejected.
@@ -151,6 +149,25 @@ export class CallsMediaService {
 			await this.cleanUp(scope, () => this.quotaService.releaseTrack(connection.applicationId, trackName));
 			throw error;
 		}
+	}
+
+	public async activatePublication(user: MiUser, input: { roomId: string; connectionId: string; generation: number; publicationId: string }): Promise<void> {
+		const participant = await this.authorizeParticipant(user, input.roomId);
+		if (participant.role === 'listener') throw new CallsMediaAccessError();
+		const connection = await this.liveConnectionService.assertCurrent(participant.id, input.connectionId, input.generation);
+		const binding = await this.bindingService.getPublication(input.publicationId);
+		if (binding.roomId !== input.roomId || binding.participantId !== participant.id || binding.generation !== input.generation) throw new CallsMediaAccessError();
+		const activated = await this.bindingService.markPublicationReady(binding.id);
+		if (activated == null) return;
+		const room = await this.roomService.getRoom(input.roomId);
+		await this.eventService.publish(input.roomId, room.revision, 'track', {
+			participantId: participant.id,
+			publicationId: activated.id,
+			available: true,
+			mediaKind: activated.mediaKind,
+			mediaSource: activated.mediaSource ?? 'microphone',
+		});
+		this.telemetry.lifecycle({ action: 'track-published', roomId: input.roomId, participantId: participant.id, generation: input.generation, applicationId: connection.applicationId });
 	}
 
 	public async subscribe(user: MiUser, input: {
@@ -179,7 +196,7 @@ export class CallsMediaService {
 		const publisherIds = [...new Set(existing.filter(binding => authorizedIds.has(binding.participantId)).map(binding => binding.participantId))];
 		const liveByPublisher = new Map(await Promise.all(publisherIds.map(async id => [id, await this.liveConnectionService.get(id)] as const)));
 		const publications = existing.filter(binding => {
-			if (!authorizedIds.has(binding.participantId)) return false;
+			if (binding.ready === false || !authorizedIds.has(binding.participantId)) return false;
 			const live = liveByPublisher.get(binding.participantId);
 			return live != null && live.generation === binding.generation;
 		});
@@ -225,8 +242,10 @@ export class CallsMediaService {
 		const response = await this.provider.closeTracks(binding.providerSessionId, [{ mid: binding.providerMid ?? undefined }], true);
 		await this.bindingService.removePublication(binding.id);
 		await this.quotaService.releaseTrack(binding.applicationId, binding.providerTrackName);
-		const room = await this.roomService.getRoom(input.roomId);
-		await this.eventService.publish(input.roomId, room.revision, 'track', { participantId: participant.id, publicationId: binding.id, available: false, mediaKind: binding.mediaKind, mediaSource: binding.mediaSource ?? 'microphone' });
+		if (binding.ready !== false) {
+			const room = await this.roomService.getRoom(input.roomId);
+			await this.eventService.publish(input.roomId, room.revision, 'track', { participantId: participant.id, publicationId: binding.id, available: false, mediaKind: binding.mediaKind, mediaSource: binding.mediaSource ?? 'microphone' });
+		}
 		this.telemetry.lifecycle({ action: 'track-closed', roomId: input.roomId, participantId: participant.id, generation: input.generation, applicationId: binding.applicationId });
 		return response;
 	}
@@ -234,8 +253,10 @@ export class CallsMediaService {
 	public async reconcile(user: MiUser, roomId: string): Promise<{ roomRevision: number; publications: Array<{ id: string; participantId: string; mediaKind: 'audio' | 'video'; mediaSource: 'microphone' | 'camera' | 'screen'; screenPublicationId?: string }> }> {
 		// Reserved participants still need publications to finish their media connection.
 		const snapshot = await this.roomService.snapshot(user, roomId, true);
+		const ownParticipantId = snapshot.participants.find(p => p.userId === user.id)?.id;
 		const activeSpeakers = new Set(snapshot.participants.filter(p => p.role !== 'listener').map(p => p.id));
-		const publications = (await this.bindingService.listRoomPublications(roomId)).filter(binding => activeSpeakers.has(binding.participantId));
+		const publications = (await this.bindingService.listRoomPublications(roomId))
+			.filter(binding => activeSpeakers.has(binding.participantId) && (binding.ready !== false || binding.participantId === ownParticipantId));
 		return { roomRevision: snapshot.room.revision, publications: publications.map(binding => ({ id: binding.id, participantId: binding.participantId, mediaKind: binding.mediaKind, mediaSource: binding.mediaSource ?? 'microphone', ...(binding.screenPublicationId == null ? {} : { screenPublicationId: binding.screenPublicationId }) })) };
 	}
 

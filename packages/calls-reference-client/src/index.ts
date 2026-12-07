@@ -97,6 +97,11 @@ export class CallsReferenceClient {
 				sessionDescription: { type: 'offer', sdp: peer.localDescription?.sdp ?? offer.sdp ?? '' },
 			});
 			await this.applyNegotiation(roomId, published.negotiation);
+			await this.ensureCredential(roomId);
+			await this.api.request('calls/media/tracks/activate', {
+				roomId, participantId: this.participantId, connectionId: this.connectionId, generation: this.generation,
+				operationId: crypto.randomUUID(), mediaCredential: this.mediaCredential, publicationId: published.publicationId,
+			});
 		}
 		await this.reconcile(roomId);
 	}

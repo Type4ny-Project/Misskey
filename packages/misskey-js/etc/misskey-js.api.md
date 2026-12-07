@@ -781,6 +781,9 @@ type CallsMediaSessionCreateRequest = operations['calls___media___session___crea
 type CallsMediaSessionCreateResponse = operations['calls___media___session___create']['responses']['200']['content']['application/json'];
 
 // @public (undocumented)
+type CallsMediaTracksActivateRequest = operations['calls___media___tracks___activate']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
 type CallsMediaTracksCloseRequest = operations['calls___media___tracks___close']['requestBody']['content']['application/json'];
 
 // @public (undocumented)
@@ -2210,6 +2213,7 @@ declare namespace entities {
         CallsMediaRenegotiateResponse,
         CallsMediaSessionCreateRequest,
         CallsMediaSessionCreateResponse,
+        CallsMediaTracksActivateRequest,
         CallsMediaTracksCloseRequest,
         CallsMediaTracksCloseResponse,
         CallsMediaTracksPublishRequest,

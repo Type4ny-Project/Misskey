@@ -70,6 +70,8 @@ export class CallsMediaController {
 	private queue = Promise.resolve();
 	private reconnectTimer: number | null = null;
 	private reconnectPromise: Promise<void> | null = null;
+	private subscribeRetryTimer: number | null = null;
+	private subscribeRetryAttempt = 0;
 	private turnRefreshTimer: number | null = null;
 	private mediaCredential: string | null = null;
 	private credentialExpiresAt = 0;
@@ -406,6 +408,7 @@ export class CallsMediaController {
 		const subscribed = await this.reconcileNow();
 		if (publishedLocal || subscribed) {
 			await this.waitUntilConnected(peer);
+			if (publishedLocal) await this.activateLocalTracks(peer);
 			if (this.peer === peer) { this.setState('connected'); this.startStats(); }
 		} else if (this.peer === peer) {
 			this.setState('connected');
@@ -417,22 +420,36 @@ export class CallsMediaController {
 		let published = false;
 		if (this.localTrack != null && this.localTrack.readyState !== 'ended') {
 			this.setState('negotiating');
-			published = await this.publishLocalMicrophone();
+			published = await this.publishLocalMicrophone(false);
 		}
 		for (const video of this.localVideos.values()) {
 			if (video.track.readyState === 'ended') continue;
 			video.publicationId = undefined;
 			video.transceiver = undefined;
-			await this.publishTrack(video.source, video);
+			await this.publishTrack(video.source, video, undefined, false);
 			if (video.publicationId == null) continue;
 			published = true;
 			if (video.audio != null && video.audio.track.readyState !== 'ended') {
 				video.audio.publicationId = undefined;
 				video.audio.transceiver = undefined;
-				await this.publishTrack('screen', video.audio, video.publicationId);
+				await this.publishTrack('screen', video.audio, video.publicationId, false);
 			}
 		}
 		return published;
+	}
+
+	private async activateLocalTracks(peer: RTCPeerConnection): Promise<void> {
+		const locals: CallsLocalTrack[] = [
+			...(this.microphoneTrack != null ? [this.microphoneTrack] : []),
+			...[...this.localVideos.values()].flatMap(video => video.audio != null ? [video, video.audio] : [video]),
+		];
+		for (const local of locals) {
+			if (this.peer !== peer || this.isClosed() || local.publicationId == null || local.transceiver == null) return;
+			await this.waitForOutboundRtp(peer, local.transceiver);
+			if (this.peer !== peer || this.isClosed()) return;
+			await this.ensureCredential();
+			await misskeyApi('calls/media/tracks/activate', { ...this.mediaParams(), publicationId: local.publicationId });
+		}
 	}
 
 	private watchVideoTrackEnd(id: string, source: CallsVideoSource, track: MediaStreamTrack): void {
@@ -457,10 +474,10 @@ export class CallsMediaController {
 		}
 	}
 
-	private async publishLocalMicrophone(): Promise<boolean> {
+	private async publishLocalMicrophone(activate = true): Promise<boolean> {
 		if (this.localTrack == null) return false;
 		const micTrack: CallsLocalTrack = { track: this.localTrack };
-		await this.publishTrack('microphone', micTrack);
+		await this.publishTrack('microphone', micTrack, undefined, activate);
 		if (micTrack.publicationId == null) return false;
 		this.microphoneTrack = micTrack;
 		return true;
@@ -485,13 +502,34 @@ export class CallsMediaController {
 	private async reconcileNow(): Promise<boolean> {
 		const peer = this.peer;
 		if (peer == null || this.generation === 0 || this.isClosed()) return false;
+		if (this.subscribeRetryTimer != null) {
+			window.clearTimeout(this.subscribeRetryTimer);
+			this.subscribeRetryTimer = null;
+		}
 		await this.ensureCredential();
 		const authoritative = await misskeyApi('calls/media/reconcile', { roomId: this.roomId });
 		if (this.peer !== peer || this.isClosed()) return false;
 
 		await this.pruneRevokedLocalVideos(new Set(authoritative.publications.filter(p => p.participantId === this.participantId).map(p => p.id)));
 		const remoteIds = this.pruneAndDiffRemotePublications(new Set(authoritative.publications.filter(p => p.participantId !== this.participantId).map(p => p.id)));
-		return remoteIds.length > 0 ? this.subscribeRemotePublications(peer, remoteIds, authoritative.publications) : false;
+		if (remoteIds.length === 0) {
+			this.subscribeRetryAttempt = 0;
+			return false;
+		}
+		const subscribedAny = await this.subscribeRemotePublications(peer, remoteIds, authoritative.publications);
+		const stillMissing = remoteIds.some(id => !this.subscribedPublications.has(id));
+		if (!stillMissing) {
+			this.subscribeRetryAttempt = 0;
+		} else if (this.peer === peer && !this.isClosed() && this.subscribeRetryAttempt < 4) {
+			// Cloudflare Realtime returns HTTP 200 with track-level not_found_track_error while a publisher's peer is still finishing ICE/DTLS.
+			const delay = 500 * (2 ** this.subscribeRetryAttempt);
+			this.subscribeRetryAttempt += 1;
+			this.subscribeRetryTimer = window.setTimeout(() => {
+				this.subscribeRetryTimer = null;
+				void this.reconcile().catch(() => undefined);
+			}, delay);
+		}
+		return subscribedAny;
 	}
 
 	private async pruneRevokedLocalVideos(ownIds: Set<string>): Promise<void> {
@@ -588,12 +626,13 @@ export class CallsMediaController {
 		throw new Error('Calls media connection timed out');
 	}
 
-	private async publishTrack(source: CallsMediaSource, local: CallsLocalTrack, screenPublicationId?: string): Promise<void> {
+	private async publishTrack(source: CallsMediaSource, local: CallsLocalTrack, screenPublicationId?: string, activate = true): Promise<void> {
 		const peer = this.peer;
 		if (peer == null || this.isClosed() || local.track.readyState === 'ended') return;
 		await this.ensureCredential();
 		const transceiver = peer.addTransceiver(local.track, { direction: 'sendonly' });
 		local.transceiver = transceiver;
+		let publishedId: string | null = null;
 		try {
 			applyCallsCodecPreferences(transceiver, local.track.kind);
 			const offer = await peer.createOffer();
@@ -610,12 +649,41 @@ export class CallsMediaController {
 				...(screenPublicationId == null ? {} : { screenPublicationId }),
 				mid: transceiver.mid, sessionDescription: { type: 'offer', sdp: peer.localDescription?.sdp ?? offer.sdp ?? '' },
 			});
+			publishedId = result.publicationId;
 			local.publicationId = result.publicationId;
 			this.publications.add(result.publicationId);
-			if (this.peer === peer) await this.applyNegotiation(peer, result.negotiation);
+			if (this.peer !== peer || this.isClosed()) return;
+			await this.applyNegotiation(peer, result.negotiation);
+			if (!activate || this.peer !== peer || this.isClosed()) return;
+			if (peer.connectionState !== 'connected') await this.waitUntilConnected(peer);
+			await this.waitForOutboundRtp(peer, transceiver);
+			if (this.peer !== peer || this.isClosed()) return;
+			await this.ensureCredential();
+			await misskeyApi('calls/media/tracks/activate', { ...this.mediaParams(), publicationId: result.publicationId });
 		} catch (error) {
+			if (publishedId != null) {
+				this.publications.delete(publishedId);
+				if (!this.isClosed() && this.participantId != null && this.mediaCredential != null) {
+					void misskeyApi('calls/media/tracks/close', { ...this.mediaParams(), publicationId: publishedId }).catch(() => undefined);
+				}
+			}
 			await this.abortLocalOffer(peer, transceiver, local);
 			throw error;
+		}
+	}
+
+	private async waitForOutboundRtp(peer: RTCPeerConnection, transceiver: RTCRtpTransceiver): Promise<void> {
+		if (typeof transceiver.sender?.getStats !== 'function') return;
+		const deadline = Date.now() + 1_500;
+		while (Date.now() < deadline) {
+			if (this.isClosed() || peer !== this.peer) return;
+			const report = await transceiver.sender.getStats().catch(() => null);
+			let sent = false;
+			report?.forEach(stat => {
+				if (stat.type === 'outbound-rtp' && typeof stat.packetsSent === 'number' && stat.packetsSent > 0) sent = true;
+			});
+			if (sent) return;
+			await new Promise(resolve => window.setTimeout(resolve, 50));
 		}
 	}
 
@@ -750,9 +818,12 @@ export class CallsMediaController {
 
 	private cleanupPeer(stopTrack: boolean): void {
 		if (this.reconnectTimer != null) window.clearTimeout(this.reconnectTimer);
+		if (this.subscribeRetryTimer != null) window.clearTimeout(this.subscribeRetryTimer);
 		if (this.turnRefreshTimer != null) window.clearTimeout(this.turnRefreshTimer);
 		this.stopStats();
 		this.reconnectTimer = null;
+		this.subscribeRetryTimer = null;
+		this.subscribeRetryAttempt = 0;
 		this.turnRefreshTimer = null;
 		this.mic.cancelAcquisition();
 		this.peerAbort?.abort();

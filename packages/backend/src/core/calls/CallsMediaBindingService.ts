@@ -21,6 +21,7 @@ export type CallsPublicationBinding = {
 	mediaKind: 'audio' | 'video';
 	mediaSource?: 'microphone' | 'camera' | 'screen';
 	screenPublicationId?: string;
+	ready?: boolean;
 	createdAt: string;
 };
 
@@ -55,6 +56,14 @@ export class CallsMediaBindingService {
 		const value = await this.redis.get(this.publicationKey(publicationId));
 		if (value == null) throw new CallsMediaBindingNotFoundError();
 		return JSON.parse(value) as CallsPublicationBinding;
+	}
+
+	public async markPublicationReady(publicationId: string): Promise<CallsPublicationBinding | null> {
+		const binding = await this.getPublication(publicationId);
+		if (binding.ready === true) return null;
+		const updated: CallsPublicationBinding = { ...binding, ready: true };
+		await this.redis.set(this.publicationKey(publicationId), JSON.stringify(updated), 'EX', CallsMediaBindingService.ttlSeconds);
+		return updated;
 	}
 
 	public async heartbeat(roomId: string, participantId: string, generation: number): Promise<void> {

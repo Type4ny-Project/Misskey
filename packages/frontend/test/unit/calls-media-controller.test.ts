@@ -89,6 +89,7 @@ describe('CallsMediaController', () => {
 			if (endpoint === 'calls/media/session/create') return { participantId: 'participant-a', generation: 1, canPublish: false, mediaCredential: 'credential', credentialExpiresAt: new Date(Date.now() + 600_000).toISOString() };
 			if (endpoint === 'calls/media/reconcile') return { roomRevision: 1, publications: [] };
 			if (endpoint === 'calls/media/tracks/publish') return { publicationId: `publication-${apiMock.mock.calls.length}`, negotiation: { requiresImmediateRenegotiation: false, sessionDescription: null, trackErrors: [] } };
+			if (endpoint === 'calls/media/tracks/activate') return undefined;
 			if (endpoint === 'calls/media/tracks/close') return { requiresImmediateRenegotiation: false, sessionDescription: null, trackErrors: [] };
 			throw new Error(`unexpected endpoint: ${endpoint}`);
 		});
@@ -1006,7 +1007,8 @@ describe('CallsMediaController', () => {
 
 			await controller.reconcile();
 			expect(FakePeerConnection.instances).toHaveLength(2);
-			expect(apiMock).toHaveBeenLastCalledWith('calls/media/reconcile', { roomId: 'room-a' });
+			expect(apiMock).toHaveBeenCalledWith('calls/media/reconcile', { roomId: 'room-a' });
+			expect(apiMock).toHaveBeenLastCalledWith('calls/media/tracks/activate', expect.objectContaining({ roomId: 'room-a' }));
 			expect(apiMock.mock.calls.filter(([endpoint]) => endpoint === 'calls/media/session/create')).toHaveLength(3);
 			expect(apiMock).toHaveBeenCalledWith('calls/media/session/create', expect.objectContaining({ connectionId: identity!.connectionId, expectedGeneration: identity!.generation }));
 			expect(apiMock.mock.calls.filter(([endpoint]) => endpoint === 'calls/media/tracks/publish')).toHaveLength(2);
@@ -1270,6 +1272,7 @@ describe('CallsMediaController', () => {
 			if (endpoint === 'calls/media/credential/refresh') return { mediaCredential: 'speaker-credential', credentialExpiresAt: new Date(Date.now() + 600_000).toISOString() };
 			if (endpoint === 'calls/media/session/create') return { participantId: 'participant-a', generation: 1, canPublish: true, mediaCredential: 'credential', credentialExpiresAt: new Date(Date.now() + 600_000).toISOString() };
 			if (endpoint === 'calls/media/tracks/publish') return { publicationId: 'publication-a', negotiation: { requiresImmediateRenegotiation: false, sessionDescription: null, trackErrors: [] } };
+			if (endpoint === 'calls/media/tracks/activate') return undefined;
 			if (endpoint === 'calls/media/reconcile') return { roomRevision: 1, publications: [] };
 			throw new Error(`unexpected endpoint: ${endpoint}`);
 		});
@@ -1308,6 +1311,7 @@ describe('CallsMediaController', () => {
 			if (endpoint === 'calls/media/turn-credentials') return null;
 			if (endpoint === 'calls/media/session/create') return { participantId: 'participant-a', generation: 1, canPublish: true, mediaCredential: 'credential', credentialExpiresAt: new Date(Date.now() + 600_000).toISOString() };
 			if (endpoint === 'calls/media/tracks/publish') return { publicationId: 'pub-mic', negotiation: { requiresImmediateRenegotiation: false, sessionDescription: null, trackErrors: [] } };
+			if (endpoint === 'calls/media/tracks/activate') return undefined;
 			if (endpoint === 'calls/media/reconcile') return { roomRevision: 1, publications: [{ id: 'pub-mic', participantId: 'participant-a', mediaKind: 'audio', mediaSource: 'microphone' }] };
 			throw new Error(`unexpected endpoint: ${endpoint}`);
 		});
@@ -1321,5 +1325,42 @@ describe('CallsMediaController', () => {
 		expect(track.stop).toHaveBeenCalled();
 		expect(transceiver.sender.replaceTrack).toHaveBeenCalledWith(null);
 		expect(transceiver.stop).toHaveBeenCalled();
+	});
+
+	test('retries remote subscription with backoff when SFU returns an empty subscription list (e.g. publisher ICE not yet connected)', async () => {
+		vi.useFakeTimers();
+		try {
+			const remoteTrack = { kind: 'audio', enabled: true, readyState: 'live', stop: vi.fn(), addEventListener: vi.fn() } as unknown as MediaStreamTrack;
+			installBrowserMedia(vi.fn());
+			let subscribeCalls = 0;
+			const onRemoteTrack = vi.fn();
+			apiMock.mockImplementation(async (endpoint: string) => {
+				if (endpoint === 'calls/media/turn-credentials') return null;
+				if (endpoint === 'calls/media/session/create') return { participantId: 'listener-a', generation: 1, canPublish: false, mediaCredential: 'credential', credentialExpiresAt: new Date(Date.now() + 600_000).toISOString() };
+				if (endpoint === 'calls/media/reconcile') return { roomRevision: 1, publications: [{ id: 'pub-remote', participantId: 'speaker-b', mediaKind: 'audio', mediaSource: 'microphone' }] };
+				if (endpoint === 'calls/media/tracks/subscribe') {
+					subscribeCalls += 1;
+					if (subscribeCalls === 1) {
+						return { requiresImmediateRenegotiation: false, sessionDescription: null, subscriptions: [] };
+					}
+					const peer = FakePeerConnection.instances[0]!;
+					peer.transceivers.push({ mid: '0', direction: 'recvonly', receiver: { track: remoteTrack }, sender: { track: null, replaceTrack: vi.fn() }, stop: vi.fn() } as unknown as FakePeerConnection['transceivers'][number]);
+					return { requiresImmediateRenegotiation: true, sessionDescription: { type: 'offer', sdp: 'offer' }, subscriptions: [{ publicationId: 'pub-remote', mid: '0' }] };
+				}
+				if (endpoint === 'calls/media/renegotiate') return { requiresImmediateRenegotiation: false, sessionDescription: null };
+				throw new Error(`unexpected endpoint: ${endpoint}`);
+			});
+			const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener', onRemoteTrack });
+			await controller.connect();
+			expect(subscribeCalls).toBe(1);
+			expect(onRemoteTrack).not.toHaveBeenCalled();
+
+			await vi.advanceTimersByTimeAsync(500);
+			expect(subscribeCalls).toBe(2);
+			expect(onRemoteTrack).toHaveBeenCalledWith(remoteTrack, expect.objectContaining({ id: 'pub-remote' }));
+			await controller.close();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

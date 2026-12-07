@@ -249,6 +249,10 @@ export const packedUserDetailedNotMeOnlySchema = {
 			type: 'boolean',
 			nullable: false, optional: false,
 		},
+		followRequestsOnlyFromFollowing: {
+			type: 'boolean',
+			nullable: false, optional: false,
+		},
 		isSilenced: {
 			type: 'boolean',
 			nullable: false, optional: false,
@@ -423,6 +427,10 @@ export const packedUserDetailedNotMeOnlySchema = {
 			nullable: false, optional: true,
 		},
 		hasPendingFollowRequestToYou: {
+			type: 'boolean',
+			nullable: false, optional: true,
+		},
+		canSendFollowRequest: {
 			type: 'boolean',
 			nullable: false, optional: true,
 		},

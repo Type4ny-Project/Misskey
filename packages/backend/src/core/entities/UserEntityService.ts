@@ -168,6 +168,20 @@ export class UserEntityService implements OnModuleInit {
 	public isLocalUser = isLocalUser;
 	public isRemoteUser = isRemoteUser;
 
+	/**
+	 * followee に新しくフォローリクエストを送れるかどうか
+	 * @param followee フォローされる側
+	 * @param isFollowedByFollowee followee がフォローする側をフォローしているかどうか
+	 */
+	@bindThis
+	public canSendFollowRequest(
+		followee: Pick<MiUser, 'isLocked' | 'followRequestsOnlyFromFollowing'>,
+		isFollowedByFollowee: boolean,
+	): boolean {
+		if (!followee.isLocked || !followee.followRequestsOnlyFromFollowing) return true;
+		return isFollowedByFollowee;
+	}
+
 	@bindThis
 	public async getRelation(me: MiUser['id'], target: MiUser['id']): Promise<UserRelation> {
 		const [
@@ -540,6 +554,7 @@ export class UserEntityService implements OnModuleInit {
 				bannerUrl: user.bannerId == null ? null : user.bannerUrl,
 				bannerBlurhash: user.bannerId == null ? null : user.bannerBlurhash,
 				isLocked: user.isLocked,
+				followRequestsOnlyFromFollowing: user.followRequestsOnlyFromFollowing,
 				isSilenced: this.roleService.getUserPolicies(user.id).then(r => !r.canPublicNote),
 				isSuspended: user.isSuspended,
 				description: profile!.description,
@@ -649,6 +664,7 @@ export class UserEntityService implements OnModuleInit {
 				isFollowed: relation.isFollowed,
 				hasPendingFollowRequestFromYou: relation.hasPendingFollowRequestFromYou,
 				hasPendingFollowRequestToYou: relation.hasPendingFollowRequestToYou,
+				canSendFollowRequest: this.canSendFollowRequest(user, relation.isFollowed),
 				isBlocking: relation.isBlocking,
 				isBlocked: relation.isBlocked,
 				isMuted: relation.isMuted,

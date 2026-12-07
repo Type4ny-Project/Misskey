@@ -6670,6 +6670,18 @@ export interface Locale extends ILocale {
          * 期間が正しくありません。1秒以上の期間を、指定できる範囲内で入力してください。
          */
         "invalidPeriod": string;
+        /**
+         * フォローしている人からのフォローリクエストだけを受け付ける
+         */
+        "onlyFromFollowing": string;
+        /**
+         * フォローを承認制にしているときだけ使えます。オンにすると、あなたがフォローしていない人はフォローリクエストを送れなくなります。すでに届いているフォローリクエストは残ります。
+         */
+        "onlyFromFollowingDescription": string;
+        /**
+         * この人はフォローしている人からのリクエストだけを受け付けています
+         */
+        "onlyFromFollowingNotice": string;
     };
     "_accountSettings": {
         /**

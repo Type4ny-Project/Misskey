@@ -257,3 +257,99 @@ describe('Undo / Reject が元の Follow アクティビティの ID を参照�
 		expect(lastDelivered()?.object.id).toBe(REMOTE_FOLLOW_ID);
 	});
 });
+
+describe('フォローしている人からのフォローリクエストだけを受け付ける設定', () => {
+	const LOCAL_URL = 'https://local.example';
+	const REMOTE_FOLLOW_ID = 'https://remote.example/follows/1';
+
+	let service: UserFollowingService;
+	const users = mockDeep<UsersRepository>();
+	const profiles = mockDeep<UserProfilesRepository>();
+	const requests = mockDeep<FollowRequestsRepository>();
+	const followings = mockDeep<FollowingsRepository>();
+	const userEntity = mockDeep<UserEntityService>();
+	const idService = mockDeep<IdService>();
+	const utility = mockDeep<UtilityService>();
+	const queue = mockDeep<QueueService>();
+	const blocking = mockDeep<UserBlockingService>();
+
+	const localUser = {
+		id: 'local', host: null, uri: null, inbox: null, sharedInbox: null, movedToUri: null, isBot: false,
+		isLocked: true, followRequestsOnlyFromFollowing: true,
+	} as MiLocalUser;
+	const remoteUser = {
+		id: 'remote', host: 'remote.example', uri: 'https://remote.example/users/remote', inbox: 'https://remote.example/inbox', sharedInbox: null, movedToUri: null, alsoKnownAs: null, isBot: false,
+	} as MiRemoteUser;
+
+	function lastDelivered() {
+		const content = queue.deliver.mock.lastCall?.[1];
+		return content as unknown as { type: string; object: { type: string; id?: string } } | undefined;
+	}
+
+	beforeEach(async () => {
+		mockReset(users);
+		mockReset(profiles);
+		mockReset(requests);
+		mockReset(followings);
+		mockReset(userEntity);
+		mockReset(idService);
+		mockReset(utility);
+		mockReset(queue);
+		mockReset(blocking);
+
+		const module = await Test.createTestingModule({
+			providers: [
+				UserFollowingService,
+				ApRendererService,
+				{ provide: DI.config, useValue: { url: LOCAL_URL } as Config },
+				{ provide: DI.meta, useValue: { silencedHosts: [] as string[] } as MiMeta },
+				{ provide: DI.usersRepository, useValue: users },
+				{ provide: DI.userProfilesRepository, useValue: profiles },
+				{ provide: DI.followRequestsRepository, useValue: requests },
+				{ provide: DI.followingsRepository, useValue: followings as unknown }, // 型推論が TS2590 (union type too complex) になるため unknown にする
+				{ provide: UserEntityService, useValue: userEntity },
+				{ provide: IdService, useValue: idService },
+				{ provide: UtilityService, useValue: utility },
+				{ provide: QueueService, useValue: queue },
+				{ provide: 'UserBlockingService', useValue: blocking },
+			],
+		}).useMocker(() => mockDeep()).compile();
+		service = module.get(UserFollowingService);
+		service.onModuleInit();
+
+		userEntity.isLocalUser.mockImplementation(((user: { host: string | null }) => user.host == null) as never);
+		userEntity.isRemoteUser.mockImplementation(((user: { host: string | null }) => user.host != null) as never);
+		userEntity.canSendFollowRequest.mockImplementation(UserEntityService.prototype.canSendFollowRequest);
+		userEntity.genLocalUserUri.mockImplementation(id => `${LOCAL_URL}/users/${id}`);
+		userEntity.getUserUri.mockImplementation(user => user.host == null ? `${LOCAL_URL}/users/${user.id}` : user.uri);
+		idService.parse.mockReturnValue({ date: new Date() } as ReturnType<IdService['parse']>);
+		profiles.findOneByOrFail.mockResolvedValue({
+			autoAcceptFollowed: false, carefulBot: false, followApprovalLocalSeconds: null, followApprovalRemoteSeconds: null,
+		} as Awaited<ReturnType<UserProfilesRepository['findOneByOrFail']>>);
+		blocking.checkBlocked.mockResolvedValue(false);
+		users.findOneByOrFail.mockResolvedValueOnce(remoteUser).mockResolvedValueOnce(localUser);
+	});
+
+	test('フォローしていないリモートユーザーからの Follow には Reject を返し、リクエストを作らない', async () => {
+		followings.exists.mockResolvedValue(false);
+
+		await service.follow(remoteUser, localUser, { requestId: REMOTE_FOLLOW_ID });
+
+		expect(lastDelivered()?.type).toBe('Reject');
+		expect(lastDelivered()?.object.id).toBe(REMOTE_FOLLOW_ID);
+		expect(requests.delete).toHaveBeenCalledWith({ followerId: remoteUser.id, followeeId: localUser.id });
+		expect(requests.insertOne).not.toHaveBeenCalled();
+	});
+
+	test('フォローしているリモートユーザーからの Follow は承認待ちになる', async () => {
+		// フォロー済みかどうか → false、followee が follower をフォローしているか → true
+		followings.exists.mockImplementation((async (options: { where: { followerId: string } }) => options.where.followerId === localUser.id) as never);
+		requests.insertOne.mockResolvedValue({ id: 'req1' } as MiFollowRequest);
+		userEntity.pack.mockResolvedValue({} as never);
+
+		await service.follow(remoteUser, localUser, { requestId: REMOTE_FOLLOW_ID });
+
+		expect(requests.insertOne).toHaveBeenCalledWith(expect.objectContaining({ followerId: remoteUser.id, followeeId: localUser.id, requestId: REMOTE_FOLLOW_ID }));
+		expect(lastDelivered()?.type).not.toBe('Reject');
+	});
+});

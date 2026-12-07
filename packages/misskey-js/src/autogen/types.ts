@@ -4753,6 +4753,7 @@ export type components = {
             bannerUrl: string | null;
             bannerBlurhash: string | null;
             isLocked: boolean;
+            followRequestsOnlyFromFollowing: boolean;
             isSilenced: boolean;
             /** @example false */
             isSuspended: boolean;
@@ -4797,6 +4798,7 @@ export type components = {
             isFollowed?: boolean;
             hasPendingFollowRequestFromYou?: boolean;
             hasPendingFollowRequestToYou?: boolean;
+            canSendFollowRequest?: boolean;
             isBlocking?: boolean;
             isBlocked?: boolean;
             isMuted?: boolean;
@@ -33786,6 +33788,7 @@ export interface operations {
                         value: string;
                     }[];
                     isLocked?: boolean;
+                    followRequestsOnlyFromFollowing?: boolean;
                     isExplorable?: boolean;
                     hideOnlineStatus?: boolean;
                     publicReactions?: boolean;

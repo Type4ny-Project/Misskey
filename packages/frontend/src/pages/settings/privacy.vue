@@ -20,6 +20,15 @@ SPDX-License-Identifier: AGPL-3.0-only
 					</MkSwitch>
 				</SearchMarker>
 
+				<MkDisableSection :disabled="!isLocked">
+					<SearchMarker :keywords="['follow', 'request', 'following', 'lock']">
+						<MkSwitch v-model="followRequestsOnlyFromFollowing" @update:modelValue="save()">
+							<template #label><SearchLabel>{{ i18n.ts._followApproval.onlyFromFollowing }}</SearchLabel></template>
+							<template #caption><SearchText>{{ i18n.ts._followApproval.onlyFromFollowingDescription }}</SearchText></template>
+						</MkSwitch>
+					</SearchMarker>
+				</MkDisableSection>
+
 				<SearchMarker
 					:keywords="[
 						'follow', 'request', 'approval', 'age',
@@ -188,6 +197,7 @@ const $i = ensureSignin();
 
 const isLocked = ref($i.isLocked);
 const autoAcceptFollowed = ref($i.autoAcceptFollowed);
+const followRequestsOnlyFromFollowing = ref($i.followRequestsOnlyFromFollowing);
 
 type FollowApprovalSetting = {
 	key: 'followApprovalLocalSeconds' | 'followApprovalRemoteSeconds';
@@ -334,6 +344,7 @@ function save() {
 	misskeyApi('i/update', {
 		isLocked: !!isLocked.value,
 		autoAcceptFollowed: !!autoAcceptFollowed.value,
+		followRequestsOnlyFromFollowing: !!followRequestsOnlyFromFollowing.value,
 		noCrawle: !!noCrawle.value,
 		preventAiLearning: !!preventAiLearning.value,
 		isExplorable: !!isExplorable.value,

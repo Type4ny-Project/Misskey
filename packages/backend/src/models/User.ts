@@ -211,6 +211,12 @@ export class MiUser {
 	})
 	public requireSigninToViewContents: boolean;
 
+	@Column('boolean', {
+		default: false,
+		comment: 'Whether the User accepts follow requests only from users they follow.',
+	})
+	public followRequestsOnlyFromFollowing: boolean;
+
 	// in sec, マイナスで相対時間
 	@Column('integer', {
 		nullable: true,

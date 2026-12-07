@@ -58,6 +58,12 @@ export const meta = {
 			code: 'BLOCKED',
 			id: 'c4ab57cc-4e41-45e9-bfd9-584f61e35ce0',
 		},
+
+		followRequestsOnlyFromFollowing: {
+			message: 'That user accepts follow requests only from users they follow.',
+			code: 'FOLLOW_REQUESTS_ONLY_FROM_FOLLOWING',
+			id: 'e4d1b8a2-7c3f-4f6e-9b5a-2d8c1a7e3f40',
+		},
 	},
 
 	res: {
@@ -107,6 +113,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 					if (e.id === 'ec3f65c0-a9d1-47d9-8791-b2e7b9dcdced') throw new ApiError(meta.errors.alreadyFollowing);
 					if (e.id === '710e8fb0-b8c3-4922-be49-d5d93d8e6a6e') throw new ApiError(meta.errors.blocking);
 					if (e.id === '3338392a-f764-498d-8855-db939dcf8c48') throw new ApiError(meta.errors.blocked);
+					if (e.id === '9c6e2f31-5a4d-4b8e-a0c7-3f1d2e8b6a95') throw new ApiError(meta.errors.followRequestsOnlyFromFollowing);
 				}
 				throw e;
 			}

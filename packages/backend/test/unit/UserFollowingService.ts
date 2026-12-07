@@ -337,8 +337,29 @@ describe('フォローしている人からのフォローリクエストだけ�
 
 		expect(lastDelivered()?.type).toBe('Reject');
 		expect(lastDelivered()?.object.id).toBe(REMOTE_FOLLOW_ID);
-		expect(requests.delete).toHaveBeenCalledWith({ followerId: remoteUser.id, followeeId: localUser.id });
+		expect(requests.delete).not.toHaveBeenCalled();
 		expect(requests.insertOne).not.toHaveBeenCalled();
+	});
+
+	test('設定を有効にする前から承認待ちのリモートユーザーが Follow を再送しても、リクエストは残る', async () => {
+		followings.exists.mockResolvedValue(false);
+		requests.exists.mockResolvedValue(true);
+		requests.insertOne.mockResolvedValue({ id: 'req1' } as MiFollowRequest);
+		userEntity.pack.mockResolvedValue({} as never);
+
+		await service.follow(remoteUser, localUser, { requestId: REMOTE_FOLLOW_ID });
+
+		expect(requests.insertOne).toHaveBeenCalledWith(expect.objectContaining({ followerId: remoteUser.id, followeeId: localUser.id, requestId: REMOTE_FOLLOW_ID }));
+		expect(queue.deliver).not.toHaveBeenCalled();
+	});
+
+	test('Reject の配送の登録に失敗したら、呼び出し元にエラーを返す', async () => {
+		const error = new Error('queue error');
+		followings.exists.mockResolvedValue(false);
+		requests.exists.mockResolvedValue(false);
+		queue.deliver.mockRejectedValue(error);
+
+		await expect(service.follow(remoteUser, localUser, { requestId: REMOTE_FOLLOW_ID })).rejects.toBe(error);
 	});
 
 	test('フォローしているリモートユーザーからの Follow は承認待ちになる', async () => {

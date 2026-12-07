@@ -92,6 +92,15 @@ function onFollowChange(user: Misskey.entities.UserDetailed) {
 	}
 }
 
+function onFollowed(user: Misskey.entities.UserDetailed | Misskey.entities.UserLite) {
+	// 相手からフォローされるとリクエストを送れるようになる場合があるが、イベントには関係の情報が含まれないので取り直す
+	if (user.id !== props.user.id || canSendFollowRequest.value !== false) return;
+	misskeyApi('users/show', {
+		userId: props.user.id,
+	})
+		.then(onFollowChange);
+}
+
 async function onClick() {
 	const isLoggedIn = await pleaseLogin({
 		openOnRemote: {
@@ -194,6 +203,7 @@ async function onClick() {
 onMounted(() => {
 	connection.on('follow', onFollowChange);
 	connection.on('unfollow', onFollowChange);
+	connection.on('followed', onFollowed);
 });
 
 onBeforeUnmount(() => {

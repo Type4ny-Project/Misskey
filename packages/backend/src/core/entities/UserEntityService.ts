@@ -47,6 +47,7 @@ import { IdService } from '@/core/IdService.js';
 import type { AnnouncementEntityService } from '@/core/entities/AnnouncementEntityService.js';
 import type { AnnouncementService } from '@/core/AnnouncementService.js';
 import type { CustomEmojiService } from '@/core/CustomEmojiService.js';
+import type { AccountMoveService } from '@/core/AccountMoveService.js';
 import { AvatarDecorationService } from '@/core/AvatarDecorationService.js';
 import { ChatService } from '@/core/ChatService.js';
 import type { OnModuleInit } from '@nestjs/common';
@@ -97,6 +98,7 @@ export class UserEntityService implements OnModuleInit {
 	private idService: IdService;
 	private avatarDecorationService: AvatarDecorationService;
 	private chatService: ChatService;
+	private accountMoveService: AccountMoveService;
 
 	constructor(
 		private moduleRef: ModuleRef,
@@ -154,6 +156,7 @@ export class UserEntityService implements OnModuleInit {
 		this.idService = this.moduleRef.get('IdService');
 		this.avatarDecorationService = this.moduleRef.get('AvatarDecorationService');
 		this.chatService = this.moduleRef.get('ChatService');
+		this.accountMoveService = this.moduleRef.get('AccountMoveService');
 	}
 
 	//#region Validators
@@ -180,6 +183,34 @@ export class UserEntityService implements OnModuleInit {
 	): boolean {
 		if (!followee.isLocked || !followee.followRequestsOnlyFromFollowing) return true;
 		return isFollowedByFollowee;
+	}
+
+	/**
+	 * follower が followee に新しくフォローリクエストを送れるかどうか
+	 * 移行前のアカウントが followee にフォローを承認されていれば、移行後のアカウントからのフォローは自動承認されるので送れるものとする
+	 */
+	@bindThis
+	public async resolveCanSendFollowRequest(
+		followerId: MiUser['id'],
+		followee: MiUser,
+		isFollowedByFollowee: boolean,
+	): Promise<boolean> {
+		if (this.canSendFollowRequest(followee, isFollowedByFollowee)) return true;
+
+		const follower = await this.usersRepository.findOneBy({ id: followerId });
+		if (follower == null || follower.alsoKnownAs == null || follower.alsoKnownAs.length === 0) return false;
+
+		const oldAccount = await this.accountMoveService.validateAlsoKnownAs(
+			follower as MiLocalUser | MiRemoteUser,
+			(_, src) => this.followingsRepository.exists({
+				where: {
+					followeeId: followee.id,
+					followerId: src.id,
+				},
+			}),
+			true,
+		);
+		return oldAccount != null;
 	}
 
 	@bindThis
@@ -664,7 +695,7 @@ export class UserEntityService implements OnModuleInit {
 				isFollowed: relation.isFollowed,
 				hasPendingFollowRequestFromYou: relation.hasPendingFollowRequestFromYou,
 				hasPendingFollowRequestToYou: relation.hasPendingFollowRequestToYou,
-				canSendFollowRequest: this.canSendFollowRequest(user, relation.isFollowed),
+				canSendFollowRequest: meId ? this.resolveCanSendFollowRequest(meId, user, relation.isFollowed) : this.canSendFollowRequest(user, relation.isFollowed),
 				isBlocking: relation.isBlocking,
 				isBlocked: relation.isBlocked,
 				isMuted: relation.isMuted,

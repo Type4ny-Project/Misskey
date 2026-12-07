@@ -231,23 +231,27 @@ export class UserFollowingService implements OnModuleInit {
 			if (!autoAccept) {
 				// フォローしている人からのリクエストだけを受け付ける設定の場合
 				if (followee.isLocked && followee.followRequestsOnlyFromFollowing) {
-					const isFollowedByFollowee = await this.followingsRepository.exists({
-						where: {
-							followerId: followee.id,
-							followeeId: follower.id,
-						},
-					});
-
-					if (!this.userEntityService.canSendFollowRequest(followee, isFollowedByFollowee)) {
-						if (this.userEntityService.isRemoteUser(follower) && this.userEntityService.isLocalUser(followee)) {
-							// リモートからのフォローはRejectを送り返しておしまい
-							// 送信元はRejectを受けてリクエストを取り消すので、こちらに残っているリクエストも消しておく
-							await this.followRequestsRepository.delete({
+					const [isFollowedByFollowee, hasPendingRequest] = await Promise.all([
+						this.followingsRepository.exists({
+							where: {
+								followerId: followee.id,
+								followeeId: follower.id,
+							},
+						}),
+						// 設定を有効にする前に届いていたリクエストは残すので、その再送も受け付ける
+						this.followRequestsRepository.exists({
+							where: {
 								followerId: follower.id,
 								followeeId: followee.id,
-							});
+							},
+						}),
+					]);
+
+					if (!hasPendingRequest && !this.userEntityService.canSendFollowRequest(followee, isFollowedByFollowee)) {
+						if (this.userEntityService.isRemoteUser(follower) && this.userEntityService.isLocalUser(followee)) {
+							// リモートからのフォローはRejectを送り返しておしまい
 							const content = this.apRendererService.addContext(this.apRendererService.renderReject(this.apRendererService.renderFollow(follower, followee, requestId), followee));
-							this.queueService.deliver(followee, content, follower.inbox, false);
+							await this.queueService.deliver(followee, content, follower.inbox, false);
 							return;
 						}
 

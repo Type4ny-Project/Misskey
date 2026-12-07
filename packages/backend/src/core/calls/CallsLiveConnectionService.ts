@@ -39,6 +39,7 @@ export class CallsLiveConnectionService {
 		const now = new Date().toISOString();
 		const current: CallsLiveConnection = { participantId, connectionId, generation, applicationId, sessionId: null, createdAt: now, lastSeenAt: now };
 		await this.redis.set(key, JSON.stringify(current), 'EX', CallsLiveConnectionService.ttlSeconds);
+		await this.touchParticipantDeadline(participantId);
 		return { current, previous: previousRaw == null ? null : JSON.parse(previousRaw) as CallsLiveConnection };
 	}
 
@@ -57,7 +58,20 @@ export class CallsLiveConnectionService {
 		if (connection.ready) return false;
 		connection.ready = true;
 		await this.redis.set(this.connectionKey(participantId), JSON.stringify(connection), 'EX', CallsLiveConnectionService.ttlSeconds);
+		await this.touchParticipantDeadline(participantId);
 		return true;
+	}
+
+	public async expiredParticipants(): Promise<string[]> {
+		return this.redis.zrangebyscore('calls:participant-deadlines', '-inf', Date.now(), 'LIMIT', 0, 100);
+	}
+
+	public async removeParticipantDeadline(participantId: string): Promise<void> {
+		await this.redis.zrem('calls:participant-deadlines', participantId);
+	}
+
+	private async touchParticipantDeadline(participantId: string): Promise<void> {
+		await this.redis.zadd('calls:participant-deadlines', Date.now() + CallsLiveConnectionService.ttlSeconds * 1000, participantId);
 	}
 
 	public async touchHost(roomId: string, onlyIfMissing = false): Promise<void> {
@@ -142,6 +156,7 @@ export class CallsLiveConnectionService {
 		const connection = await this.assertCurrent(participantId, connectionId, generation);
 		connection.lastSeenAt = new Date().toISOString();
 		await this.redis.set(this.connectionKey(participantId), JSON.stringify(connection), 'EX', CallsLiveConnectionService.ttlSeconds);
+		await this.touchParticipantDeadline(participantId);
 	}
 
 	public async bindSession(participantId: string, connectionId: string, generation: number, sessionId: string): Promise<void> {
@@ -149,6 +164,7 @@ export class CallsLiveConnectionService {
 		connection.sessionId = sessionId;
 		connection.lastSeenAt = new Date().toISOString();
 		await this.redis.set(this.connectionKey(participantId), JSON.stringify(connection), 'EX', CallsLiveConnectionService.ttlSeconds);
+		await this.touchParticipantDeadline(participantId);
 	}
 
 	public async clear(participantId: string, connectionId: string, generation: number): Promise<boolean> {
@@ -163,6 +179,7 @@ export class CallsLiveConnectionService {
 			connectionId,
 			generation,
 		);
+		if (result === 1) await this.removeParticipantDeadline(participantId);
 		return result === 1;
 	}
 

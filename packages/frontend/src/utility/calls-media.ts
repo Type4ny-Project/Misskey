@@ -251,6 +251,14 @@ export class CallsMediaController {
 		});
 	}
 
+	public handlePublicationClosed(publicationId: string): void {
+		if (this.microphoneTrack?.publicationId !== publicationId) return;
+		const closedMic = this.microphoneTrack;
+		this.microphoneTrack = null;
+		this.mic.releaseSilenceTrack();
+		void this.enqueue(() => this.detachLocalTrack(closedMic, false)).catch(() => undefined);
+	}
+
 	public setRole(role: 'host' | 'speaker' | 'listener'): void {
 		this.role = role;
 		this.credentialExpiresAt = 0;
@@ -493,7 +501,11 @@ export class CallsMediaController {
 	private async detachLocalTrack(media: CallsLocalTrack, stopTrack = true): Promise<void> {
 		if (stopTrack) media.track.stop();
 		await media.transceiver?.sender.replaceTrack(null);
-		media.transceiver?.stop();
+		if (media.transceiver != null) {
+			// Under max-bundle, stopping MID 0 (the BUNDLE-tag) tears down the shared ICE/DTLS transport.
+			if (media.transceiver.mid === '0') media.transceiver.direction = 'inactive';
+			else media.transceiver.stop();
+		}
 		media.transceiver = undefined;
 		if (media.publicationId != null) this.publications.delete(media.publicationId);
 		media.publicationId = undefined;

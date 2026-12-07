@@ -55,7 +55,6 @@ let sessionGeneration = 0;
 let sessionSoundActive = false;
 let cancelingSpeakerRequest = false;
 let pendingLocalMute: boolean | null = null;
-let pendingLocalMuteTimer: number | null = null;
 let reconcileRetryTimer: number | null = null;
 let cancelCameraPreview: (() => void) | null = null;
 
@@ -136,19 +135,10 @@ function scheduleMediaReconcile(retry = true): void {
 
 function clearPendingLocalMute(): void {
 	pendingLocalMute = null;
-	if (pendingLocalMuteTimer != null) {
-		window.clearTimeout(pendingLocalMuteTimer);
-		pendingLocalMuteTimer = null;
-	}
 }
 
 function trackPendingLocalMute(nextMuted: boolean): void {
-	clearPendingLocalMute();
 	pendingLocalMute = nextMuted;
-	pendingLocalMuteTimer = window.setTimeout(() => {
-		pendingLocalMute = null;
-		pendingLocalMuteTimer = null;
-	}, 5_000);
 }
 
 function resetInputMeter(): void {
@@ -338,7 +328,10 @@ function attachConnection(roomId: string): CallsRoomConnection {
 	disposeConnection();
 	const next = retainCallsRoomConnection(roomId);
 	connection.value = next;
-	removeTrackListener = next.onTrackChange(() => { scheduleMediaReconcile(); });
+	removeTrackListener = next.onTrackChange(event => {
+		if (event != null && !event.available) media.value?.handlePublicationClosed(event.publicationId);
+		scheduleMediaReconcile();
+	});
 	removeRevokedListener = next.onRevoked(event => {
 		const identity = media.value?.connectionIdentity;
 		if (event.connectionId != null && (identity?.connectionId !== event.connectionId || identity.generation !== event.generation)) return;
@@ -685,6 +678,7 @@ watch(() => myParticipant.value?.isMuted, value => {
 
 watch(() => myParticipant.value?.role, (role, previousRole) => {
 	if (role == null || previousRole == null || role === previousRole) return;
+	clearPendingLocalMute();
 	media.value?.setRole(role);
 	if (previousRole === 'listener' && (role === 'speaker' || role === 'host') && room.value?.state === 'open') {
 		muted.value = true;

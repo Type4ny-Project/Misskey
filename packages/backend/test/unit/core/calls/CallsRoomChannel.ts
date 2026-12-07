@@ -19,7 +19,7 @@ test('leaves the room and revokes media when a stream event detects lost access'
 	rooms.assertCanAccess.mockRejectedValue(new CallsRoomError('access-denied'));
 	const handler = subscriber.on.mock.calls[0][1];
 	await handler({ type: 'participant', body: { sequence: 1, roomRevision: 1, participantId: 'participant-a', action: 'joined' } });
-	expect(rooms.leave).toHaveBeenCalledWith(user, 'room-a');
+	expect(rooms.leave).toHaveBeenCalledWith(user, 'room-a', undefined, { force: true });
 	expect(participants.findOneBy).not.toHaveBeenCalled();
 	expect(entity.packParticipants).not.toHaveBeenCalled();
 	expect(subscriber.off.mock.invocationCallOrder[0]).toBeLessThan(rooms.leave.mock.invocationCallOrder[0]);

@@ -50,7 +50,8 @@ export class CallsTurnCredentialStoreService {
 			const response = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(turn.tokenId)}/credentials/${encodeURIComponent(username)}/revoke`, {
 				method: 'POST', headers: { Authorization: `Bearer ${turn.apiToken}` }, signal: AbortSignal.timeout(10_000),
 			});
-			if (!response.ok) throw new Error(`Cloudflare TURN credential revocation failed with status ${response.status}`);
+			// A 404 means the TURN credential has already expired or been revoked.
+			if (!response.ok && response.status !== 404) throw new Error(`Cloudflare TURN credential revocation failed with status ${response.status}`);
 		}
 		const pipeline = this.redis.pipeline();
 		pipeline.del(`calls:turn:${username}`);

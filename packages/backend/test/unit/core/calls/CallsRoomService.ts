@@ -538,7 +538,7 @@ describe('Calls VC moderators', () => {
 		const operation = fixture.service.setRole({ id: 'owner-a' } as MiUser, fixture.room.id, fixture.participant.id, 'speaker', 1);
 		if (limit === 0) {
 			await expect(operation).resolves.toMatchObject({ role: 'speaker' });
-			expect(fixture.publish).toHaveBeenCalledWith(fixture.room.id, 2, 'role', { participantId: fixture.participant.id, role: 'speaker' });
+			expect(fixture.publish).toHaveBeenCalledWith(fixture.room.id, 2, 'role', { participantId: fixture.participant.id, role: 'speaker', isMuted: true });
 		} else {
 			await expect(operation).rejects.toMatchObject({ code: 'room-full' });
 			expect(fixture.update).not.toHaveBeenCalled();
@@ -574,7 +574,7 @@ describe('Calls VC moderators', () => {
 		fixture.participant.role = 'listener';
 		await fixture.service.setRole({ id, host: null } as MiUser, fixture.room.id, fixture.participant.id, 'speaker', 1);
 		expect(fixture.update).toHaveBeenCalledWith(fixture.participant.id, expect.objectContaining({ role: 'speaker', isMuted: true, speakerRequestedAt: null }));
-		expect(fixture.publish).toHaveBeenCalledWith(fixture.room.id, 2, 'mute', { participantId: fixture.participant.id, isMuted: true });
+		expect(fixture.publish).toHaveBeenCalledWith(fixture.room.id, 2, 'role', { participantId: fixture.participant.id, role: 'speaker', isMuted: true });
 	});
 
 	test.each(['viewer-a', 'moderator-a'])('%s cannot change speakers without active moderator access', async id => {
@@ -753,4 +753,59 @@ test('camera and screen permissions work with speaking disabled', async () => {
 	await expect(service.assertCanPublish(viewer, 'microphone')).rejects.toMatchObject({ code: 'access-denied' });
 	await expect(service.assertCanPublish(viewer, 'camera')).resolves.toBeUndefined();
 	await expect(service.assertCanPublish(viewer, 'screen')).resolves.toBeUndefined();
+});
+
+describe('Calls room security & lifecycle guards', () => {
+	test('rejects rejoining a room after being kicked (removed)', async () => {
+		const room = { ...baseRoom, visibility: 'public', state: 'open', mode: 'open' };
+		const service = new CallsRoomService(
+			{ cloudflareRealtime: { enabled: true } } as Config,
+			{ findOneBy: async () => room } as never,
+			{ findOneBy: async () => ({ id: 'part-a', state: 'removed', role: 'speaker' }) } as never,
+			{} as never, {} as never, {} as never, {} as never, {} as never,
+			{ isModerator: async () => false, getUserPolicies: async () => ({ ...DEFAULT_POLICIES }) } as never,
+			{ withRoomLock: async (_roomId: string, callback: () => Promise<unknown>) => callback() } as never,
+			{} as never, {} as never, {} as never,
+		);
+		await expect(service.join(viewer, room.id)).rejects.toMatchObject({ code: 'access-denied' });
+	});
+
+	test('rejects leave and end without connection identity when a live connection exists', async () => {
+		const fixture = createConnectionFixture('host');
+		const user = { id: 'owner-a', host: null } as MiUser;
+		await expect(fixture.service.leave(user, fixture.room.id)).rejects.toMatchObject({ code: 'invalid-state' });
+		await expect(fixture.service.end(user, fixture.room.id, 1)).rejects.toMatchObject({ code: 'invalid-state' });
+		expect(fixture.revokeParticipant).not.toHaveBeenCalled();
+		expect(fixture.revokeRoom).not.toHaveBeenCalled();
+	});
+
+	test('evicts expired participants whose live connection TTL lapsed and revokes their SFU media', async () => {
+		const fixture = createConnectionFixture('listener');
+		const publish = vi.fn();
+		const removeParticipantDeadline = vi.fn();
+		Object.assign(fixture.service, {
+			callsLiveConnectionService: {
+				...fixture.live,
+				expiredParticipants: async () => ['participant-a'],
+				get: async () => null,
+				removeParticipantDeadline,
+			},
+			callsEventService: { publish },
+		});
+		await fixture.service.evictExpiredParticipants();
+		expect(fixture.update).toHaveBeenCalledWith('participant-a', expect.objectContaining({ state: 'left' }));
+		expect(publish).toHaveBeenCalledWith(fixture.room.id, 2, 'participant', { participantId: 'participant-a', action: 'left' });
+		expect(fixture.revokeParticipant).toHaveBeenCalledWith(expect.objectContaining({ id: 'participant-a' }), 2, 'access');
+		expect(removeParticipantDeadline).toHaveBeenCalledWith('participant-a');
+	});
+
+	test('hard-stops speaker microphone publication on SFU when moderated to mute', async () => {
+		const fixture = createModerationFixture();
+		const stopParticipantMicrophone = vi.fn();
+		Object.assign(fixture.service, {
+			callsMediaRevocationService: { stopParticipantMicrophone, revokeParticipant: fixture.revokeParticipant },
+		});
+		await fixture.service.muteParticipant({ id: 'owner-a', host: null } as MiUser, fixture.room.id, fixture.participant.id, 1);
+		expect(stopParticipantMicrophone).toHaveBeenCalledWith(fixture.participant, 2);
+	});
 });

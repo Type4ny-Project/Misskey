@@ -292,7 +292,7 @@ export class CallsMediaService {
 			await this.roomService.assertCanJoin(user);
 		} catch (error) {
 			if (error instanceof CallsFeatureDisabledError || (error instanceof CallsRoomError && error.code === 'access-denied')) {
-				await this.roomService.leave(user, roomId).catch(leaveError => {
+				await this.roomService.leave(user, roomId, undefined, { force: true }).catch(leaveError => {
 					if (!(leaveError instanceof CallsRoomError && leaveError.code === 'participant-not-found')) throw leaveError;
 				});
 			}

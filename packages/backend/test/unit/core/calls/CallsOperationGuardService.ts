@@ -5,7 +5,7 @@
 
 import { describe, expect, test, vi } from 'vitest';
 import type * as Redis from 'ioredis';
-import { CallsOperationGuardService, CallsOperationRateLimitError } from '@/core/calls/CallsOperationGuardService.js';
+import { CallsOperationGuardService, CallsOperationPayloadMismatchError, CallsOperationRateLimitError } from '@/core/calls/CallsOperationGuardService.js';
 
 class FakeRedis {
 	private values = new Map<string, string>();
@@ -45,5 +45,16 @@ describe('CallsOperationGuardService', () => {
 			await service.execute({ ...scope, operationId: `operation-${index}` }, async () => index);
 		}
 		await expect(service.execute({ ...scope, operationId: 'operation-over-limit' }, async () => null)).rejects.toBeInstanceOf(CallsOperationRateLimitError);
+	});
+
+	test('caches void (undefined) results cleanly and rejects mismatched payloads for the same operationId', async () => {
+		const service = new CallsOperationGuardService(new FakeRedis() as unknown as Redis.Redis);
+		const op = vi.fn().mockResolvedValue(undefined);
+
+		expect(await service.execute({ ...scope, payload: { publicationId: 'pub-a' } }, op)).toBeUndefined();
+		expect(await service.execute({ ...scope, payload: { publicationId: 'pub-a' } }, op)).toBeUndefined();
+		expect(op).toHaveBeenCalledTimes(1);
+
+		await expect(service.execute({ ...scope, payload: { publicationId: 'pub-b' } }, op)).rejects.toBeInstanceOf(CallsOperationPayloadMismatchError);
 	});
 });

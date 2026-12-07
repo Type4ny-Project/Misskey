@@ -40,7 +40,7 @@ export interface CallsRoomEventTypes {
 	title: CallsRoomEventBase & { title: string };
 	lifecycle: CallsRoomEventBase & { state: 'scheduled' | 'open' | 'ended' | 'cancelled'; reason?: 'host-timeout' };
 	participant: CallsRoomEventBase & { participantId: string; action: 'joined' | 'left' | 'removed' | 'updated'; participant?: CallsParticipantWithUser; moderatorUserIds?: string[] };
-	role: CallsRoomEventBase & { participantId: string; role: 'host' | 'speaker' | 'listener' };
+	role: CallsRoomEventBase & { participantId: string; role: 'host' | 'speaker' | 'listener'; isMuted?: boolean };
 	speakerRequest: CallsRoomEventBase & { participantId: string; requested: boolean };
 	mute: CallsRoomEventBase & { participantId: string; isMuted: boolean };
 	speaking: CallsRoomEventBase & { participantIds: string[] };

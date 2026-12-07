@@ -12,6 +12,7 @@ import { $i } from '@/i.js';
 type Snapshot = Misskey.entities.CallsRoomsShowResponse;
 type EventBase = { sequence: number; roomRevision: number };
 export type CallsRevokedEvent = Parameters<Misskey.Channels['callsRoom']['events']['revoked']>[0];
+export type CallsTrackChangeEvent = { participantId: string; publicationId: string; available: boolean };
 
 const SPEAKING_REFRESH_INTERVAL_MS = 750;
 
@@ -26,7 +27,7 @@ export function createCallsRoomConnection(roomId: string) {
 	const lastRoomRevision = ref(0);
 	const stream = useStream();
 	const channel = stream.useChannel('callsRoom', { roomId });
-	const trackListeners = new Set<() => void>();
+	const trackListeners = new Set<(event?: CallsTrackChangeEvent) => void>();
 	const revocationListeners = new Set<(event: CallsRevokedEvent) => void>();
 	let ownParticipantId: string | null = null;
 	let lastSentSpeaking: boolean | null = null;
@@ -126,8 +127,7 @@ export function createCallsRoomConnection(roomId: string) {
 	channel.on('role', event => accept(event, () => {
 		participants.value = participants.value.map(participant => {
 			if (participant.id !== event.participantId) return participant;
-			const nextMuted = event.role === 'listener' || participant.role === 'listener' ? true : participant.isMuted;
-			return { ...participant, role: event.role, isMuted: nextMuted, speakerRequestedAt: null };
+			return { ...participant, role: event.role, isMuted: event.isMuted ?? participant.isMuted, speakerRequestedAt: null };
 		});
 		if (room.value != null) room.value = { ...room.value, revision: event.roomRevision };
 	}));
@@ -144,7 +144,10 @@ export function createCallsRoomConnection(roomId: string) {
 		}
 	}));
 	// Media track notifications can arrive with the pre-unmute roomRevision after the mute=false event; never drop them.
-	channel.on('track', event => accept(event, () => { for (const listener of trackListeners) listener(); }, true));
+	channel.on('track', event => accept(event, () => {
+		const change: CallsTrackChangeEvent = { participantId: event.participantId, publicationId: event.publicationId, available: event.available };
+		for (const listener of trackListeners) listener(change);
+	}, true));
 	channel.on('videoStopped', event => accept(event, () => { for (const listener of trackListeners) listener(); }, true));
 	channel.on('speaking', event => accept(event, () => {
 		// A speaking aggregate can still contain an ID briefly after its mute event.
@@ -175,7 +178,7 @@ export function createCallsRoomConnection(roomId: string) {
 		setMuted(isMuted: boolean) { resetSpeakingSendGate(); channel.send('mute', isMuted); },
 		setSpeaking,
 		heartbeat(connectionId: string, generation: number) { channel.send('heartbeat', { connectionId, generation }); },
-		onTrackChange(listener: () => void) { trackListeners.add(listener); return () => trackListeners.delete(listener); },
+		onTrackChange(listener: (event?: CallsTrackChangeEvent) => void) { trackListeners.add(listener); return () => trackListeners.delete(listener); },
 		onRevoked(listener: (event: CallsRevokedEvent) => void) { revocationListeners.add(listener); return () => revocationListeners.delete(listener); },
 		dispose,
 	};

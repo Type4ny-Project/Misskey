@@ -88,8 +88,11 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		this.hostTimeoutTimer = setInterval(() => {
 			if (this.checkingHostTimeouts) return;
 			this.checkingHostTimeouts = true;
-			void this.endRoomsWithExpiredHosts().catch(error => {
-				console.error('[Calls] Host timeout check failed', error);
+			void Promise.all([
+				this.endRoomsWithExpiredHosts(),
+				this.evictExpiredParticipants(),
+			]).catch(error => {
+				console.error('[Calls] Timeout sweep failed', error);
 			}).finally(() => { this.checkingHostTimeouts = false; });
 		}, 1000);
 		this.hostTimeoutTimer.unref();
@@ -123,6 +126,33 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 			this.callsEventService.publishRoomsList('updated', { roomId, action: 'ended' });
 			this.callsTelemetryService.lifecycle({ action: 'room-ended', roomId, reason: 'host-timeout' });
 			await this.finalizeEndedRoom(roomId, ended.revision, ended.endedAt);
+		}
+	}
+
+	public async evictExpiredParticipants(): Promise<void> {
+		for (const participantId of await this.callsLiveConnectionService.expiredParticipants?.() ?? []) {
+			const candidate = await this.callsParticipantsRepository.findOneBy({ id: participantId });
+			if (candidate == null || candidate.state !== 'active') {
+				await this.callsLiveConnectionService.removeParticipantDeadline?.(participantId);
+				continue;
+			}
+			const evicted = await this.callsLiveConnectionService.withRoomLock(candidate.roomId, async () => {
+				if (await this.callsLiveConnectionService.get(participantId) != null) return null;
+				const active = await this.callsParticipantsRepository.findOneBy({ id: participantId, state: 'active' });
+				if (active == null) {
+					await this.callsLiveConnectionService.removeParticipantDeadline?.(participantId);
+					return null;
+				}
+				const now = new Date();
+				await this.callsParticipantsRepository.update(active.id, { state: 'left', leftAt: now, updatedAt: now });
+				const revision = await this.bumpRevision(active.roomId);
+				await this.callsLiveConnectionService.removeParticipantDeadline?.(participantId);
+				return { participant: active, revision };
+			});
+			if (evicted == null) continue;
+			await this.callsEventService.publish(evicted.participant.roomId, evicted.revision, 'participant', { participantId: evicted.participant.id, action: 'left' });
+			await this.callsMediaRevocationService.revokeParticipant(evicted.participant, evicted.revision, 'access');
+			this.callsTelemetryService.lifecycle({ action: 'participant-left', roomId: evicted.participant.roomId, participantId: evicted.participant.id, reason: 'timeout' });
 		}
 	}
 
@@ -295,7 +325,12 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 
 	@bindThis
 	public async end(host: MiUser, roomId: string, expectedRevision: number, identity?: CallsConnectionIdentity): Promise<MiCallsRoom> {
-		if (identity == null) return this.transition(host, roomId, expectedRevision, 'open', 'ended');
+		if (identity == null) {
+			const room = await this.getRoom(roomId);
+			if (room.ownerUserId !== host.id && !(await this.roleService.isModerator(host))) throw new CallsRoomError('access-denied');
+			await this.assertNoLiveConnection(host, roomId);
+			return this.transition(host, roomId, expectedRevision, 'open', 'ended');
+		}
 		return this.callsLiveConnectionService.withRoomLock(roomId, async () => {
 			await this.assertCurrentConnection(host, roomId, identity);
 			return this.transition(host, roomId, expectedRevision, 'open', 'ended');
@@ -379,6 +414,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		if (room.state !== 'open') throw new CallsRoomError('invalid-state');
 
 		const current = await this.callsParticipantsRepository.findOneBy({ roomId, userId: user.id });
+		if (current?.state === 'removed') throw new CallsRoomError('access-denied');
 		if (current?.state === 'active') return current;
 		const role = current?.role === 'host' ? 'host' : room.mode === 'open' ? 'speaker' : 'listener';
 		await this.assertCapacity(room, role);
@@ -431,7 +467,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 	}
 
 	@bindThis
-	public async leave(user: MiUser, roomId: string, identity?: CallsConnectionIdentity & { token?: string }): Promise<void> {
+	public async leave(user: MiUser, roomId: string, identity?: CallsConnectionIdentity & { token?: string }, options?: { force?: boolean }): Promise<void> {
 		if (identity?.token != null) {
 			const disconnected = await this.callsLiveConnectionService.withRoomLock(roomId, async () => {
 				if (await this.callsLiveConnectionService.isReconnectTokenConsumed(identity.token!)) return;
@@ -458,7 +494,15 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 				await this.leaveParticipant(user, roomId);
 			});
 		}
+		if (!options?.force) await this.assertNoLiveConnection(user, roomId);
 		await this.leaveParticipant(user, roomId);
+	}
+
+	private async assertNoLiveConnection(user: MiUser, roomId: string): Promise<void> {
+		const participant = await this.callsParticipantsRepository.findOneBy?.({ roomId, userId: user.id, state: 'active' });
+		if (participant != null && await this.callsLiveConnectionService.get?.(participant.id) != null) {
+			throw new CallsRoomError('invalid-state');
+		}
 	}
 
 	private async assertCurrentConnection(user: MiUser, roomId: string, identity: CallsConnectionIdentity): Promise<void> {
@@ -497,18 +541,16 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 
 		const revision = await this.bumpExpectedRevision(roomId, expectedRevision, 'open');
 		const now = new Date();
+		const nextMuted = role === 'listener' || participant.role === 'listener' ? true : participant.isMuted;
 		await this.callsParticipantsRepository.update(participant.id, {
 			role,
-			isMuted: role === 'listener' || participant.role === 'listener' ? true : participant.isMuted,
+			isMuted: nextMuted,
 			speakerRequestedAt: null,
 			updatedAt: now,
 		});
 		await this.logModeration({ roomId, actorUserId: host.id, targetParticipantId: participant.id, action, previousRole: participant.role, nextRole: role, roomRevision: revision, createdAt: now });
 		const updated = await this.callsParticipantsRepository.findOneByOrFail({ id: participant.id });
-		await this.callsEventService.publish(roomId, revision, 'role', { participantId: participant.id, role });
-		if (role === 'speaker' && participant.role === 'listener') {
-			await this.callsEventService.publish(roomId, revision, 'mute', { participantId: participant.id, isMuted: true });
-		}
+		await this.callsEventService.publish(roomId, revision, 'role', { participantId: participant.id, role, isMuted: nextMuted });
 		if (role === 'listener' && participant.speakerRequestedAt != null) {
 			await this.callsEventService.publish(roomId, revision, 'speakerRequest', { participantId: participant.id, requested: false });
 		}
@@ -570,6 +612,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		if (participant.isMuted) {
 			await this.callsEventService.publish(roomId, room.revision, 'mute', { participantId: participant.id, isMuted: true });
 			await this.callsEventService.clearSpeaking?.(roomId, room.revision, participant.id);
+			await this.callsMediaRevocationService.stopParticipantMicrophone?.(participant, room.revision);
 			return;
 		}
 		const revision = await this.bumpExpectedRevision(roomId, expectedRevision, 'open');
@@ -578,6 +621,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		await this.logModeration({ roomId, actorUserId: actor.id, targetParticipantId: participant.id, action: 'mute', previousRole: participant.role, nextRole: participant.role, roomRevision: revision, createdAt: now });
 		await this.callsEventService.publish(roomId, revision, 'mute', { participantId: participant.id, isMuted: true });
 		await this.callsEventService.clearSpeaking?.(roomId, revision, participant.id);
+		await this.callsMediaRevocationService.stopParticipantMicrophone?.(participant, revision);
 		this.callsTelemetryService.lifecycle({ action: 'participant-muted', roomId, participantId: participant.id, reason: 'moderation' });
 	}
 
@@ -620,7 +664,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 	@bindThis
 	public async transferHost(host: MiUser, roomId: string, participantId: string, expectedRevision: number): Promise<MiCallsRoom> {
 		return this.callsLiveConnectionService.withRoomLock(roomId, async () => {
-			let transfer: { room: MiCallsRoom; formerHostParticipantId: string; formerHostRole: CallsParticipantRole };
+			let transfer: { room: MiCallsRoom; formerHostParticipantId: string; formerHostRole: CallsParticipantRole; formerHostIsMuted: boolean };
 			try {
 				transfer = await this.callsRoomsRepository.manager.transaction(async manager => {
 					const rooms = manager.getRepository<MiCallsRoom>(this.callsRoomsRepository.target);
@@ -637,7 +681,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 					const formerHost = await participants.findOneByOrFail({ roomId, userId: host.id });
 					if (retry) {
 						if (participant.role !== 'host' || room.ownerUserId !== participant.userId) throw new CallsRoomError('access-denied');
-						return { room, formerHostParticipantId: formerHost.id, formerHostRole: formerHost.role };
+						return { room, formerHostParticipantId: formerHost.id, formerHostRole: formerHost.role, formerHostIsMuted: formerHost.isMuted };
 					}
 					if (participant.role === 'host') throw new CallsRoomError('participant-not-found');
 					await this.assertCanJoin({ id: participant.userId });
@@ -658,14 +702,14 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 					if (promoted.affected !== 1) throw new CallsRoomError('participant-not-found');
 					const updated = result.raw[0] as MiCallsRoom;
 					await logs.insert({ id: this.idService.gen(), roomId, actorUserId: host.id, targetParticipantId: participant.id, action: 'promote', previousRole: participant.role, nextRole: 'host', reason: 'host-transfer', roomRevision: updated.revision, createdAt: now });
-					return { room: updated, formerHostParticipantId: formerHost.id, formerHostRole: 'speaker' as const };
+					return { room: updated, formerHostParticipantId: formerHost.id, formerHostRole: 'speaker' as const, formerHostIsMuted: formerHost.isMuted };
 				});
 			} catch (error) {
 				if (error instanceof QueryFailedError && error.driverError.code === '23505' && error.driverError.constraint === 'IDX_calls_room_active_personal_owner') throw new CallsRoomError('active-attachment');
 				throw error;
 			}
 			await this.callsLiveConnectionService.touchHost(roomId);
-			await this.callsEventService.publish(roomId, transfer.room.revision, 'role', { participantId: transfer.formerHostParticipantId, role: transfer.formerHostRole });
+			await this.callsEventService.publish(roomId, transfer.room.revision, 'role', { participantId: transfer.formerHostParticipantId, role: transfer.formerHostRole, isMuted: transfer.formerHostIsMuted });
 			await this.callsEventService.publish(roomId, transfer.room.revision, 'participant', { participantId, action: 'updated' });
 			this.callsTelemetryService.lifecycle({ action: 'host-transferred', roomId, participantId });
 			return transfer.room;

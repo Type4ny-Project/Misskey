@@ -12,7 +12,7 @@ import { ApiError } from '@/server/api/error.js';
 import type { MiAccessToken } from '@/models/AccessToken.js';
 import type { MiUser } from '@/models/User.js';
 import { CallsMediaCredentialService, InvalidCallsMediaCredentialError } from '@/core/calls/CallsMediaCredentialService.js';
-import { CallsOperationGuardService, CallsOperationInProgressError, CallsOperationRateLimitError } from '@/core/calls/CallsOperationGuardService.js';
+import { CallsOperationGuardService, CallsOperationInProgressError, CallsOperationPayloadMismatchError, CallsOperationRateLimitError } from '@/core/calls/CallsOperationGuardService.js';
 import { CallsApplicationDisabledError, CallsApplicationQuotaError } from '@/core/calls/CallsApplicationQuotaService.js';
 import { callsApiError, callsErrors } from './_shared.js';
 
@@ -76,7 +76,7 @@ export function callsMediaApiError(error: unknown): never {
 	if (error instanceof CallsApplicationQuotaError) throw new ApiError(callsMediaErrors.applicationQuotaExceeded);
 	if (error instanceof CallsApplicationDisabledError) throw new ApiError(callsMediaErrors.applicationDisabled);
 	if (error instanceof StaleCallsConnectionError) throw new ApiError(callsMediaErrors.staleConnection);
-	if (error instanceof CallsMediaAccessError || error instanceof CallsMediaBindingNotFoundError) throw new ApiError(callsMediaErrors.mediaAccessDenied);
+	if (error instanceof CallsMediaAccessError || error instanceof CallsMediaBindingNotFoundError || error instanceof CallsOperationPayloadMismatchError) throw new ApiError(callsMediaErrors.mediaAccessDenied);
 	if (error instanceof CloudflareRealtimeNotConfiguredError) throw new ApiError(callsMediaErrors.providerUnavailable, { kind: 'not-configured' });
 	if (error instanceof CloudflareRealtimeClientError) {
 		// Expose only non-secret provider details so client error reports identify the failing step.
@@ -94,16 +94,18 @@ export function executeCallsMediaOperation<T>(
 	guard: CallsOperationGuardService,
 	user: MiUser,
 	token: MiAccessToken | null,
-	input: { roomId: string; operationId: string },
+	input: { roomId: string; operationId: string; mediaCredential?: string } & Record<string, unknown>,
 	operationName: string,
 	operation: () => Promise<T>,
 ): Promise<T> {
+	const { mediaCredential: _credential, ...payload } = input;
 	return guard.execute({
 		userId: user.id,
 		applicationId: callsApplicationId(token, user),
 		roomId: input.roomId,
 		operation: operationName,
 		operationId: input.operationId,
+		payload,
 	}, operation);
 }
 

@@ -78,7 +78,7 @@ describe('useCallsRoom streaming updates', () => {
 		expect(fixture.api).toHaveBeenCalledTimes(1);
 		cards[0].dispose();
 		expect(fixture.dispose).not.toHaveBeenCalled();
-		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker' });
+		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker', isMuted: true });
 		await vi.waitFor(() => expect(lateCard.participants.value[0]?.role).toBe('speaker'));
 		for (const card of cards.slice(1)) {
 			expect(card.participants.value[0]?.role).toBe('speaker');
@@ -103,7 +103,7 @@ describe('useCallsRoom streaming updates', () => {
 
 		session.dispose();
 		expect(fixture.dispose).not.toHaveBeenCalled();
-		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker' });
+		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker', isMuted: true });
 		await vi.waitFor(() => expect(card.participants.value[0]?.role).toBe('speaker'));
 
 		card.dispose();
@@ -163,7 +163,7 @@ describe('useCallsRoom streaming updates', () => {
 	test('ignores duplicate events and applies later events without refetching', async () => {
 		const calls = useCallsRoom('room-a');
 		await calls.refresh();
-		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker' });
+		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker', isMuted: true });
 		await vi.waitFor(() => expect(calls.participants.value[0]?.role).toBe('speaker'));
 		expect(calls.participants.value[0]?.isMuted).toBe(true);
 
@@ -189,7 +189,7 @@ describe('useCallsRoom streaming updates', () => {
 	test('does not let an older snapshot regress a WebSocket-applied revision', async () => {
 		const calls = useCallsRoom('room-a');
 		await calls.refresh();
-		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker' });
+		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker', isMuted: true });
 		await vi.waitFor(() => expect(calls.room.value?.revision).toBe(2));
 		await calls.refresh();
 		expect(calls.room.value?.revision).toBe(2);

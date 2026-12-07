@@ -1255,6 +1255,7 @@ export type Channels = {
             role: (payload: CallsRoomEventBase & {
                 participantId: string;
                 role: 'host' | 'speaker' | 'listener';
+                isMuted?: boolean;
             }) => void;
             speakerRequest: (payload: CallsRoomEventBase & {
                 participantId: string;

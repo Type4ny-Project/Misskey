@@ -49,6 +49,23 @@ export class CallsMediaRevocationService {
 		await this.events.publish(participant.roomId, roomRevision, 'revoked', { participantId: participant.id, reason });
 	}
 
+	public async stopParticipantMicrophone(participant: MiCallsParticipant, roomRevision: number): Promise<void> {
+		const publications = (await this.bindings.listRoomPublications(participant.roomId))
+			.filter(binding => binding.participantId === participant.id && (binding.mediaSource ?? 'microphone') === 'microphone');
+		if (publications.length === 0) return;
+		await this.bestEffort('Provider microphone close failed during moderation mute', () => this.closeProviderPublications(publications));
+		for (const publication of publications) {
+			await this.bindings.removePublication(publication.id);
+			await this.events.publish(participant.roomId, roomRevision, 'track', {
+				participantId: participant.id,
+				publicationId: publication.id,
+				available: false,
+				mediaKind: 'audio',
+				mediaSource: 'microphone',
+			});
+		}
+	}
+
 	public async stopParticipantVideo(participant: MiCallsParticipant, mediaSource: 'camera' | 'screen', roomRevision: number): Promise<void> {
 		const publications = (await this.bindings.listRoomPublications(participant.roomId)).filter(binding => binding.participantId === participant.id && binding.mediaSource === mediaSource);
 		await this.closeProviderPublications(publications);

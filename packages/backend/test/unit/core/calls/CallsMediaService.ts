@@ -55,7 +55,7 @@ describe('CallsMediaService authorization boundaries', () => {
 		const fixture = createFixture('listener');
 		fixture.rooms.assertCanAccess.mockRejectedValue(new CallsRoomError('access-denied'));
 		await expect(fixture.service.heartbeat(user, room.id, 'connection-a', 2)).rejects.toMatchObject({ code: 'access-denied' });
-		expect(fixture.rooms.leave).toHaveBeenCalledWith(user, room.id);
+		expect(fixture.rooms.leave).toHaveBeenCalledWith(user, room.id, undefined, { force: true });
 		expect(fixture.live.heartbeat).not.toHaveBeenCalled();
 	});
 
@@ -65,7 +65,7 @@ describe('CallsMediaService authorization boundaries', () => {
 		await expect(operation === 'connect'
 			? fixture.service.createSession(user, { roomId: room.id, connectionId: 'connection-a', applicationId: 'app-a' })
 			: fixture.service.heartbeat(user, room.id, 'connection-a', 2)).rejects.toMatchObject({ code: 'access-denied' });
-		expect(fixture.rooms.leave).toHaveBeenCalledWith(user, room.id);
+		expect(fixture.rooms.leave).toHaveBeenCalledWith(user, room.id, undefined, { force: true });
 		expect(fixture.provider.createSession).not.toHaveBeenCalled();
 		expect(fixture.live.heartbeat).not.toHaveBeenCalled();
 	});

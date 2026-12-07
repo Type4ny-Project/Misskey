@@ -56,7 +56,7 @@ export class CallsRoomChannel extends Channel {
 		} catch (error) {
 			this.dispose();
 			if (error instanceof CallsFeatureDisabledError || (error instanceof CallsRoomError && error.code === 'access-denied')) {
-				await this.callsRoomService.leave(this.user, this.roomId).catch(leaveError => {
+				await this.callsRoomService.leave(this.user, this.roomId, undefined, { force: true }).catch(leaveError => {
 					if (!(leaveError instanceof CallsRoomError && leaveError.code === 'participant-not-found')) console.error('[Calls] Access revocation failed', leaveError);
 				});
 			}

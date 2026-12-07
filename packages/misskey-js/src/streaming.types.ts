@@ -324,7 +324,7 @@ export type Channels = {
 				participant?: CallsParticipant & { user: (UserLite & { isFollowing: boolean; isFollowed: boolean }) | null };
 				moderatorUserIds?: string[];
 			}) => void;
-			role: (payload: CallsRoomEventBase & { participantId: string; role: 'host' | 'speaker' | 'listener' }) => void;
+			role: (payload: CallsRoomEventBase & { participantId: string; role: 'host' | 'speaker' | 'listener'; isMuted?: boolean }) => void;
 			speakerRequest: (payload: CallsRoomEventBase & { participantId: string; requested: boolean }) => void;
 			mute: (payload: CallsRoomEventBase & { participantId: string; isMuted: boolean }) => void;
 			speaking: (payload: CallsRoomEventBase & { participantIds: string[] }) => void;

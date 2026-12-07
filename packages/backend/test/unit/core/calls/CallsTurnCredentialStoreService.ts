@@ -91,4 +91,17 @@ describe('CallsTurnCredentialStoreService', () => {
 		await expect(service.revokeUsername('turn-user')).rejects.toThrow('status 503');
 		expect(redis.values.has('calls:turn:turn-user')).toBe(true);
 	});
+
+	test('treats a 404 provider revoke response as already expired and cleans local state', async () => {
+		const redis = new FakeRedis();
+		await serviceRegister();
+		async function serviceRegister() {
+			const service = new CallsTurnCredentialStoreService(config, redis as unknown as Redis.Redis);
+			await service.register('gone-user', 'participant-a', 'room-a', 'user-a', new Date(Date.now() + 60_000).toISOString(), 60);
+			vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 404 })));
+			await service.revokeParticipant('participant-a');
+			expect(redis.values.has('calls:turn:gone-user')).toBe(false);
+			expect(redis.sets.has('calls:turn-participants:participant-a')).toBe(false);
+		}
+	});
 });

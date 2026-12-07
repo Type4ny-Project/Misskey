@@ -1324,7 +1324,8 @@ describe('CallsMediaController', () => {
 
 		expect(track.stop).toHaveBeenCalled();
 		expect(transceiver.sender.replaceTrack).toHaveBeenCalledWith(null);
-		expect(transceiver.stop).toHaveBeenCalled();
+		expect(transceiver.direction).toBe('inactive');
+		expect(transceiver.stop).not.toHaveBeenCalled();
 	});
 
 	test('retries remote subscription with backoff when SFU returns an empty subscription list (e.g. publisher ICE not yet connected)', async () => {
@@ -1362,5 +1363,24 @@ describe('CallsMediaController', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	test('detaches microphone transceiver when server hard-stops publication so next unmute republishes cleanly', async () => {
+		const tracks = [makeTrack('audio'), makeTrack('audio')];
+		installBrowserMedia(vi.fn().mockResolvedValueOnce(stream(tracks[0])).mockResolvedValueOnce(stream(tracks[1])));
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
+		await controller.connect();
+		const firstPublishCalls = apiMock.mock.calls.filter(([endpoint]) => endpoint === 'calls/media/tracks/publish');
+		const firstPubId = (await apiMock.mock.results[apiMock.mock.calls.findIndex(([e]) => e === 'calls/media/tracks/publish')].value).publicationId;
+		const firstTransceiver = FakePeerConnection.instances[0]!.transceivers[0]!;
+
+		await controller.setMuted(true);
+		controller.handlePublicationClosed(firstPubId);
+		await controller.setMuted(false);
+
+		expect(firstTransceiver.direction).toBe('inactive');
+		expect(firstTransceiver.stop).not.toHaveBeenCalled();
+		expect(apiMock.mock.calls.filter(([endpoint]) => endpoint === 'calls/media/tracks/publish')).toHaveLength(firstPublishCalls.length + 1);
+		await controller.close();
 	});
 });

@@ -10470,11 +10470,11 @@ export interface Locale extends ILocale {
          */
         "read:chat": string;
         /**
-         * Misskey Callsのルームと参加者を閲覧する
+         * Callsのルームと参加者を閲覧する
          */
         "read:calls": string;
         /**
-         * Misskey Callsへの参加と音声通話を操作する
+         * Callsへの参加と音声通話を操作する
          */
         "write:calls": string;
     };
@@ -10816,7 +10816,7 @@ export interface Locale extends ILocale {
          */
         "videoFailed": string;
         /**
-         * Misskey Calls
+         * Calls
          */
         "title": string;
         /**
@@ -10904,7 +10904,7 @@ export interface Locale extends ILocale {
          */
         "noteIt": string;
         /**
-         * Misskey Callsで音声通話を楽しんでいます！
+         * Callsで音声通話を楽しんでいます！
          * 気軽に参加できる通話ルームを作れるので、よかったら遊びに来てください♪
          *
          * {url}

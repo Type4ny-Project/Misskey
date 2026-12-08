@@ -2744,8 +2744,8 @@ _permissions:
   "write:report-abuse": "違反を報告する"
   "write:chat": "ダイレクトメッセージを操作する"
   "read:chat": "ダイレクトメッセージを閲覧する"
-  "read:calls": "Misskey Callsのルームと参加者を閲覧する"
-  "write:calls": "Misskey Callsへの参加と音声通話を操作する"
+  "read:calls": "Callsのルームと参加者を閲覧する"
+  "write:calls": "Callsへの参加と音声通話を操作する"
 
 _calls:
   activities: "アクティビティ"
@@ -2832,7 +2832,7 @@ _calls:
   videoPermissionDenied: "カメラへのアクセスを許可してください。"
   cameraNotFound: "カメラが見つかりません。"
   videoFailed: "映像の接続に失敗しました。もう一度お試しください。"
-  title: "Misskey Calls"
+  title: "Calls"
   live: "LIVE"
   speakingNow: "発話中"
   nowSpeaking: "現在話している人"
@@ -2854,7 +2854,7 @@ _calls:
   newCall: "新しい通話"
   newCallDescription: "音声ルームを作成して、すぐに通話を始めます。"
   noteIt: "ノートする"
-  noteText: "Misskey Callsで音声通話を楽しんでいます！\n気軽に参加できる通話ルームを作れるので、よかったら遊びに来てください♪\n\n{url}"
+  noteText: "Callsで音声通話を楽しんでいます！\n気軽に参加できる通話ルームを作れるので、よかったら遊びに来てください♪\n\n{url}"
   startsImmediately: "作成するとすぐに通話が始まります。"
   createsSchedule: "指定した日時の通話予定を作成します。"
   startCall: "通話を開始"

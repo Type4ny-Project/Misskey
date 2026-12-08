@@ -50,6 +50,7 @@ const fixture = vi.hoisted(() => {
 	identifyParticipant: vi.fn(),
 	role: 'listener' as 'listener' | 'host',
 	revoked: [] as Array<(event: { reason: string; connectionId?: string; generation?: number }) => void>,
+	muteEvents: [] as Array<(event: { participantId: string; isMuted: boolean; roomRevision: number }) => void>,
 	trackListenerRemovals: [] as Array<ReturnType<typeof vi.fn>>,
 	revocationListenerRemovals: [] as Array<ReturnType<typeof vi.fn>>,
 	connections: [] as Array<{ room: { value: { id: string; title: string; state: string; revision: number } }; endReason: { value: 'host-timeout' | null }; participants: { value: Array<{ id: string; userId: string; role: string; isMuted: boolean; joinedAt?: string }> }; refresh: ReturnType<typeof vi.fn> }>,
@@ -115,6 +116,7 @@ vi.mock('@/composables/use-calls-room.js', async () => {
 				connected: ref(true),
 				refresh: vi.fn(), dispose: vi.fn(), setMuted: fixture.setMuted, setSpeaking: vi.fn(), heartbeat: fixture.heartbeat, ready: fixture.ready, identifyParticipant: fixture.identifyParticipant,
 				onTrackChange: () => { const remove = vi.fn(); fixture.trackListenerRemovals.push(remove); return remove; },
+				onMute: (callback: typeof fixture.muteEvents[number]) => { fixture.muteEvents.push(callback); return vi.fn(); },
 				onRevoked: (callback: typeof fixture.revoked[number]) => { fixture.revoked.push(callback); const remove = vi.fn(); fixture.revocationListenerRemovals.push(remove); return remove; },
 			};
 			fixture.connections.push(connection);
@@ -1160,18 +1162,18 @@ describe('Calls session device handoff', () => {
 		expect(controller.setMuted).toHaveBeenLastCalledWith(true);
 	});
 
-	test('applies a newer-revision authoritative forced mute even while pendingLocalMute is false', async () => {
+	test('applies an authoritative forced mute event even while pendingLocalMute is false and participant.isMuted was still true', async () => {
 		fixture.role = 'host';
 		fixture.participantMuted = true;
 		await session.join('room-a', false);
-		const connection = fixture.connections[0];
+		const controller = fixture.controllers[0];
 		await session.toggleMute();
 		expect(session.muted.value).toBe(false);
 
-		// A newer room revision forces mute back to true before the local unmute echo arrives.
-		connection.room.value = { ...connection.room.value, revision: 2 };
-		connection.participants.value = connection.participants.value.map(p => ({ ...p, isMuted: true }));
+		// A moderator forced mute arrives before the local unmute echo (even with same revision or true -> true).
+		fixture.muteEvents.at(-1)!({ participantId: 'participant-a', isMuted: true, roomRevision: 1 });
 		await nextTick();
 		expect(session.muted.value).toBe(true);
+		expect(controller.setMuted).toHaveBeenLastCalledWith(true);
 	});
 });

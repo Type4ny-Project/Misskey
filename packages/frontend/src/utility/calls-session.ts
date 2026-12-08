@@ -69,6 +69,7 @@ let audioOutput: CallsAudioOutput | null = null;
 let audioPlayback = Promise.resolve();
 const remoteAudio = new Map<string, { participantId: string; track: MediaStreamTrack; screenPublicationId?: string }>();
 let removeTrackListener: (() => void) | null = null;
+let removeMuteListener: (() => void) | null = null;
 let removeRevokedListener: (() => void) | null = null;
 let sessionGeneration = 0;
 let sessionSoundActive = false;
@@ -121,8 +122,10 @@ function resetInputMeter(): void {
 
 function disposeConnection(): void {
 	removeTrackListener?.();
+	removeMuteListener?.();
 	removeRevokedListener?.();
 	removeTrackListener = null;
+	removeMuteListener = null;
 	removeRevokedListener = null;
 	connection.value?.dispose();
 	connection.value = null;
@@ -325,6 +328,9 @@ function attachConnection(roomId: string): CallsRoomConnection {
 		if (event != null && !event.available) media.value?.handlePublicationClosed(event.publicationId);
 		reconcileMedia();
 	});
+	removeMuteListener = next.onMute?.(event => {
+		if (event.participantId === myParticipant.value?.id) applyAuthoritativeMute(event.isMuted, event.roomRevision, true);
+	}) ?? null;
 	removeRevokedListener = next.onRevoked(event => {
 		const identity = media.value?.connectionIdentity;
 		if (event.connectionId != null && (identity?.connectionId !== event.connectionId || identity.generation !== event.generation)) return;
@@ -847,15 +853,14 @@ watch(muted, value => {
 
 watch(() => participants.value.filter(participant => participant.role !== 'listener').map(participant => participant.id).join(','), reconcileMedia);
 
-watch(() => myParticipant.value?.isMuted, value => {
-	if (value == null) return;
-	const currentRevision = room.value?.revision ?? 0;
+function applyAuthoritativeMute(value: boolean, revision: number, explicitMuteEvent = false): void {
 	if (pendingLocalMute != null) {
 		if (value === pendingLocalMute.muted) {
 			pendingLocalMute = null;
 			return;
 		}
-		if (currentRevision <= pendingLocalMute.revision) return;
+		// Accept explicit server mute=true (e.g. moderator forced mute repeating same revision) or any newer-revision update.
+		if (!(explicitMuteEvent && value) && revision <= pendingLocalMute.revision) return;
 		pendingLocalMute = null;
 	}
 	muteSyncEpoch += 1;
@@ -874,6 +879,10 @@ watch(() => myParticipant.value?.isMuted, value => {
 			connection.value?.setMuted(true);
 		}
 	});
+}
+
+watch(() => myParticipant.value?.isMuted, value => {
+	if (value != null) applyAuthoritativeMute(value, room.value?.revision ?? 0);
 });
 
 watch(() => myParticipant.value?.role, (role, previousRole) => {

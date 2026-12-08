@@ -11,7 +11,7 @@ export const Default = {
 		return { components: { MkCallsControls }, setup: () => ({ args }), template: '<MkCallsControls v-bind="args" />' };
 	},
 	args: {
-		state: { role: 'speaker', canSpeak: true, canPublishVideo: true, canShareScreen: true, muted: false, cameraOn: false, screenOn: false, status: 'connected', busy: false, joining: false, screenSupported: true, speakerRequestEnabled: true, speakerRequested: false },
+		state: { role: 'speaker', canSpeak: true, canPublishVideo: true, canShareScreen: true, muted: false, muteBusy: false, cameraOn: false, screenOn: false, status: 'connected', busy: false, joining: false, screenSupported: true, speakerRequestEnabled: true, speakerRequested: false },
 	},
 	parameters: { layout: 'centered' },
 } satisfies StoryObj<typeof MkCallsControls>;

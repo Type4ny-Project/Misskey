@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, test } from 'vitest';
-import { CallsMediaBindingService } from '@/core/calls/CallsMediaBindingService.js';
+import { CallsMediaBindingNotFoundError, CallsMediaBindingService } from '@/core/calls/CallsMediaBindingService.js';
 
 class ExpiringRedis {
 	public now = 0;
@@ -21,6 +21,15 @@ class ExpiringRedis {
 	public async mget(keys: string[]) { return keys.map(key => this.read(key)?.value ?? null); }
 	public async expire(key: string, ttl: number) { const entry = this.read(key); if (entry != null) entry.expiresAt = this.now + ttl; return entry == null ? 0 : 1; }
 	public async del(key: string) { return this.values.delete(key) ? 1 : 0; }
+	public async eval(_script: string, _keys: number, key: string, ttl: number) {
+		const entry = this.read(key);
+		if (entry == null || typeof entry.value !== 'string') return 'MISSING';
+		const decoded = JSON.parse(entry.value) as { ready?: boolean };
+		if (decoded.ready === true) return 'ALREADY';
+		const encoded = JSON.stringify({ ...decoded, ready: true });
+		this.values.set(key, { value: encoded, expiresAt: this.now + ttl });
+		return encoded;
+	}
 	public pipeline() {
 		const commands: Array<() => void> = [];
 		return {
@@ -61,7 +70,7 @@ describe('CallsMediaBindingService', () => {
 		const service = new CallsMediaBindingService(redis as never, { gen: () => 'publication' } as never);
 		const publication = await service.createPublication({
 			roomId: 'room', participantId: 'host', connectionId: 'connection', generation: 1,
-			applicationId: 'app', providerSessionId: 'session', providerTrackName: 'audio', providerMid: '0', mediaKind: 'audio',
+			applicationId: 'app', providerSessionId: 'session', providerTrackName: 'audio', providerMid: '0', mediaKind: 'audio', ready: true,
 		});
 		for (const time of [60, 120, 180]) {
 			redis.now = time;
@@ -70,5 +79,18 @@ describe('CallsMediaBindingService', () => {
 		expect(await service.listRoomPublications('room')).toEqual([publication]);
 		redis.now = 301;
 		expect(await service.listRoomPublications('room')).toEqual([]);
+	});
+
+	test('markPublicationReady atomically transitions ready once and never resurrects a deleted publication', async () => {
+		const redis = new ExpiringRedis();
+		const service = new CallsMediaBindingService(redis as never, { gen: () => 'pub-1' } as never);
+		await service.createPublication({
+			roomId: 'room', participantId: 'speaker', connectionId: 'conn', generation: 1,
+			applicationId: 'app', providerSessionId: 'session', providerTrackName: 'audio', providerMid: '0', mediaKind: 'audio', ready: false,
+		});
+		expect(await service.markPublicationReady('pub-1')).toMatchObject({ id: 'pub-1', ready: true });
+		expect(await service.markPublicationReady('pub-1')).toBeNull();
+		await redis.del('calls:publication:pub-1');
+		await expect(service.markPublicationReady('pub-1')).rejects.toBeInstanceOf(CallsMediaBindingNotFoundError);
 	});
 });

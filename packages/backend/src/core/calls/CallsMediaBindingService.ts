@@ -21,6 +21,7 @@ export type CallsPublicationBinding = {
 	mediaKind: 'audio' | 'video';
 	mediaSource?: 'microphone' | 'camera' | 'screen';
 	screenPublicationId?: string;
+	ready: boolean;
 	createdAt: string;
 };
 
@@ -57,6 +58,25 @@ export class CallsMediaBindingService {
 		return JSON.parse(value) as CallsPublicationBinding;
 	}
 
+	public async markPublicationReady(publicationId: string): Promise<CallsPublicationBinding | null> {
+		const result = await this.redis.eval(
+			`local value = redis.call('GET', KEYS[1])
+			if not value then return 'MISSING' end
+			local decoded = cjson.decode(value)
+			if decoded.ready == true then return 'ALREADY' end
+			decoded.ready = true
+			local encoded = cjson.encode(decoded)
+			redis.call('SET', KEYS[1], encoded, 'EX', tonumber(ARGV[1]))
+			return encoded`,
+			1,
+			this.publicationKey(publicationId),
+			CallsMediaBindingService.ttlSeconds,
+		);
+		if (result === 'MISSING') throw new CallsMediaBindingNotFoundError();
+		if (result === 'ALREADY' || typeof result !== 'string') return null;
+		return JSON.parse(result) as CallsPublicationBinding;
+	}
+
 	public async heartbeat(roomId: string, participantId: string, generation: number): Promise<void> {
 		await this.redis.expire(this.subscriptionKey(participantId, generation), CallsMediaBindingService.ttlSeconds);
 		const key = this.generationKey(participantId, generation);
@@ -91,8 +111,9 @@ export class CallsMediaBindingService {
 
 	public async listGenerationPublications(participantId: string, generation: number): Promise<CallsPublicationBinding[]> {
 		const ids = await this.redis.smembers(this.generationKey(participantId, generation));
-		const bindings = await Promise.all(ids.map(async id => this.getPublication(id).catch(() => null)));
-		return bindings.filter((binding): binding is CallsPublicationBinding => binding != null);
+		if (ids.length === 0) return [];
+		const values = await this.redis.mget(ids.map(id => this.publicationKey(id)));
+		return values.flatMap(value => value == null ? [] : [JSON.parse(value) as CallsPublicationBinding]);
 	}
 
 	public async clearGeneration(participantId: string, generation: number): Promise<CallsPublicationBinding[]> {
@@ -114,6 +135,14 @@ export class CallsMediaBindingService {
 		const pipeline = this.redis.pipeline();
 		for (const providerMid of mids) pipeline.sadd(key, JSON.stringify({ providerSessionId, providerMid }));
 		pipeline.expire(key, CallsMediaBindingService.ttlSeconds);
+		await pipeline.exec();
+	}
+
+	public async removeSubscriptions(participantId: string, generation: number, providerSessionId: string, mids: string[]): Promise<void> {
+		if (mids.length === 0) return;
+		const key = this.subscriptionKey(participantId, generation);
+		const pipeline = this.redis.pipeline();
+		for (const providerMid of mids) pipeline.srem(key, JSON.stringify({ providerSessionId, providerMid }));
 		await pipeline.exec();
 	}
 

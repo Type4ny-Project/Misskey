@@ -39,6 +39,7 @@ export class CallsLiveConnectionService {
 		const now = new Date().toISOString();
 		const current: CallsLiveConnection = { participantId, connectionId, generation, applicationId, sessionId: null, createdAt: now, lastSeenAt: now };
 		await this.redis.set(key, JSON.stringify(current), 'EX', CallsLiveConnectionService.ttlSeconds);
+		await this.touchParticipantDeadline(participantId);
 		return { current, previous: previousRaw == null ? null : JSON.parse(previousRaw) as CallsLiveConnection };
 	}
 
@@ -57,7 +58,20 @@ export class CallsLiveConnectionService {
 		if (connection.ready) return false;
 		connection.ready = true;
 		await this.redis.set(this.connectionKey(participantId), JSON.stringify(connection), 'EX', CallsLiveConnectionService.ttlSeconds);
+		await this.touchParticipantDeadline(participantId);
 		return true;
+	}
+
+	public async expiredParticipants(): Promise<string[]> {
+		return this.redis.zrangebyscore('calls:participant-deadlines', '-inf', Date.now(), 'LIMIT', 0, 100);
+	}
+
+	public async removeParticipantDeadline(participantId: string): Promise<void> {
+		await this.redis.zrem('calls:participant-deadlines', participantId);
+	}
+
+	private async touchParticipantDeadline(participantId: string): Promise<void> {
+		await this.redis.zadd('calls:participant-deadlines', Date.now() + CallsLiveConnectionService.ttlSeconds * 1000, participantId);
 	}
 
 	public async touchHost(roomId: string, onlyIfMissing = false): Promise<void> {
@@ -138,10 +152,27 @@ export class CallsLiveConnectionService {
 		return connection;
 	}
 
-	public async heartbeat(participantId: string, connectionId: string, generation: number): Promise<void> {
-		const connection = await this.assertCurrent(participantId, connectionId, generation);
-		connection.lastSeenAt = new Date().toISOString();
-		await this.redis.set(this.connectionKey(participantId), JSON.stringify(connection), 'EX', CallsLiveConnectionService.ttlSeconds);
+	public async heartbeat(participantId: string, connectionId: string, generation: number): Promise<CallsLiveConnection> {
+		const now = new Date().toISOString();
+		const updated = await this.redis.eval(
+			`local value = redis.call('GET', KEYS[1])
+			if not value then return nil end
+			local decoded = cjson.decode(value)
+			if decoded.connectionId ~= ARGV[1] or decoded.generation ~= tonumber(ARGV[2]) then return nil end
+			decoded.lastSeenAt = ARGV[3]
+			local encoded = cjson.encode(decoded)
+			redis.call('SET', KEYS[1], encoded, 'EX', tonumber(ARGV[4]))
+			return encoded`,
+			1,
+			this.connectionKey(participantId),
+			connectionId,
+			generation,
+			now,
+			CallsLiveConnectionService.ttlSeconds,
+		);
+		if (typeof updated !== 'string') throw new StaleCallsConnectionError();
+		await this.touchParticipantDeadline(participantId);
+		return JSON.parse(updated) as CallsLiveConnection;
 	}
 
 	public async bindSession(participantId: string, connectionId: string, generation: number, sessionId: string): Promise<void> {
@@ -149,6 +180,7 @@ export class CallsLiveConnectionService {
 		connection.sessionId = sessionId;
 		connection.lastSeenAt = new Date().toISOString();
 		await this.redis.set(this.connectionKey(participantId), JSON.stringify(connection), 'EX', CallsLiveConnectionService.ttlSeconds);
+		await this.touchParticipantDeadline(participantId);
 	}
 
 	public async clear(participantId: string, connectionId: string, generation: number): Promise<boolean> {
@@ -157,11 +189,15 @@ export class CallsLiveConnectionService {
 			if not value then return 0 end
 			local decoded = cjson.decode(value)
 			if decoded.connectionId ~= ARGV[1] or decoded.generation ~= tonumber(ARGV[2]) then return 0 end
-			return redis.call('DEL', KEYS[1])`,
-			1,
+			local deleted = redis.call('DEL', KEYS[1])
+			if deleted == 1 then redis.call('ZREM', KEYS[2], ARGV[3]) end
+			return deleted`,
+			2,
 			this.connectionKey(participantId),
+			'calls:participant-deadlines',
 			connectionId,
 			generation,
+			participantId,
 		);
 		return result === 1;
 	}

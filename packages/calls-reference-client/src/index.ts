@@ -72,11 +72,8 @@ export class CallsReferenceClient {
 		this.peer?.close();
 		this.subscriptions.clear();
 		const turn = await this.api.request('calls/media/turn-credentials', { roomId }).catch(() => null);
-		this.peer = new RTCPeerConnection({ iceServers: turn?.iceServers ?? [] });
-		const transceiver = this.peer.addTransceiver('audio', { direction: this.localTrack == null ? 'recvonly' : 'sendrecv' });
-		const capabilities = RTCRtpReceiver.getCapabilities('audio');
-		if (capabilities != null && typeof transceiver.setCodecPreferences === 'function') transceiver.setCodecPreferences(calls.preferCallsOpus(capabilities.codecs));
-		if (this.localTrack != null) await transceiver.sender.replaceTrack(this.localTrack);
+		const peer = new RTCPeerConnection({ iceServers: turn?.iceServers ?? [], bundlePolicy: 'max-bundle' });
+		this.peer = peer;
 		const session = await this.api.request('calls/media/session/create', { roomId, connectionId: this.connectionId, operationId: crypto.randomUUID() });
 		this.participantId = session.participantId;
 		this.generation = session.generation;
@@ -85,17 +82,36 @@ export class CallsReferenceClient {
 		if (this.heartbeatTimer != null) clearInterval(this.heartbeatTimer);
 		this.heartbeatTimer = setInterval(() => this.channel?.send('heartbeat', { connectionId: this.connectionId, generation: this.generation }), 30_000);
 		if (this.localTrack != null) {
-			const offer = await this.peer.createOffer();
-			await this.peer.setLocalDescription(offer);
+			const transceiver = peer.addTransceiver(this.localTrack, { direction: 'sendonly' });
+			const capabilities = (typeof RTCRtpSender !== 'undefined' ? RTCRtpSender.getCapabilities?.('audio') : undefined)
+				?? (typeof RTCRtpReceiver !== 'undefined' ? RTCRtpReceiver.getCapabilities?.('audio') : undefined);
+			if (capabilities != null && typeof transceiver.setCodecPreferences === 'function') transceiver.setCodecPreferences(calls.preferCallsOpus(capabilities.codecs));
+			const offer = await peer.createOffer();
+			await peer.setLocalDescription(offer);
+			await this.waitForIceGathering(peer);
 			await this.ensureCredential(roomId);
+			if (this.peer !== peer) return;
 			const published = await this.api.request('calls/media/tracks/publish', {
-				roomId, participantId: this.participantId, connectionId: this.connectionId, generation: this.generation,
-				operationId: crypto.randomUUID(),
-				mediaCredential: this.mediaCredential, mid: transceiver.mid ?? '0', sessionDescription: { type: 'offer', sdp: offer.sdp ?? '' },
+				...this.mediaParams(roomId), mid: transceiver.mid ?? '0',
+				sessionDescription: { type: 'offer', sdp: peer.localDescription?.sdp ?? offer.sdp ?? '' },
 			});
+			if (this.peer !== peer) return;
 			await this.applyNegotiation(roomId, published.negotiation);
+			await this.waitForOutboundRtp(peer, transceiver);
+			if (this.peer !== peer) return;
+			await this.ensureCredential(roomId);
+			if (this.peer !== peer) return;
+			await this.api.request('calls/media/tracks/activate', { ...this.mediaParams(roomId), publicationId: published.publicationId });
 		}
+		if (this.peer !== peer) return;
 		await this.reconcile(roomId);
+	}
+
+	private mediaParams(roomId: string) {
+		return {
+			roomId, participantId: this.participantId!, connectionId: this.connectionId, generation: this.generation,
+			operationId: crypto.randomUUID(), mediaCredential: this.mediaCredential,
+		};
 	}
 
 	private async reconcile(roomId: string): Promise<void> {
@@ -107,21 +123,14 @@ export class CallsReferenceClient {
 		const publicationIds = remotePublications.filter(publication => !this.subscriptions.has(publication.id)).map(publication => publication.id);
 		if (publicationIds.length === 0) return;
 		await this.ensureCredential(roomId);
-		const negotiation = await this.api.request('calls/media/tracks/subscribe', {
-			roomId, participantId: this.participantId, connectionId: this.connectionId, generation: this.generation,
-			operationId: crypto.randomUUID(),
-			mediaCredential: this.mediaCredential, publicationIds,
-		});
+		const negotiation = await this.api.request('calls/media/tracks/subscribe', { ...this.mediaParams(roomId), publicationIds });
 		await this.applyNegotiation(roomId, negotiation);
 		for (const subscription of negotiation.subscriptions) this.subscriptions.add(subscription.publicationId);
 	}
 
 	private async ensureCredential(roomId: string): Promise<void> {
 		if (Date.now() < this.credentialExpiresAt - 10_000 || this.participantId == null) return;
-		const refreshed = await this.api.request('calls/media/credential/refresh', {
-			roomId, participantId: this.participantId, connectionId: this.connectionId, generation: this.generation,
-			operationId: crypto.randomUUID(), mediaCredential: this.mediaCredential,
-		});
+		const refreshed = await this.api.request('calls/media/credential/refresh', this.mediaParams(roomId));
 		this.mediaCredential = refreshed.mediaCredential;
 		this.credentialExpiresAt = Date.parse(refreshed.credentialExpiresAt);
 	}
@@ -131,19 +140,78 @@ export class CallsReferenceClient {
 		await this.reconcile(roomId);
 	}
 
-	private async applyNegotiation(roomId: string, negotiation: { sessionDescription: { type: 'offer' | 'answer'; sdp: string } | null; requiresImmediateRenegotiation: boolean }): Promise<void> {
-		if (this.peer == null || this.participantId == null || negotiation.sessionDescription == null) return;
-		await this.peer.setRemoteDescription(negotiation.sessionDescription);
-		if (negotiation.sessionDescription.type === 'offer' || negotiation.requiresImmediateRenegotiation) {
-			const answer = await this.peer.createAnswer();
-			await this.peer.setLocalDescription(answer);
+	private async applyNegotiation(roomId: string, negotiation: { sessionDescription: { type: 'offer' | 'answer'; sdp: string } | null; requiresImmediateRenegotiation: boolean }, depth = 0): Promise<void> {
+		const peer = this.peer;
+		if (peer == null || this.participantId == null || negotiation.sessionDescription == null) return;
+		if (depth > 5) throw new Error('Too many consecutive renegotiations');
+		await peer.setRemoteDescription(negotiation.sessionDescription);
+		if (negotiation.sessionDescription.type !== 'offer') return;
+		try {
+			const answer = await peer.createAnswer();
+			await peer.setLocalDescription(answer);
+			await this.waitForIceGathering(peer);
 			await this.ensureCredential(roomId);
-			await this.api.request('calls/media/renegotiate', {
-				roomId, participantId: this.participantId, connectionId: this.connectionId, generation: this.generation,
-				operationId: crypto.randomUUID(),
-				mediaCredential: this.mediaCredential, sessionDescription: { type: 'answer', sdp: answer.sdp ?? '' },
+			if (this.peer !== peer) return;
+			const result = await this.api.request('calls/media/renegotiate', {
+				...this.mediaParams(roomId),
+				sessionDescription: { type: 'answer', sdp: peer.localDescription?.sdp ?? answer.sdp ?? '' },
 			});
+			if (this.peer !== peer) return;
+			if (result.sessionDescription != null) await this.applyNegotiation(roomId, result, depth + 1);
+		} catch (error) {
+			if (this.peer === peer && peer.signalingState === 'have-remote-offer') {
+				await peer.setRemoteDescription({ type: 'rollback' }).catch(() => undefined);
+			}
+			throw error;
 		}
+	}
+
+	private async waitForOutboundRtp(peer: RTCPeerConnection, transceiver: RTCRtpTransceiver): Promise<void> {
+		if (typeof transceiver.sender?.getStats !== 'function') return;
+		const deadline = Date.now() + 1_500;
+		while (Date.now() < deadline) {
+			if (this.peer !== peer) return;
+			const report = await transceiver.sender.getStats().catch(() => null);
+			let sent = false;
+			report?.forEach(stat => {
+				if (stat.type === 'outbound-rtp' && typeof stat.packetsSent === 'number' && stat.packetsSent > 0) sent = true;
+			});
+			if (sent) return;
+			await new Promise(resolve => setTimeout(resolve, 50));
+		}
+	}
+
+	private async waitForIceGathering(peer: RTCPeerConnection): Promise<void> {
+		if (peer.iceGatheringState == null || peer.iceGatheringState === 'complete') return;
+		if (peer.iceConnectionState === 'connected' || peer.iceConnectionState === 'completed') return;
+		const iceServers = peer.getConfiguration?.().iceServers ?? [];
+		const hasTurn = iceServers.some(server => (Array.isArray(server.urls) ? server.urls : [server.urls]).some(url => /^turns?:/i.test(url)));
+		await new Promise<void>(resolve => {
+			let settled = false;
+			let graceTimer: ReturnType<typeof setTimeout> | null = null;
+			let maxTimer: ReturnType<typeof setTimeout> | undefined;
+			const finish = () => {
+				if (settled) return;
+				settled = true;
+				if (maxTimer != null) clearTimeout(maxTimer);
+				if (graceTimer != null) clearTimeout(graceTimer);
+				peer.removeEventListener?.('icegatheringstatechange', onState);
+				peer.removeEventListener?.('icecandidate', onCandidate);
+				resolve();
+			};
+			const onState = () => { if (peer.iceGatheringState === 'complete') finish(); };
+			const onCandidate = (event: RTCPeerConnectionIceEvent) => {
+				if (event.candidate == null) {
+					finish();
+					return;
+				}
+				const isRelay = event.candidate.type === 'relay' || /\btyp relay\b/.test(event.candidate.candidate);
+				if ((!hasTurn || isRelay) && graceTimer == null) graceTimer = setTimeout(finish, 500);
+			};
+			maxTimer = setTimeout(finish, hasTurn ? 4_000 : 2_500);
+			peer.addEventListener?.('icegatheringstatechange', onState);
+			peer.addEventListener?.('icecandidate', onCandidate);
+		});
 	}
 
 	public async close(roomId: string): Promise<void> {
@@ -151,7 +219,10 @@ export class CallsReferenceClient {
 		if (this.heartbeatTimer != null) clearInterval(this.heartbeatTimer);
 		this.heartbeatTimer = null;
 		this.closeMedia();
-		await this.api.request('calls/rooms/leave', { roomId });
+		await this.api.request('calls/rooms/leave', {
+			roomId,
+			...(this.generation > 0 ? { connectionId: this.connectionId, generation: this.generation } : {}),
+		});
 	}
 
 	private closeMedia(stopMicrophone = true): void {

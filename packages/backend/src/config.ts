@@ -354,8 +354,8 @@ export function loadConfig(): Config {
 			}
 		}
 		for (const [name, value] of Object.entries({
-			maxSessionsPerApplication: config.cloudflareRealtime.maxSessionsPerApplication ?? 10,
-			maxPublishedTracksPerApplication: config.cloudflareRealtime.maxPublishedTracksPerApplication ?? 8,
+			maxSessionsPerApplication: config.cloudflareRealtime.maxSessionsPerApplication ?? 100,
+			maxPublishedTracksPerApplication: config.cloudflareRealtime.maxPublishedTracksPerApplication ?? 64,
 		})) {
 			if (!Number.isSafeInteger(value) || value < 1 || value > 10_000) throw new Error(`cloudflareRealtime.${name} must be an integer between 1 and 10000`);
 		}
@@ -430,8 +430,8 @@ export function loadConfig(): Config {
 			enabled: config.cloudflareRealtime.enabled ?? true,
 			appId: config.cloudflareRealtime.appId,
 			appSecret: config.cloudflareRealtime.appSecret,
-			maxSessionsPerApplication: config.cloudflareRealtime.maxSessionsPerApplication ?? 10,
-			maxPublishedTracksPerApplication: config.cloudflareRealtime.maxPublishedTracksPerApplication ?? 8,
+			maxSessionsPerApplication: config.cloudflareRealtime.maxSessionsPerApplication ?? 100,
+			maxPublishedTracksPerApplication: config.cloudflareRealtime.maxPublishedTracksPerApplication ?? 64,
 			disabledApplicationIds: config.cloudflareRealtime.disabledApplicationIds ?? [],
 			turn: config.cloudflareRealtime.turn == null ? undefined : {
 				tokenId: config.cloudflareRealtime.turn.tokenId,

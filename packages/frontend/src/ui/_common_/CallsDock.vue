@@ -92,7 +92,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 					<i class="ti ti-chevron-up" :class="[$style.expandIcon, expanded && $style.expandIconExpanded]"></i>
 				</button>
 				<div :class="$style.actions">
-					<button v-if="session.isSpeaker.value" type="button" class="_button _panel" :class="[$style.action, session.muted.value && $style.actionMuted]" :aria-label="session.muted.value ? i18n.ts._calls.unmute : i18n.ts._calls.mute" :disabled="session.joining.value" @click="session.toggleMute()"><i :class="session.muted.value ? 'ti ti-microphone-off' : 'ti ti-microphone'"></i></button>
+					<button v-if="session.isSpeaker.value" type="button" class="_button _panel" :class="[$style.action, session.muted.value && $style.actionMuted]" :aria-label="session.muted.value ? i18n.ts._calls.unmute : i18n.ts._calls.mute" :disabled="session.joining.value || session.controls.value.muteBusy" @click="session.toggleMute()"><i :class="session.muted.value ? 'ti ti-microphone-off' : 'ti ti-microphone'"></i></button>
 					<button type="button" class="_button _panel" :class="[$style.action, $style.actionDanger]" :aria-label="session.isHost.value ? i18n.ts._calls.endRoom : i18n.ts._calls.leaveRoom" :disabled="session.joining.value" @click="leaveRoom"><i class="ti ti-door-exit"></i></button>
 				</div>
 			</div>

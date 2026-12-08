@@ -9,7 +9,7 @@ import { DI } from '@/di-symbols.js';
 import type { CallsParticipantsRepository, MiCallsParticipant, MiUser } from '@/models/_.js';
 import type { CloudflareRealtimeSessionDescription, CloudflareRealtimeTracksResponse } from './CloudflareRealtimeProviderContract.js';
 import { CallsLiveConnectionService, StaleCallsConnectionError, type CallsLiveConnection } from './CallsLiveConnectionService.js';
-import { CallsMediaBindingService, type CallsPublicationBinding } from './CallsMediaBindingService.js';
+import { CallsMediaBindingNotFoundError, CallsMediaBindingService, type CallsPublicationBinding } from './CallsMediaBindingService.js';
 import { CallsFeatureDisabledError, CallsRoomError, CallsRoomService } from './CallsRoomService.js';
 import { CloudflareRealtimeClient } from './CloudflareRealtimeClient.js';
 import { CallsEventService } from './CallsEventService.js';
@@ -43,9 +43,8 @@ export class CallsMediaService {
 		replaceExisting?: boolean;
 		sessionDescription?: CloudflareRealtimeSessionDescription;
 	}): Promise<{ participantId: string; generation: number; canPublish: boolean; sessionDescription?: CloudflareRealtimeSessionDescription }> {
-		const authorizedParticipant = await this.authorizeParticipant(user, input.roomId);
 		let locked: { participant: MiCallsParticipant; replacement: Awaited<ReturnType<CallsLiveConnectionService['replace']>> };
-		let quotaReserved = false;
+		let reservedParticipantId: string | null = null;
 		try {
 			locked = await this.liveConnectionService.withRoomLock(input.roomId, async (assertLockHeld) => {
 				const lockedParticipant = await this.authorizeParticipant(user, input.roomId);
@@ -57,7 +56,7 @@ export class CallsMediaService {
 				}
 				await assertLockHeld();
 				await this.quotaService.reserveSession(input.applicationId, lockedParticipant.id);
-				quotaReserved = true;
+				reservedParticipantId = lockedParticipant.id;
 				const replacement = await this.liveConnectionService.replace(lockedParticipant.id, input.connectionId, input.applicationId);
 				if (lockedParticipant.role === 'host') await this.liveConnectionService.touchHost(input.roomId);
 				return {
@@ -66,7 +65,7 @@ export class CallsMediaService {
 				};
 			});
 		} catch (error) {
-			if (quotaReserved) await this.quotaService.releaseSession(input.applicationId, authorizedParticipant.id);
+			if (reservedParticipantId != null) await this.quotaService.releaseSession(input.applicationId, reservedParticipantId);
 			throw error;
 		}
 		const { participant, replacement } = locked;
@@ -100,12 +99,9 @@ export class CallsMediaService {
 		screenPublicationId?: string;
 		sessionDescription: CloudflareRealtimeSessionDescription;
 	}): Promise<{ publicationId: string; negotiation: CloudflareRealtimeTracksResponse }> {
-		const participant = await this.authorizeParticipant(user, input.roomId);
-		if (participant.role === 'listener') throw new CallsMediaAccessError();
-		const connection = await this.liveConnectionService.assertCurrent(participant.id, input.connectionId, input.generation);
-		if (connection.sessionId == null) throw new CallsMediaAccessError();
 		const mediaSource = input.mediaSource ?? 'microphone';
-		await this.roomService.assertCanPublish(user, mediaSource);
+		const { participant, connection } = await this.assertPublishAuthorized(user, input.roomId, input.connectionId, input.generation, mediaSource);
+		if (connection.sessionId == null) throw new CallsMediaAccessError();
 		if (input.screenPublicationId != null) {
 			const screen = await this.bindingService.getPublication(input.screenPublicationId);
 			if (mediaSource !== 'screen' || screen.roomId !== input.roomId || screen.participantId !== participant.id || screen.connectionId !== input.connectionId || screen.generation !== input.generation || screen.mediaKind !== 'video' || screen.mediaSource !== 'screen') throw new CallsMediaAccessError();
@@ -120,10 +116,7 @@ export class CallsMediaService {
 			const track = response.tracks?.[0];
 			if (track?.errorCode != null) throw new CallsMediaAccessError();
 			providerMid = track?.mid ?? input.mid;
-			const currentParticipant = await this.authorizeParticipant(user, input.roomId);
-			if (currentParticipant.role === 'listener') throw new CallsMediaAccessError();
-			await this.roomService.assertCanPublish(user, mediaSource);
-			await this.liveConnectionService.assertCurrent(participant.id, input.connectionId, input.generation);
+			await this.assertPublishAuthorized(user, input.roomId, input.connectionId, input.generation, mediaSource);
 			publication = await this.bindingService.createPublication({
 				roomId: input.roomId,
 				participantId: participant.id,
@@ -134,11 +127,9 @@ export class CallsMediaService {
 				providerTrackName: track?.trackName ?? trackName,
 				providerMid: track?.mid ?? input.mid,
 				mediaKind, mediaSource, screenPublicationId: input.screenPublicationId,
+				ready: false,
 			});
 			await this.liveConnectionService.assertCurrent(participant.id, input.connectionId, input.generation);
-			const room = await this.roomService.getRoom(input.roomId);
-			await this.eventService.publish(input.roomId, room.revision, 'track', { participantId: participant.id, publicationId: publication.id, available: true, mediaKind, mediaSource });
-			this.telemetry.lifecycle({ action: 'track-published', roomId: input.roomId, participantId: participant.id, generation: input.generation, applicationId: connection.applicationId });
 			return { publicationId: publication.id, negotiation: response };
 		} catch (error) {
 			// A failed cleanup must not replace the reason the publication was rejected.
@@ -153,6 +144,26 @@ export class CallsMediaService {
 		}
 	}
 
+	public async activatePublication(user: MiUser, input: { roomId: string; connectionId: string; generation: number; publicationId: string }): Promise<void> {
+		const participant = await this.authorizeParticipant(user, input.roomId);
+		if (participant.role === 'listener') throw new CallsMediaAccessError();
+		const connection = await this.liveConnectionService.assertCurrent(participant.id, input.connectionId, input.generation);
+		const binding = await this.bindingService.getPublication(input.publicationId);
+		if (binding.roomId !== input.roomId || binding.participantId !== participant.id || binding.generation !== input.generation) throw new CallsMediaAccessError();
+		await this.roomService.assertCanPublish(user, binding.mediaSource ?? 'microphone');
+		const room = await this.roomService.getRoom(input.roomId);
+		const activated = await this.bindingService.markPublicationReady(binding.id);
+		if (activated == null) return;
+		await this.eventService.publish(input.roomId, room.revision, 'track', {
+			participantId: participant.id,
+			publicationId: activated.id,
+			available: true,
+			mediaKind: activated.mediaKind,
+			mediaSource: activated.mediaSource ?? 'microphone',
+		});
+		this.telemetry.lifecycle({ action: 'track-published', roomId: input.roomId, participantId: participant.id, generation: input.generation, applicationId: connection.applicationId });
+	}
+
 	public async subscribe(user: MiUser, input: {
 		roomId: string;
 		connectionId: string;
@@ -163,11 +174,27 @@ export class CallsMediaService {
 		const connection = await this.liveConnectionService.assertCurrent(participant.id, input.connectionId, input.generation);
 		if (connection.sessionId == null) throw new CallsMediaAccessError();
 		await this.quotaService.touch(connection.applicationId, participant.id);
-		const publications = await Promise.all(input.publicationIds.map(id => this.bindingService.getPublication(id)));
-		if (publications.some(binding => binding.roomId !== input.roomId)) throw new CallsMediaAccessError();
-		const publishers = await this.participantsRepository.findBy({ id: In(publications.map(binding => binding.participantId)) });
+		const resolved = await Promise.all(input.publicationIds.map(async id => {
+			try {
+				return await this.bindingService.getPublication(id);
+			} catch (error) {
+				if (error instanceof CallsMediaBindingNotFoundError) return null;
+				throw error;
+			}
+		}));
+		const existing = resolved.filter((binding): binding is CallsPublicationBinding => binding != null);
+		if (existing.some(binding => binding.roomId !== input.roomId)) throw new CallsMediaAccessError();
+		if (existing.length === 0) return { requiresImmediateRenegotiation: false, tracks: [], subscriptions: [] };
+		const publishers = await this.participantsRepository.findBy({ id: In(existing.map(binding => binding.participantId)) });
 		const authorizedIds = new Set(publishers.filter(publisher => publisher.state === 'active' && publisher.role !== 'listener').map(publisher => publisher.id));
-		if (publications.some(binding => !authorizedIds.has(binding.participantId))) throw new CallsMediaAccessError();
+		const publisherIds = [...new Set(existing.filter(binding => authorizedIds.has(binding.participantId)).map(binding => binding.participantId))];
+		const liveByPublisher = new Map(await Promise.all(publisherIds.map(async id => [id, await this.liveConnectionService.get(id)] as const)));
+		const publications = existing.filter(binding => {
+			if (!binding.ready || !authorizedIds.has(binding.participantId)) return false;
+			const live = liveByPublisher.get(binding.participantId);
+			return live != null && live.generation === binding.generation;
+		});
+		if (publications.length === 0) return { requiresImmediateRenegotiation: false, tracks: [], subscriptions: [] };
 		const response = await this.provider.addTracks(connection.sessionId, publications.map(binding => ({
 			location: 'remote' as const,
 			sessionId: binding.providerSessionId,
@@ -183,7 +210,7 @@ export class CallsMediaService {
 			const sessionId = connection.sessionId;
 			const scope = { operation: 'subscribe', roomId: input.roomId, participantId: participant.id, generation: input.generation };
 			if (mids.length > 0) await this.cleanUp(scope, () => this.provider.closeTracks(sessionId, mids.map(mid => ({ mid })), true));
-			await this.cleanUp(scope, () => this.bindingService.clearSubscriptions(participant.id, input.generation));
+			if (mids.length > 0) await this.cleanUp(scope, () => this.bindingService.removeSubscriptions(participant.id, input.generation, sessionId, mids));
 			throw error;
 		}
 		const subscriptions = (response.tracks ?? []).flatMap(track => {
@@ -209,8 +236,10 @@ export class CallsMediaService {
 		const response = await this.provider.closeTracks(binding.providerSessionId, [{ mid: binding.providerMid ?? undefined }], true);
 		await this.bindingService.removePublication(binding.id);
 		await this.quotaService.releaseTrack(binding.applicationId, binding.providerTrackName);
-		const room = await this.roomService.getRoom(input.roomId);
-		await this.eventService.publish(input.roomId, room.revision, 'track', { participantId: participant.id, publicationId: binding.id, available: false, mediaKind: binding.mediaKind, mediaSource: binding.mediaSource ?? 'microphone' });
+		if (binding.ready) {
+			const room = await this.roomService.getRoom(input.roomId);
+			await this.eventService.publish(input.roomId, room.revision, 'track', { participantId: participant.id, publicationId: binding.id, available: false, mediaKind: binding.mediaKind, mediaSource: binding.mediaSource ?? 'microphone' });
+		}
 		this.telemetry.lifecycle({ action: 'track-closed', roomId: input.roomId, participantId: participant.id, generation: input.generation, applicationId: binding.applicationId });
 		return response;
 	}
@@ -218,19 +247,23 @@ export class CallsMediaService {
 	public async reconcile(user: MiUser, roomId: string): Promise<{ roomRevision: number; publications: Array<{ id: string; participantId: string; mediaKind: 'audio' | 'video'; mediaSource: 'microphone' | 'camera' | 'screen'; screenPublicationId?: string }> }> {
 		// Reserved participants still need publications to finish their media connection.
 		const snapshot = await this.roomService.snapshot(user, roomId, true);
+		const ownParticipantId = snapshot.participants.find(p => p.userId === user.id)?.id;
 		const activeSpeakers = new Set(snapshot.participants.filter(p => p.role !== 'listener').map(p => p.id));
-		const publications = (await this.bindingService.listRoomPublications(roomId)).filter(binding => activeSpeakers.has(binding.participantId));
+		const publications = (await this.bindingService.listRoomPublications(roomId))
+			.filter(binding => activeSpeakers.has(binding.participantId) && (binding.ready || binding.participantId === ownParticipantId));
 		return { roomRevision: snapshot.room.revision, publications: publications.map(binding => ({ id: binding.id, participantId: binding.participantId, mediaKind: binding.mediaKind, mediaSource: binding.mediaSource ?? 'microphone', ...(binding.screenPublicationId == null ? {} : { screenPublicationId: binding.screenPublicationId }) })) };
 	}
 
 	public async heartbeat(user: MiUser, roomId: string, connectionId: string, generation: number): Promise<void> {
-		await this.liveConnectionService.withRoomLock(roomId, async () => {
-			const participant = await this.authorizeParticipant(user, roomId);
-			let connection: CallsLiveConnection;
-			try {
-				connection = await this.liveConnectionService.assertCurrent(participant.id, connectionId, generation);
-			} catch (error) {
-				if (!(error instanceof StaleCallsConnectionError)) throw error;
+		const participant = await this.authorizeParticipant(user, roomId);
+		let connection: CallsLiveConnection;
+		try {
+			// Heartbeat uses an atomic Redis CAS so concurrent heartbeats in large rooms never contend on the room lock.
+			connection = await this.liveConnectionService.heartbeat(participant.id, connectionId, generation);
+		} catch (error) {
+			if (!(error instanceof StaleCallsConnectionError)) throw error;
+			// Serialize stale-generation recovery with createSession so a concurrent reconnect's TURN credentials are never revoked.
+			await this.liveConnectionService.withRoomLock(roomId, async () => {
 				const room = await this.roomService.getRoom(roomId);
 				const current = await this.liveConnectionService.get(participant.id);
 				if (current != null) {
@@ -238,14 +271,13 @@ export class CallsMediaService {
 				} else {
 					await this.revocationService.revokeLostGeneration(participant, generation, room.revision, connectionId);
 				}
-				throw error;
-			}
-			await this.liveConnectionService.heartbeat(participant.id, connectionId, generation);
-			if (participant.role === 'host') await this.liveConnectionService.touchHost(roomId);
-			await this.bindingService.heartbeat(roomId, participant.id, generation);
-			const publications = (await this.bindingService.listRoomPublications(roomId)).filter(binding => binding.participantId === participant.id && binding.generation === generation);
-			await this.quotaService.touch(connection.applicationId, participant.id, publications.map(binding => binding.providerTrackName));
-		});
+			});
+			throw error;
+		}
+		if (participant.role === 'host') await this.liveConnectionService.touchHost(roomId);
+		await this.bindingService.heartbeat(roomId, participant.id, generation);
+		const publications = await this.bindingService.listGenerationPublications(participant.id, generation);
+		await this.quotaService.touch(connection.applicationId, participant.id, publications.map(binding => binding.providerTrackName));
 	}
 
 	public async authorizeParticipant(user: MiUser, roomId: string): Promise<MiCallsParticipant> {
@@ -255,7 +287,7 @@ export class CallsMediaService {
 			await this.roomService.assertCanJoin(user);
 		} catch (error) {
 			if (error instanceof CallsFeatureDisabledError || (error instanceof CallsRoomError && error.code === 'access-denied')) {
-				await this.roomService.leave(user, roomId).catch(leaveError => {
+				await this.roomService.leave(user, roomId, undefined, { force: true }).catch(leaveError => {
 					if (!(leaveError instanceof CallsRoomError && leaveError.code === 'participant-not-found')) throw leaveError;
 				});
 			}
@@ -265,6 +297,14 @@ export class CallsMediaService {
 		const participant = await this.participantsRepository.findOneBy({ roomId, userId: user.id, state: 'active' });
 		if (participant == null) throw new CallsRoomError('participant-not-found');
 		return participant;
+	}
+
+	private async assertPublishAuthorized(user: MiUser, roomId: string, connectionId: string, generation: number, mediaSource: 'microphone' | 'camera' | 'screen'): Promise<{ participant: MiCallsParticipant; connection: CallsLiveConnection }> {
+		const participant = await this.authorizeParticipant(user, roomId);
+		if (participant.role === 'listener') throw new CallsMediaAccessError();
+		await this.roomService.assertCanPublish(user, mediaSource);
+		const connection = await this.liveConnectionService.assertCurrent(participant.id, connectionId, generation);
+		return { participant, connection };
 	}
 
 	private async cleanUp(scope: { operation: string; roomId: string; participantId: string; generation: number }, cleanup: () => Promise<unknown>): Promise<void> {

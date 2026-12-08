@@ -41,6 +41,15 @@ export class CallsEventService {
 		await this.publish(roomId, roomRevision, 'speaking', { participantIds });
 	}
 
+	public async clearSpeaking(roomId: string, roomRevision: number, participantId: string): Promise<void> {
+		const key = `calls:speaking:${roomId}`;
+		const removed = await this.redis.zrem(key, participantId);
+		if (removed === 0) return;
+		await this.redis.zremrangebyscore(key, 0, Date.now() - 1500);
+		const participantIds = await this.redis.zrange(key, 0, -1);
+		await this.publish(roomId, roomRevision, 'speaking', { participantIds });
+	}
+
 	public publishRoomsList<K extends keyof CallsRoomsEventTypes>(type: K, body: CallsRoomsEventTypes[K]): void {
 		this.globalEventService.publishCallsRoomsStream(type, body);
 	}

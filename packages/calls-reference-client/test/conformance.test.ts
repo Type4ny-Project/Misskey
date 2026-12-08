@@ -113,7 +113,11 @@ describe('third-party Calls protocol conformance', () => {
 		const track = { stop: vi.fn() };
 		vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn().mockResolvedValue({ getAudioTracks: () => [track] }) } });
 		const fallback = fixture.request.getMockImplementation()!;
-		fixture.request.mockImplementation(async (endpoint: string) => endpoint === 'calls/media/tracks/publish' ? { negotiation: { sessionDescription: null } } : fallback(endpoint));
+		fixture.request.mockImplementation(async (endpoint: string) => {
+			if (endpoint === 'calls/media/tracks/publish') return { publicationId: 'pub-1', negotiation: { sessionDescription: null } };
+			if (endpoint === 'calls/media/tracks/activate') return undefined;
+			return fallback(endpoint);
+		});
 		const client = new CallsReferenceClient('https://misskey.example', 'token');
 		await client.join('room-a', true);
 		fixture.handlers.get('revoked')?.({ sequence: 1, roomRevision: 1, participantId: 'participant-a', reason: 'stale-generation' });

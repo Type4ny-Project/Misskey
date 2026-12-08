@@ -30,22 +30,13 @@ export class CallsTurnCredentialStoreService {
 
 	public async revokeParticipant(participantId: string): Promise<void> {
 		const participantKey = this.participantKey(participantId);
-		const legacyKey = `calls:turn-participant:${participantId}`;
 		await this.redis.zremrangebyscore(participantKey, '-inf', Date.now());
-		const [usernames, legacyUsername] = await Promise.all([
-			this.redis.zrange(participantKey, 0, -1),
-			this.redis.get(legacyKey),
-		]);
-		const allUsernames = new Set(usernames);
-		if (legacyUsername != null) allUsernames.add(legacyUsername);
-		const results = await Promise.allSettled([...allUsernames].map(username => this.revokeUsername(username, participantId)));
+		const usernames = await this.redis.zrange(participantKey, 0, -1);
+		const results = await Promise.allSettled(usernames.map(username => this.revokeUsername(username, participantId)));
 		const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
 		if (failed != null) throw failed.reason;
-		// Only clear container keys once every credential has been revoked so failures can be retried.
-		const pipeline = this.redis.pipeline();
-		pipeline.del(participantKey);
-		pipeline.del(legacyKey);
-		await pipeline.exec();
+		// Only clear container key once every credential has been revoked so failures can be retried.
+		await this.redis.del(participantKey);
 	}
 
 	public async revokeUsername(username: string, participantId?: string): Promise<void> {
@@ -59,14 +50,11 @@ export class CallsTurnCredentialStoreService {
 		}
 		const pipeline = this.redis.pipeline();
 		pipeline.del(`calls:turn:${username}`);
-		if (participantId != null) {
-			pipeline.zrem(this.participantKey(participantId), username);
-			pipeline.del(`calls:turn-participant:${participantId}`);
-		}
+		if (participantId != null) pipeline.zrem(this.participantKey(participantId), username);
 		await pipeline.exec();
 	}
 
 	private participantKey(participantId: string): string {
-		return `calls:turn-participants-z:${participantId}`;
+		return `calls:turn-participants:${participantId}`;
 	}
 }

@@ -189,7 +189,7 @@ export class CallsMediaService {
 		const publisherIds = [...new Set(existing.filter(binding => authorizedIds.has(binding.participantId)).map(binding => binding.participantId))];
 		const liveByPublisher = new Map(await Promise.all(publisherIds.map(async id => [id, await this.liveConnectionService.get(id)] as const)));
 		const publications = existing.filter(binding => {
-			if (binding.ready === false || !authorizedIds.has(binding.participantId)) return false;
+			if (!binding.ready || !authorizedIds.has(binding.participantId)) return false;
 			const live = liveByPublisher.get(binding.participantId);
 			return live != null && live.generation === binding.generation;
 		});
@@ -235,7 +235,7 @@ export class CallsMediaService {
 		const response = await this.provider.closeTracks(binding.providerSessionId, [{ mid: binding.providerMid ?? undefined }], true);
 		await this.bindingService.removePublication(binding.id);
 		await this.quotaService.releaseTrack(binding.applicationId, binding.providerTrackName);
-		if (binding.ready !== false) {
+		if (binding.ready) {
 			const room = await this.roomService.getRoom(input.roomId);
 			await this.eventService.publish(input.roomId, room.revision, 'track', { participantId: participant.id, publicationId: binding.id, available: false, mediaKind: binding.mediaKind, mediaSource: binding.mediaSource ?? 'microphone' });
 		}
@@ -249,7 +249,7 @@ export class CallsMediaService {
 		const ownParticipantId = snapshot.participants.find(p => p.userId === user.id)?.id;
 		const activeSpeakers = new Set(snapshot.participants.filter(p => p.role !== 'listener').map(p => p.id));
 		const publications = (await this.bindingService.listRoomPublications(roomId))
-			.filter(binding => activeSpeakers.has(binding.participantId) && (binding.ready !== false || binding.participantId === ownParticipantId));
+			.filter(binding => activeSpeakers.has(binding.participantId) && (binding.ready || binding.participantId === ownParticipantId));
 		return { roomRevision: snapshot.room.revision, publications: publications.map(binding => ({ id: binding.id, participantId: binding.participantId, mediaKind: binding.mediaKind, mediaSource: binding.mediaSource ?? 'microphone', ...(binding.screenPublicationId == null ? {} : { screenPublicationId: binding.screenPublicationId }) })) };
 	}
 

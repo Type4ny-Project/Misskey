@@ -21,7 +21,7 @@ export type CallsPublicationBinding = {
 	mediaKind: 'audio' | 'video';
 	mediaSource?: 'microphone' | 'camera' | 'screen';
 	screenPublicationId?: string;
-	ready?: boolean;
+	ready: boolean;
 	createdAt: string;
 };
 

@@ -494,8 +494,8 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 	}
 
 	private async assertNoLiveConnection(user: MiUser, roomId: string): Promise<void> {
-		const participant = await this.callsParticipantsRepository.findOneBy?.({ roomId, userId: user.id, state: 'active' });
-		if (participant != null && await this.callsLiveConnectionService.get?.(participant.id) != null) {
+		const participant = await this.callsParticipantsRepository.findOneBy({ roomId, userId: user.id, state: 'active' });
+		if (participant != null && await this.callsLiveConnectionService.get(participant.id) != null) {
 			throw new CallsRoomError('invalid-state');
 		}
 	}

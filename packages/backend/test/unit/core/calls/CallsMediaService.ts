@@ -113,7 +113,7 @@ describe('CallsMediaService authorization boundaries', () => {
 
 	test('a failed provider cleanup does not hide why a subscription was rejected', async () => {
 		const fixture = createFixture('listener');
-		fixture.bindings.getPublication.mockResolvedValue({ id: 'publication-a', roomId: room.id, participantId: 'publisher', generation: 1, providerSessionId: 'publisher-session', providerTrackName: 'audio' });
+		fixture.bindings.getPublication.mockResolvedValue({ id: 'publication-a', roomId: room.id, participantId: 'publisher', generation: 1, providerSessionId: 'publisher-session', providerTrackName: 'audio', ready: true });
 		fixture.participants.findBy.mockResolvedValue([{ id: 'publisher', state: 'active', role: 'speaker' }] as never);
 		fixture.live.get.mockResolvedValue({ participantId: 'publisher', connectionId: 'pub-conn', generation: 1, applicationId: 'app-a', sessionId: 'publisher-session' });
 		fixture.provider.addTracks.mockResolvedValue({ tracks: [{ mid: '1', sessionId: 'publisher-session', trackName: 'audio' }] });
@@ -127,7 +127,7 @@ describe('CallsMediaService authorization boundaries', () => {
 
 	test('closes a subscription completed after the listener was removed', async () => {
 		const fixture = createFixture('listener');
-		fixture.bindings.getPublication.mockResolvedValue({ id: 'publication-a', roomId: room.id, participantId: 'publisher', generation: 1, providerSessionId: 'publisher-session', providerTrackName: 'audio' });
+		fixture.bindings.getPublication.mockResolvedValue({ id: 'publication-a', roomId: room.id, participantId: 'publisher', generation: 1, providerSessionId: 'publisher-session', providerTrackName: 'audio', ready: true });
 		fixture.participants.findBy.mockResolvedValue([{ id: 'publisher', state: 'active', role: 'speaker' }] as never);
 		fixture.live.get.mockResolvedValue({ participantId: 'publisher', connectionId: 'pub-conn', generation: 1, applicationId: 'app-a', sessionId: 'publisher-session' });
 		fixture.provider.addTracks.mockImplementation(async () => {
@@ -143,9 +143,9 @@ describe('CallsMediaService authorization boundaries', () => {
 		const fixture = createFixture('listener');
 		fixture.bindings.getPublication.mockImplementation(async (id: string) => {
 			if (id === 'vanished') throw new CallsMediaBindingNotFoundError();
-			if (id === 'demoted') return { id: 'demoted', roomId: room.id, participantId: 'listener-b', generation: 1, providerSessionId: 'session-b', providerTrackName: 'audio-b', mediaKind: 'audio' };
-			if (id === 'stale') return { id: 'stale', roomId: room.id, participantId: 'speaker-c', generation: 1, providerSessionId: 'session-old', providerTrackName: 'audio-old', mediaKind: 'audio' };
-			return { id: 'active-pub', roomId: room.id, participantId: 'speaker-c', generation: 2, providerSessionId: 'session-c', providerTrackName: 'audio-c', mediaKind: 'audio' };
+			if (id === 'demoted') return { id: 'demoted', roomId: room.id, participantId: 'listener-b', generation: 1, providerSessionId: 'session-b', providerTrackName: 'audio-b', mediaKind: 'audio', ready: true };
+			if (id === 'stale') return { id: 'stale', roomId: room.id, participantId: 'speaker-c', generation: 1, providerSessionId: 'session-old', providerTrackName: 'audio-old', mediaKind: 'audio', ready: true };
+			return { id: 'active-pub', roomId: room.id, participantId: 'speaker-c', generation: 2, providerSessionId: 'session-c', providerTrackName: 'audio-c', mediaKind: 'audio', ready: true };
 		});
 		fixture.participants.findBy.mockResolvedValue([
 			{ id: 'listener-b', state: 'active', role: 'listener' },
@@ -205,8 +205,8 @@ describe('CallsMediaService authorization boundaries', () => {
 	test('maps subscription mids to public IDs even when provider results are reordered', async () => {
 		const fixture = createFixture('listener');
 		const publications = [
-			{ id: 'audio-id', roomId: room.id, participantId: 'publisher', generation: 1, providerSessionId: 'private-session', providerTrackName: 'private-audio', mediaKind: 'audio' },
-			{ id: 'screen-id', roomId: room.id, participantId: 'publisher', generation: 1, providerSessionId: 'private-session', providerTrackName: 'private-screen', mediaKind: 'video' },
+			{ id: 'audio-id', roomId: room.id, participantId: 'publisher', generation: 1, providerSessionId: 'private-session', providerTrackName: 'private-audio', mediaKind: 'audio', ready: true },
+			{ id: 'screen-id', roomId: room.id, participantId: 'publisher', generation: 1, providerSessionId: 'private-session', providerTrackName: 'private-screen', mediaKind: 'video', ready: true },
 		];
 		fixture.bindings.getPublication.mockImplementation(async id => publications.find(publication => publication.id === id));
 		fixture.participants.findBy.mockResolvedValue([{ id: 'publisher', state: 'active', role: 'speaker' }] as never);

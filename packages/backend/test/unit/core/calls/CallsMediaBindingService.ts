@@ -70,7 +70,7 @@ describe('CallsMediaBindingService', () => {
 		const service = new CallsMediaBindingService(redis as never, { gen: () => 'publication' } as never);
 		const publication = await service.createPublication({
 			roomId: 'room', participantId: 'host', connectionId: 'connection', generation: 1,
-			applicationId: 'app', providerSessionId: 'session', providerTrackName: 'audio', providerMid: '0', mediaKind: 'audio',
+			applicationId: 'app', providerSessionId: 'session', providerTrackName: 'audio', providerMid: '0', mediaKind: 'audio', ready: true,
 		});
 		for (const time of [60, 120, 180]) {
 			redis.now = time;

@@ -11,8 +11,8 @@ import { CallsTurnCredentialStoreService } from '@/core/calls/CallsTurnCredentia
 class FakeRedis {
 	public values = new Map<string, string>();
 	public zsets = new Map<string, Map<string, number>>();
-	public async get(key: string) { return this.values.get(key) ?? null; }
 	public async zrange(key: string) { return [...(this.zsets.get(key)?.keys() ?? [])]; }
+	public async del(key: string) { this.values.delete(key); this.zsets.delete(key); return 1; }
 	public async zremrangebyscore(key: string, _min: string | number, max: number) {
 		const zset = this.zsets.get(key);
 		if (zset == null) return 0;
@@ -69,14 +69,14 @@ describe('CallsTurnCredentialStoreService', () => {
 		await service.register('new-user', 'participant-a', 'room-a', 'user-a', new Date(Date.now() + 60_000).toISOString(), 60);
 
 		expect(fetchMock).not.toHaveBeenCalled();
-		expect([...(redis.zsets.get('calls:turn-participants-z:participant-a')?.keys() ?? [])]).toEqual(['old-user', 'new-user']);
+		expect([...(redis.zsets.get('calls:turn-participants:participant-a')?.keys() ?? [])]).toEqual(['old-user', 'new-user']);
 
 		await service.revokeParticipant('participant-a');
 
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 		expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/credentials/old-user/revoke'), expect.anything());
 		expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/credentials/new-user/revoke'), expect.anything());
-		expect(redis.zsets.has('calls:turn-participants-z:participant-a')).toBe(false);
+		expect(redis.zsets.has('calls:turn-participants:participant-a')).toBe(false);
 		expect(redis.values.has('calls:turn:old-user')).toBe(false);
 		expect(redis.values.has('calls:turn:new-user')).toBe(false);
 	});
@@ -96,11 +96,11 @@ describe('CallsTurnCredentialStoreService', () => {
 		await expect(service.revokeParticipant('participant-a')).rejects.toThrow('network');
 		expect(redis.values.has('calls:turn:ok-user')).toBe(false);
 		expect(redis.values.has('calls:turn:retry-user')).toBe(true);
-		expect([...(redis.zsets.get('calls:turn-participants-z:participant-a')?.keys() ?? [])]).toEqual(['retry-user']);
+		expect([...(redis.zsets.get('calls:turn-participants:participant-a')?.keys() ?? [])]).toEqual(['retry-user']);
 
 		await service.revokeParticipant('participant-a');
 		expect(redis.values.has('calls:turn:retry-user')).toBe(false);
-		expect(redis.zsets.has('calls:turn-participants-z:participant-a')).toBe(false);
+		expect(redis.zsets.has('calls:turn-participants:participant-a')).toBe(false);
 	});
 
 	test('treats a non-success provider revoke response as a failure and retains credential state', async () => {
@@ -120,6 +120,6 @@ describe('CallsTurnCredentialStoreService', () => {
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 404 })));
 		await service.revokeParticipant('participant-a');
 		expect(redis.values.has('calls:turn:gone-user')).toBe(false);
-		expect(redis.zsets.has('calls:turn-participants-z:participant-a')).toBe(false);
+		expect(redis.zsets.has('calls:turn-participants:participant-a')).toBe(false);
 	});
 });

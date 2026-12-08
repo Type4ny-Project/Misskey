@@ -328,9 +328,9 @@ function attachConnection(roomId: string): CallsRoomConnection {
 		if (event != null && !event.available) media.value?.handlePublicationClosed(event.publicationId);
 		reconcileMedia();
 	});
-	removeMuteListener = next.onMute?.(event => {
+	removeMuteListener = next.onMute(event => {
 		if (event.participantId === myParticipant.value?.id) applyAuthoritativeMute(event.isMuted, event.roomRevision, true);
-	}) ?? null;
+	});
 	removeRevokedListener = next.onRevoked(event => {
 		const identity = media.value?.connectionIdentity;
 		if (event.connectionId != null && (identity?.connectionId !== event.connectionId || identity.generation !== event.generation)) return;

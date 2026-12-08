@@ -59,11 +59,22 @@ export class CallsMediaBindingService {
 	}
 
 	public async markPublicationReady(publicationId: string): Promise<CallsPublicationBinding | null> {
-		const binding = await this.getPublication(publicationId);
-		if (binding.ready === true) return null;
-		const updated: CallsPublicationBinding = { ...binding, ready: true };
-		await this.redis.set(this.publicationKey(publicationId), JSON.stringify(updated), 'EX', CallsMediaBindingService.ttlSeconds);
-		return updated;
+		const result = await this.redis.eval(
+			`local value = redis.call('GET', KEYS[1])
+			if not value then return 'MISSING' end
+			local decoded = cjson.decode(value)
+			if decoded.ready == true then return 'ALREADY' end
+			decoded.ready = true
+			local encoded = cjson.encode(decoded)
+			redis.call('SET', KEYS[1], encoded, 'EX', tonumber(ARGV[1]))
+			return encoded`,
+			1,
+			this.publicationKey(publicationId),
+			CallsMediaBindingService.ttlSeconds,
+		);
+		if (result === 'MISSING') throw new CallsMediaBindingNotFoundError();
+		if (result === 'ALREADY' || typeof result !== 'string') return null;
+		return JSON.parse(result) as CallsPublicationBinding;
 	}
 
 	public async heartbeat(roomId: string, participantId: string, generation: number): Promise<void> {

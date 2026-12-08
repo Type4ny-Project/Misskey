@@ -325,12 +325,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 
 	@bindThis
 	public async end(host: MiUser, roomId: string, expectedRevision: number, identity?: CallsConnectionIdentity): Promise<MiCallsRoom> {
-		if (identity == null) {
-			const room = await this.getRoom(roomId);
-			if (room.ownerUserId !== host.id && !(await this.roleService.isModerator(host))) throw new CallsRoomError('access-denied');
-			await this.assertNoLiveConnection(host, roomId);
-			return this.transition(host, roomId, expectedRevision, 'open', 'ended');
-		}
+		if (identity == null) return this.transition(host, roomId, expectedRevision, 'open', 'ended');
 		return this.callsLiveConnectionService.withRoomLock(roomId, async () => {
 			await this.assertCurrentConnection(host, roomId, identity);
 			return this.transition(host, roomId, expectedRevision, 'open', 'ended');

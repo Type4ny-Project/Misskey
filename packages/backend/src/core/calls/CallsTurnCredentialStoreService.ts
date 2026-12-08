@@ -18,9 +18,12 @@ export class CallsTurnCredentialStoreService {
 	public async register(username: string, participantId: string, roomId: string, userId: string, expiresAt: string, ttl: number): Promise<void> {
 		// Keep previous TURN credentials valid until their short TTL expires so active relays do not drop on refresh.
 		const participantKey = this.participantKey(participantId);
+		const now = Date.now();
+		const expiresAtMs = Number.isFinite(Date.parse(expiresAt)) ? Date.parse(expiresAt) : now + ttl * 1000;
 		const pipeline = this.redis.pipeline();
 		pipeline.set(`calls:turn:${username}`, JSON.stringify({ roomId, participantId, userId, expiresAt }), 'EX', ttl);
-		pipeline.sadd(participantKey, username);
+		pipeline.zremrangebyscore(participantKey, '-inf', now);
+		pipeline.zadd(participantKey, expiresAtMs, username);
 		pipeline.expire(participantKey, ttl);
 		await pipeline.exec();
 	}
@@ -28,8 +31,9 @@ export class CallsTurnCredentialStoreService {
 	public async revokeParticipant(participantId: string): Promise<void> {
 		const participantKey = this.participantKey(participantId);
 		const legacyKey = `calls:turn-participant:${participantId}`;
+		await this.redis.zremrangebyscore(participantKey, '-inf', Date.now());
 		const [usernames, legacyUsername] = await Promise.all([
-			this.redis.smembers(participantKey),
+			this.redis.zrange(participantKey, 0, -1),
 			this.redis.get(legacyKey),
 		]);
 		const allUsernames = new Set(usernames);
@@ -56,13 +60,13 @@ export class CallsTurnCredentialStoreService {
 		const pipeline = this.redis.pipeline();
 		pipeline.del(`calls:turn:${username}`);
 		if (participantId != null) {
-			pipeline.srem(this.participantKey(participantId), username);
+			pipeline.zrem(this.participantKey(participantId), username);
 			pipeline.del(`calls:turn-participant:${participantId}`);
 		}
 		await pipeline.exec();
 	}
 
 	private participantKey(participantId: string): string {
-		return `calls:turn-participants:${participantId}`;
+		return `calls:turn-participants-z:${participantId}`;
 	}
 }

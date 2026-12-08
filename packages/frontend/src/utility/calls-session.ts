@@ -73,7 +73,8 @@ let removeRevokedListener: (() => void) | null = null;
 let sessionGeneration = 0;
 let sessionSoundActive = false;
 let cancelingSpeakerRequest = false;
-let pendingLocalMute: boolean | null = null;
+let pendingLocalMute: { muted: boolean; revision: number } | null = null;
+let muteSyncEpoch = 0;
 let cancelCameraPreview: (() => void) | null = null;
 
 const reconnect = createCallsReconnectManager();
@@ -238,6 +239,14 @@ async function connectMedia(generation: number, previousConnection?: { connectio
 			localVideos.value = next;
 		},
 		onRemoteRemoved: removeRemoteTrack,
+		onMicrophoneClosed: () => {
+			if (!isCurrent(controller)) return;
+			muteSyncEpoch += 1;
+			pendingLocalMute = null;
+			muted.value = true;
+			resetInputMeter();
+			connection.value?.setSpeaking(false);
+		},
 		onError: error => {
 			console.error('[Calls] Video connection failed', error);
 			void alert({ type: 'error', text: i18n.ts._calls.videoFailed });
@@ -257,7 +266,7 @@ async function connectMedia(generation: number, previousConnection?: { connectio
 	if (participant.role !== 'listener' && controller.localTrack === null) {
 		muted.value = true;
 		if (!participant.isMuted) {
-			pendingLocalMute = true;
+			pendingLocalMute = { muted: true, revision: room.value?.revision ?? 0 };
 			connection.value?.setMuted(true);
 		}
 	}
@@ -386,8 +395,8 @@ async function join(roomId: string, alreadyParticipant: boolean, reconnectToken?
 		if (!sessionSoundActive) playMisskeySfx('callsJoin');
 		sessionSoundActive = true;
 		replacedRoomId.value = null;
-		if (startMuted && myParticipant.value != null && myParticipant.value.role !== 'listener' && !myParticipant.value.isMuted && pendingLocalMute !== true) {
-			pendingLocalMute = true;
+		if (startMuted && myParticipant.value != null && myParticipant.value.role !== 'listener' && !myParticipant.value.isMuted && pendingLocalMute?.muted !== true) {
+			pendingLocalMute = { muted: true, revision: room.value?.revision ?? 0 };
 			next.setMuted(true);
 		}
 		reconnect.dismiss();
@@ -404,6 +413,7 @@ async function join(roomId: string, alreadyParticipant: boolean, reconnectToken?
 async function reconnectMedia(): Promise<void> {
 	if (!isActive.value) return;
 	cancelCameraPreview?.();
+	pendingLocalMute = null;
 	const generation = ++sessionGeneration;
 	const controller = media.value;
 	const identity = controller?.connectionIdentity ?? undefined;
@@ -447,16 +457,29 @@ async function toggleMute(): Promise<void> {
 	const controller = media.value;
 	if (!isSpeaker.value || !canSpeak.value || joining.value || muteBusy.value || controller == null) return;
 	const nextMuted = !muted.value;
+	const startEpoch = muteSyncEpoch;
 	muteBusy.value = true;
-	pendingLocalMute = nextMuted;
 	try {
 		await controller.setMuted(nextMuted);
-		if (media.value !== controller) return;
+		if (media.value !== controller) {
+			pendingLocalMute = null;
+			return;
+		}
+		// If an authoritative server mute or microphone stop arrived while unmuting, honor it instead of overriding it.
+		if (!nextMuted && muteSyncEpoch !== startEpoch) {
+			pendingLocalMute = null;
+			muted.value = true;
+			resetInputMeter();
+			connection.value?.setSpeaking(false);
+			void controller.setMuted(true).catch(() => undefined);
+			return;
+		}
 		muted.value = nextMuted;
 		if (nextMuted) {
 			resetInputMeter();
 			connection.value?.setSpeaking(false);
 		}
+		pendingLocalMute = { muted: nextMuted, revision: room.value?.revision ?? 0 };
 		connection.value?.setMuted(nextMuted);
 	} catch (error) {
 		pendingLocalMute = null;
@@ -826,10 +849,16 @@ watch(() => participants.value.filter(participant => participant.role !== 'liste
 
 watch(() => myParticipant.value?.isMuted, value => {
 	if (value == null) return;
+	const currentRevision = room.value?.revision ?? 0;
 	if (pendingLocalMute != null) {
-		if (value === pendingLocalMute) pendingLocalMute = null;
-		return;
+		if (value === pendingLocalMute.muted) {
+			pendingLocalMute = null;
+			return;
+		}
+		if (currentRevision <= pendingLocalMute.revision) return;
+		pendingLocalMute = null;
 	}
+	muteSyncEpoch += 1;
 	if (muted.value === value) return;
 	muted.value = value;
 	if (value) {
@@ -841,7 +870,7 @@ watch(() => myParticipant.value?.isMuted, value => {
 		console.error('[Calls] Microphone unavailable', error);
 		if (!value && media.value === controller) {
 			muted.value = true;
-			pendingLocalMute = true;
+			pendingLocalMute = { muted: true, revision: room.value?.revision ?? 0 };
 			connection.value?.setMuted(true);
 		}
 	});

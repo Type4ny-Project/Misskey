@@ -55,6 +55,15 @@ describe('CallsMediaRevocationService', () => {
 		expect(events.publish).not.toHaveBeenCalled();
 	});
 
+	test('keeps microphone bindings when provider close fails during moderation mute to avoid ghost tracks', async () => {
+		const bindings = { listRoomPublications: vi.fn().mockResolvedValue([{ id: 'mic-1', participantId: participant.id, mediaSource: 'microphone', providerSessionId: 'session-a', providerMid: '0' }]), removePublication: vi.fn() };
+		const events = { publish: vi.fn() };
+		const service = new CallsMediaRevocationService({} as never, {} as never, {} as never, bindings as never, { closeTracks: vi.fn().mockRejectedValue(new Error('sfu error')) } as never, events as never, {} as never, { releaseTrack: vi.fn() } as never);
+		await service.stopParticipantMicrophone(participant, 3);
+		expect(bindings.removePublication).not.toHaveBeenCalled();
+		expect(events.publish).not.toHaveBeenCalled();
+	});
+
 	afterEach(() => vi.unstubAllGlobals());
 
 	test.each([404, 410])('completes room revocation and releases media bindings after the provider session returns %i', async status => {

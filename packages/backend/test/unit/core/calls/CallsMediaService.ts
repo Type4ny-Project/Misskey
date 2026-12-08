@@ -295,6 +295,7 @@ describe('CallsMediaService authorization boundaries', () => {
 		fixture.live.heartbeat.mockRejectedValue(new StaleCallsConnectionError());
 		fixture.live.get.mockResolvedValue({ connectionId: 'new-device', generation: 3 });
 		await expect(fixture.service.heartbeat(user, room.id, 'old-device', 2)).rejects.toBeInstanceOf(StaleCallsConnectionError);
+		expect(fixture.live.withRoomLock).toHaveBeenCalledWith(room.id, expect.any(Function));
 		expect(fixture.events.publish).toHaveBeenCalledWith(room.id, room.revision, 'revoked', { participantId: fixture.participant.id, reason: 'replaced', connectionId: 'old-device', generation: 2 });
 		expect(fixture.revocation.revokeLostGeneration).not.toHaveBeenCalled();
 	});

@@ -645,6 +645,7 @@ describe('CallsMediaController', () => {
 		for (const track of tracks) expect(track.stop).toHaveBeenCalled();
 		for (const processor of processors) expect(processor.close).toHaveBeenCalled();
 		expect(controller.localTrack).toBeNull();
+		expect(sender.track).toBeNull();
 		expect(sender.replaceTrack).not.toHaveBeenCalledWith(processors[0].track);
 		expect(microphoneTrack).toHaveBeenLastCalledWith(null);
 		await controller.close();
@@ -1358,6 +1359,142 @@ describe('CallsMediaController', () => {
 		expect(firstTransceiver.direction).toBe('inactive');
 		expect(firstTransceiver.stop).not.toHaveBeenCalled();
 		expect(apiMock.mock.calls.filter(([endpoint]) => endpoint === 'calls/media/tracks/publish')).toHaveLength(firstPublishCalls.length + 1);
+		await controller.close();
+	});
+
+	test('replaces the sender with a live synthetic silence track on mute and stops it on unmute', async () => {
+		const silenceTrack = makeTrack('audio');
+		const stopSource = vi.fn();
+		const closeContext = vi.fn().mockResolvedValue(undefined);
+		const OrigAudioContext = globalThis.AudioContext;
+		globalThis.AudioContext = class {
+			createConstantSource() { return { offset: { value: 1 }, connect: vi.fn(), disconnect: vi.fn(), start: vi.fn(), stop: stopSource }; }
+			createMediaStreamDestination() { return { stream: { getAudioTracks: () => [silenceTrack] } }; }
+			resume() { return Promise.resolve(); }
+			close = closeContext;
+		} as unknown as typeof AudioContext;
+		try {
+			const first = makeTrack('audio');
+			const second = makeTrack('audio');
+			installBrowserMedia(vi.fn().mockResolvedValueOnce(stream(first)).mockResolvedValueOnce(stream(second)));
+			const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
+			await controller.connect();
+			const sender = FakePeerConnection.instances[0]!.sender;
+
+			await controller.setMuted(true);
+			expect(first.stop).toHaveBeenCalledOnce();
+			expect(sender.replaceTrack).toHaveBeenLastCalledWith(silenceTrack);
+			expect(sender.track).toBe(silenceTrack);
+
+			await controller.setMuted(false);
+			expect(sender.replaceTrack).toHaveBeenLastCalledWith(second);
+			expect(silenceTrack.stop).toHaveBeenCalledOnce();
+			expect(stopSource).toHaveBeenCalledOnce();
+			expect(closeContext).toHaveBeenCalledOnce();
+			await controller.close();
+		} finally {
+			globalThis.AudioContext = OrigAudioContext;
+		}
+	});
+
+	test('activates after the 1.5s waitForOutboundRtp timeout when no outbound packets are reported', async () => {
+		vi.useFakeTimers();
+		try {
+			installBrowserMedia(vi.fn().mockResolvedValue(stream(makeTrack('audio'))));
+			const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
+			const origAddTransceiver = FakePeerConnection.prototype.addTransceiver;
+			FakePeerConnection.prototype.addTransceiver = function (track: MediaStreamTrack | string, init?: RTCRtpTransceiverInit) {
+				const tr = origAddTransceiver.call(this, track, init);
+				(tr.sender as unknown as { getStats: () => Promise<Map<string, unknown>> }).getStats = vi.fn().mockResolvedValue(new Map([['out', { type: 'outbound-rtp', packetsSent: 0 }]]));
+				return tr;
+			};
+			try {
+				const connecting = controller.connect();
+				await vi.advanceTimersByTimeAsync(1_400);
+				expect(apiMock).not.toHaveBeenCalledWith('calls/media/tracks/activate', expect.anything());
+				await vi.advanceTimersByTimeAsync(200);
+				await connecting;
+				expect(apiMock).toHaveBeenCalledWith('calls/media/tracks/activate', expect.anything());
+				await controller.close();
+			} finally {
+				FakePeerConnection.prototype.addTransceiver = origAddTransceiver;
+			}
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test('clears stale video publicationId before skipping an ended video on reconnect', async () => {
+		const audio = makeTrack('audio');
+		const cam = makeTrack('video');
+		installBrowserMedia(vi.fn().mockResolvedValueOnce(stream(audio)).mockResolvedValueOnce(stream(cam)));
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
+		await controller.connect();
+		await controller.startVideo('camera');
+		const oldCamPubId = (await apiMock.mock.results.filter((_, idx) => apiMock.mock.calls[idx]?.[0] === 'calls/media/tracks/publish').at(-1)!.value).publicationId;
+
+		// Simulate the camera track ending just before peer reconnection triggers republishLocalTracks.
+		(cam as unknown as { readyState: string }).readyState = 'ended';
+		apiMock.mockClear();
+		FakePeerConnection.instances[0]!.connectionState = 'failed';
+		FakePeerConnection.instances[0]!.dispatchEvent(new Event('connectionstatechange'));
+		await vi.waitFor(() => expect(FakePeerConnection.instances).toHaveLength(2));
+		await vi.waitFor(() => expect(apiMock).toHaveBeenCalledWith('calls/media/tracks/activate', expect.anything()));
+		const activatedIds = apiMock.mock.calls.filter(([e]) => e === 'calls/media/tracks/activate').map(([, b]) => (b as { publicationId: string }).publicationId);
+		expect(activatedIds).not.toContain(oldCamPubId);
+		await controller.close();
+	});
+
+	test('performs bounded retry when remote subscribe partially omits a publication', async () => {
+		vi.useFakeTimers();
+		try {
+			const remoteTrack = makeTrack('audio');
+			installBrowserMedia(vi.fn());
+			let subscribeCalls = 0;
+			const onRemoteTrack = vi.fn();
+			apiMock.mockImplementation(async (endpoint: string) => {
+				if (endpoint === 'calls/media/turn-credentials') return null;
+				if (endpoint === 'calls/media/session/create') return { participantId: 'listener-a', generation: 1, canPublish: false, mediaCredential: 'credential', credentialExpiresAt: new Date(Date.now() + 600_000).toISOString() };
+				if (endpoint === 'calls/media/reconcile') return { roomRevision: 1, publications: [{ id: 'pub-remote', participantId: 'speaker-b', mediaKind: 'audio', mediaSource: 'microphone' }] };
+				if (endpoint === 'calls/media/tracks/subscribe') {
+					subscribeCalls += 1;
+					if (subscribeCalls === 1) return { requiresImmediateRenegotiation: false, sessionDescription: null, subscriptions: [] };
+					FakePeerConnection.instances[0]!.transceivers.push({ mid: '0', direction: 'recvonly', receiver: { track: remoteTrack }, sender: { track: null, replaceTrack: vi.fn() }, stop: vi.fn() } as unknown as FakePeerConnection['transceivers'][number]);
+					return { requiresImmediateRenegotiation: true, sessionDescription: { type: 'offer', sdp: 'offer' }, subscriptions: [{ publicationId: 'pub-remote', mid: '0' }] };
+				}
+				if (endpoint === 'calls/media/renegotiate') return { requiresImmediateRenegotiation: false, sessionDescription: null };
+				throw new Error(`unexpected endpoint: ${endpoint}`);
+			});
+			const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener', onRemoteTrack });
+			await controller.connect();
+			expect(subscribeCalls).toBe(1);
+			await vi.advanceTimersByTimeAsync(500);
+			expect(subscribeCalls).toBe(2);
+			expect(onRemoteTrack).toHaveBeenCalledWith(remoteTrack, expect.objectContaining({ id: 'pub-remote' }));
+			await controller.close();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test('re-mutes and detaches when a server publication-closed event arrives during microphone publish', async () => {
+		const track = makeTrack('audio');
+		installBrowserMedia(vi.fn().mockResolvedValue(stream(track)));
+		const onMicrophoneClosed = vi.fn();
+		const baseImpl = apiMock.getMockImplementation()!;
+		let controller!: CallsMediaController;
+		apiMock.mockImplementation(async (endpoint: string, body: unknown) => {
+			const res = await baseImpl(endpoint, body);
+			if (endpoint === 'calls/media/tracks/publish') {
+				// Simulate moderator hard-stop arriving while publish/activate is still in flight.
+				controller.handlePublicationClosed((res as { publicationId: string }).publicationId);
+			}
+			return res;
+		});
+		controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker', onMicrophoneClosed });
+		await controller.connect();
+		expect(onMicrophoneClosed).toHaveBeenCalledOnce();
+		expect(controller.localTrack).toBeNull();
 		await controller.close();
 	});
 });

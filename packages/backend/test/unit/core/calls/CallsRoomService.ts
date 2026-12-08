@@ -771,13 +771,13 @@ describe('Calls room security & lifecycle guards', () => {
 		await expect(service.join(viewer, room.id)).rejects.toMatchObject({ code: 'access-denied' });
 	});
 
-	test('rejects leave and end without connection identity when a live connection exists', async () => {
+	test('rejects leave without connection identity when a live connection exists, while allowing host end from another device', async () => {
 		const fixture = createConnectionFixture('host');
 		const user = { id: 'owner-a', host: null } as MiUser;
 		await expect(fixture.service.leave(user, fixture.room.id)).rejects.toMatchObject({ code: 'invalid-state' });
-		await expect(fixture.service.end(user, fixture.room.id, 1)).rejects.toMatchObject({ code: 'invalid-state' });
 		expect(fixture.revokeParticipant).not.toHaveBeenCalled();
-		expect(fixture.revokeRoom).not.toHaveBeenCalled();
+		await expect(fixture.service.end(user, fixture.room.id, 1)).resolves.toMatchObject({ state: 'ended' });
+		expect(fixture.revokeRoom).toHaveBeenCalledOnce();
 	});
 
 	test('evicts expired participants whose live connection TTL lapsed and revokes their SFU media', async () => {

@@ -53,7 +53,13 @@ export class CallsMediaRevocationService {
 		const publications = (await this.bindings.listRoomPublications(participant.roomId))
 			.filter(binding => binding.participantId === participant.id && (binding.mediaSource ?? 'microphone') === 'microphone');
 		if (publications.length === 0) return;
-		await this.bestEffort('Provider microphone close failed during moderation mute', () => this.closeProviderPublications(publications));
+		try {
+			await this.closeProviderPublications(publications);
+		} catch (error) {
+			// Retain bindings when provider track close fails so subsequent retries/revocations do not leave ghost tracks.
+			console.error('[Calls] Provider microphone close failed during moderation mute', error);
+			return;
+		}
 		for (const publication of publications) {
 			await this.bindings.removePublication(publication.id);
 			await this.events.publish(participant.roomId, roomRevision, 'track', {

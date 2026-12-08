@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { describe, expect, test } from 'vitest';
-import { normalizeCallsMediaError, normalizeCallsStats, preferOpus, sanitizeCallsRemoteAnswerSdp } from '@/utility/calls-media-core.js';
+import { describe, expect, test, vi } from 'vitest';
+import { normalizeCallsMediaError, normalizeCallsStats, preferOpus, sanitizeCallsRemoteSdp, waitForCallsIceGathering } from '@/utility/calls-media-core.js';
 
 describe('Calls media browser contract', () => {
 	test('prefers Opus without removing RED, FEC, or auxiliary codecs', () => {
@@ -61,7 +61,7 @@ describe('Calls media browser contract', () => {
 		expect(normalizeCallsStats(report).audioLevel).toBe(0.001);
 	});
 
-	test('strips a=extmap lines only from a=inactive m-sections in remote SDP answers', () => {
+	test('strips a=extmap lines only from a=inactive m-sections in remote SDP offers and answers', () => {
 		const sdp = [
 			'v=0',
 			'a=group:BUNDLE 0 1',
@@ -76,10 +76,54 @@ describe('Calls media browser contract', () => {
 			'a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
 			'',
 		].join('\r\n');
-		const sanitized = sanitizeCallsRemoteAnswerSdp(sdp);
+		const sanitized = sanitizeCallsRemoteSdp(sdp);
 		expect(sanitized).not.toContain('a=extmap:1 ');
 		expect(sanitized).not.toContain('urn:ietf:params:rtp-hdrext:sdes:mid');
 		expect(sanitized).toContain('a=mid:0\r\na=inactive\r\nm=audio');
 		expect(sanitized).toContain('a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time');
+	});
+
+	test('waitForCallsIceGathering uses 500ms grace for STUN/relay and 1500ms fallback grace when TURN is configured but only srflx arrives', async () => {
+		vi.useFakeTimers();
+		try {
+			const makePeer = (iceServers: RTCIceServer[]) => {
+				const peer = Object.assign(new EventTarget(), {
+					iceGatheringState: 'gathering',
+					iceConnectionState: 'new',
+					getConfiguration: () => ({ iceServers }),
+				}) as unknown as RTCPeerConnection;
+				return peer;
+			};
+
+			// STUN-only: 500ms grace after first candidate.
+			const stunPeer = makePeer([{ urls: 'stun:stun.cloudflare.com:3478' }]);
+			let stunDone = false;
+			void waitForCallsIceGathering(stunPeer).then(() => { stunDone = true; });
+			stunPeer.dispatchEvent(Object.assign(new Event('icecandidate'), { candidate: { type: 'srflx', candidate: 'typ srflx' } }));
+			await vi.advanceTimersByTimeAsync(499);
+			expect(stunDone).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(stunDone).toBe(true);
+
+			// TURN configured, only srflx arrives: finishes at 1500ms instead of 4000ms.
+			const turnFallbackPeer = makePeer([{ urls: 'turns:turn.cloudflare.com:5349' }]);
+			let fallbackDone = false;
+			void waitForCallsIceGathering(turnFallbackPeer).then(() => { fallbackDone = true; });
+			turnFallbackPeer.dispatchEvent(Object.assign(new Event('icecandidate'), { candidate: { type: 'srflx', candidate: 'typ srflx' } }));
+			await vi.advanceTimersByTimeAsync(1_499);
+			expect(fallbackDone).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(fallbackDone).toBe(true);
+
+			// TURN configured, relay arrives: finishes at 500ms.
+			const turnRelayPeer = makePeer([{ urls: 'turns:turn.cloudflare.com:5349' }]);
+			let relayDone = false;
+			void waitForCallsIceGathering(turnRelayPeer).then(() => { relayDone = true; });
+			turnRelayPeer.dispatchEvent(Object.assign(new Event('icecandidate'), { candidate: { type: 'relay', candidate: 'typ relay' } }));
+			await vi.advanceTimersByTimeAsync(500);
+			expect(relayDone).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

@@ -1133,4 +1133,45 @@ describe('Calls session device handoff', () => {
 		const leaveCallIndex = fixture.api.mock.calls.findIndex(([calledEndpoint]) => calledEndpoint === endpoint);
 		expect(fixture.controllers[0].close.mock.invocationCallOrder[0]).toBeLessThan(fixture.api.mock.invocationCallOrder[leaveCallIndex]);
 	});
+
+	test('honors a moderator forced mute arriving while toggleMute is still unmuting', async () => {
+		fixture.role = 'host';
+		fixture.participantMuted = true;
+		await session.join('room-a', false);
+		const controller = fixture.controllers[0];
+		const connection = fixture.connections[0];
+		let finishUnmute!: () => void;
+		controller.setMuted.mockImplementationOnce(() => new Promise<void>(resolve => { finishUnmute = resolve; }));
+
+		const unmuting = session.toggleMute();
+		await vi.waitFor(() => expect(finishUnmute).toBeTypeOf('function'));
+
+		// Simulate moderator forcing mute (bumping revision) while controller.setMuted(false) is still in flight.
+		connection.room.value = { ...connection.room.value, revision: 2 };
+		connection.participants.value = connection.participants.value.map(p => ({ ...p, isMuted: false }));
+		await nextTick();
+		connection.room.value = { ...connection.room.value, revision: 3 };
+		connection.participants.value = connection.participants.value.map(p => ({ ...p, isMuted: true }));
+		await nextTick();
+
+		finishUnmute();
+		await unmuting;
+		expect(session.muted.value).toBe(true);
+		expect(controller.setMuted).toHaveBeenLastCalledWith(true);
+	});
+
+	test('applies a newer-revision authoritative forced mute even while pendingLocalMute is false', async () => {
+		fixture.role = 'host';
+		fixture.participantMuted = true;
+		await session.join('room-a', false);
+		const connection = fixture.connections[0];
+		await session.toggleMute();
+		expect(session.muted.value).toBe(false);
+
+		// A newer room revision forces mute back to true before the local unmute echo arrives.
+		connection.room.value = { ...connection.room.value, revision: 2 };
+		connection.participants.value = connection.participants.value.map(p => ({ ...p, isMuted: true }));
+		await nextTick();
+		expect(session.muted.value).toBe(true);
+	});
 });

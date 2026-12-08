@@ -10,7 +10,7 @@ import {
 	detectCallsMediaCapabilities,
 	normalizeCallsMediaError,
 	normalizeCallsStats,
-	sanitizeCallsRemoteAnswerSdp,
+	sanitizeCallsRemoteSdp,
 	sumCallsStatsBytes,
 	waitForCallsIceGathering,
 } from './calls-media-core.js';
@@ -38,6 +38,7 @@ export type CallsMediaControllerOptions = {
 	onReady?: () => void;
 	onLocalTrack?: (source: CallsVideoSource, track: MediaStreamTrack | null, id: string) => void;
 	onMicrophoneTrack?: (track: MediaStreamTrack | null) => void;
+	onMicrophoneClosed?: () => void;
 	onNoiseSuppressionChanged?: (mode: CallsNoiseSuppressionMode) => void;
 	onInputLevel?: (level: number, transmitting: boolean) => void;
 	onRemoteRemoved?: (publicationId: string) => void;
@@ -66,11 +67,14 @@ export class CallsMediaController {
 	private remotePublications = new Map<string, CallsRemotePublication>();
 	private receivedRemoteTracks = new Map<string, MediaStreamTrack>();
 	private publications = new Set<string>();
+	private closedPublicationIds = new Set<string>();
 	private subscribedPublications = new Set<string>();
 	private connectionId: string = crypto.randomUUID();
 	private queue = Promise.resolve();
 	private reconnectTimer: number | null = null;
 	private reconnectPromise: Promise<void> | null = null;
+	private subscribeRetryTimer: number | null = null;
+	private subscribeRetryAttempt = 0;
 	private turnRefreshTimer: number | null = null;
 	private mediaCredential: string | null = null;
 	private credentialExpiresAt = 0;
@@ -243,11 +247,20 @@ export class CallsMediaController {
 	}
 
 	public handlePublicationClosed(publicationId: string): void {
-		if (this.microphoneTrack?.publicationId !== publicationId) return;
+		if (this.microphoneTrack?.publicationId !== publicationId) {
+			this.closedPublicationIds.add(publicationId);
+			return;
+		}
 		const closedMic = this.microphoneTrack;
 		this.microphoneTrack = null;
+		const wasUnmuted = !this.mic.muted;
+		if (wasUnmuted) {
+			this.mic.setMutedLocally(true);
+			this.stopStats();
+		}
 		this.mic.releaseSilenceTrack();
 		void this.enqueue(() => this.detachLocalTrack(closedMic, false)).catch(() => undefined);
+		if (wasUnmuted) this.options.onMicrophoneClosed?.();
 	}
 
 	public setRole(role: 'host' | 'speaker' | 'listener'): void {
@@ -415,15 +428,17 @@ export class CallsMediaController {
 			published = await this.publishLocalMicrophone(false);
 		}
 		for (const video of this.localVideos.values()) {
-			if (video.track.readyState === 'ended') continue;
 			video.publicationId = undefined;
 			video.transceiver = undefined;
+			if (video.audio != null) {
+				video.audio.publicationId = undefined;
+				video.audio.transceiver = undefined;
+			}
+			if (video.track.readyState === 'ended') continue;
 			await this.publishTrack(video.source, video, undefined, false);
 			if (video.publicationId == null) continue;
 			published = true;
 			if (video.audio != null && video.audio.track.readyState !== 'ended') {
-				video.audio.publicationId = undefined;
-				video.audio.transceiver = undefined;
 				await this.publishTrack('screen', video.audio, video.publicationId, false);
 			}
 		}
@@ -476,6 +491,14 @@ export class CallsMediaController {
 		const micTrack: CallsLocalTrack = { track: this.localTrack };
 		await this.publishTrack('microphone', micTrack, undefined, activate);
 		if (micTrack.publicationId == null) return false;
+		if (this.closedPublicationIds.delete(micTrack.publicationId)) {
+			this.mic.setMutedLocally(true);
+			this.stopStats();
+			this.mic.releaseSilenceTrack();
+			await this.detachLocalTrack(micTrack, false);
+			this.options.onMicrophoneClosed?.();
+			return false;
+		}
 		this.microphoneTrack = micTrack;
 		return true;
 	}
@@ -506,14 +529,33 @@ export class CallsMediaController {
 	private async reconcileNow(): Promise<boolean> {
 		const peer = this.peer;
 		if (peer == null || this.generation === 0 || this.isClosed()) return false;
+		if (this.subscribeRetryTimer != null) {
+			window.clearTimeout(this.subscribeRetryTimer);
+			this.subscribeRetryTimer = null;
+		}
 		await this.ensureCredential();
 		const authoritative = await misskeyApi('calls/media/reconcile', { roomId: this.options.roomId });
 		if (this.peer !== peer || this.isClosed()) return false;
 
 		await this.pruneRevokedLocalVideos(new Set(authoritative.publications.filter(p => p.participantId === this.participantId).map(p => p.id)));
 		const remoteIds = this.pruneAndDiffRemotePublications(new Set(authoritative.publications.filter(p => p.participantId !== this.participantId).map(p => p.id)));
-		if (remoteIds.length === 0) return false;
-		return this.subscribeRemotePublications(peer, remoteIds, authoritative.publications);
+		if (remoteIds.length === 0) {
+			this.subscribeRetryAttempt = 0;
+			return false;
+		}
+		const subscribedAny = await this.subscribeRemotePublications(peer, remoteIds, authoritative.publications);
+		const stillMissing = remoteIds.some(id => !this.subscribedPublications.has(id));
+		if (!stillMissing) {
+			this.subscribeRetryAttempt = 0;
+		} else if (this.peer === peer && !this.isClosed() && this.subscribeRetryAttempt < 2) {
+			const delay = this.subscribeRetryAttempt === 0 ? 500 : 1_500;
+			this.subscribeRetryAttempt += 1;
+			this.subscribeRetryTimer = window.setTimeout(() => {
+				this.subscribeRetryTimer = null;
+				void this.reconcile().catch(() => undefined);
+			}, delay);
+		}
+		return subscribedAny;
 	}
 
 	private async pruneRevokedLocalVideos(ownIds: Set<string>): Promise<void> {
@@ -579,9 +621,10 @@ export class CallsMediaController {
 	private async applyNegotiation(peer: RTCPeerConnection, negotiation: CallsNegotiation, depth = 0): Promise<void> {
 		if (this.peer !== peer || negotiation.sessionDescription == null) return;
 		if (depth > 5) throw new Error('Too many consecutive renegotiations');
-		const description = negotiation.sessionDescription.type === 'answer'
-			? { type: 'answer' as const, sdp: sanitizeCallsRemoteAnswerSdp(negotiation.sessionDescription.sdp) }
-			: negotiation.sessionDescription;
+		const description = {
+			type: negotiation.sessionDescription.type,
+			sdp: sanitizeCallsRemoteSdp(negotiation.sessionDescription.sdp),
+		};
 		await peer.setRemoteDescription(description);
 		if (negotiation.sessionDescription.type !== 'offer') return;
 		try {
@@ -802,10 +845,14 @@ export class CallsMediaController {
 
 	private cleanupPeer(stopTrack: boolean): void {
 		if (this.reconnectTimer != null) window.clearTimeout(this.reconnectTimer);
+		if (this.subscribeRetryTimer != null) window.clearTimeout(this.subscribeRetryTimer);
 		if (this.turnRefreshTimer != null) window.clearTimeout(this.turnRefreshTimer);
 		this.stopStats();
 		this.reconnectTimer = null;
+		this.subscribeRetryTimer = null;
+		this.subscribeRetryAttempt = 0;
 		this.turnRefreshTimer = null;
+		this.closedPublicationIds.clear();
 		this.mic.cancelAcquisition();
 		this.peerAbort?.abort();
 		this.peerAbort = null;

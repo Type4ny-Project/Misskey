@@ -34,7 +34,7 @@ export function callsVideoConstraints(quality: CallsVideoQuality): MediaTrackCon
 	return { width: { ideal: width, max: width }, height: { ideal: quality.height, max: quality.height }, frameRate: { ideal: quality.frameRate, max: quality.frameRate } };
 }
 
-export function sanitizeCallsRemoteAnswerSdp(sdp: string): string {
+export function sanitizeCallsRemoteSdp(sdp: string): string {
 	// Cloudflare Realtime SFU may renumber a=extmap IDs to 1..4 on a=inactive video sections,
 	// violating RFC 8285 and colliding with active BUNDLE MIDs in Chromium.
 	const lineEnding = sdp.includes('\r\n') ? '\r\n' : '\n';
@@ -67,10 +67,12 @@ export function waitForCallsIceGathering(peer: RTCPeerConnection, signal?: Abort
 	const hasTurn = iceServers.some(server => (Array.isArray(server.urls) ? server.urls : [server.urls]).some(url => /^turns?:/i.test(url)));
 	return new Promise<void>(resolve => {
 		let graceTimer: number | null = null;
+		let fallbackGraceTimer: number | null = null;
 		let maxTimer = 0;
 		const finish = () => {
 			window.clearTimeout(maxTimer);
 			if (graceTimer != null) window.clearTimeout(graceTimer);
+			if (fallbackGraceTimer != null) window.clearTimeout(fallbackGraceTimer);
 			peer.removeEventListener('icegatheringstatechange', onState);
 			peer.removeEventListener('icecandidate', onCandidate);
 			signal?.removeEventListener('abort', finish);
@@ -82,9 +84,11 @@ export function waitForCallsIceGathering(peer: RTCPeerConnection, signal?: Abort
 				finish();
 				return;
 			}
-			// When TURN is configured, avoid cutting off before a relay candidate arrives on slower/mobile networks.
+			// When TURN is configured, wait briefly for a relay candidate, but fall back after srflx so unreachable TURN does not stall 4s.
 			const isRelay = event.candidate.type === 'relay' || /\btyp relay\b/.test(event.candidate.candidate);
+			const isSrflx = event.candidate.type === 'srflx' || /\btyp srflx\b/.test(event.candidate.candidate);
 			if ((!hasTurn || isRelay) && graceTimer == null) graceTimer = window.setTimeout(finish, 500);
+			else if (hasTurn && isSrflx && fallbackGraceTimer == null) fallbackGraceTimer = window.setTimeout(finish, 1_500);
 		};
 		maxTimer = window.setTimeout(finish, hasTurn ? 4_000 : 2_500);
 		peer.addEventListener('icegatheringstatechange', onState);

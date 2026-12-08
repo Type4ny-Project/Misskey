@@ -261,13 +261,16 @@ export class CallsMediaService {
 			connection = await this.liveConnectionService.heartbeat(participant.id, connectionId, generation);
 		} catch (error) {
 			if (!(error instanceof StaleCallsConnectionError)) throw error;
-			const room = await this.roomService.getRoom(roomId);
-			const current = await this.liveConnectionService.get(participant.id);
-			if (current != null) {
-				if (current.connectionId !== connectionId) await this.eventService.publish(roomId, room.revision, 'revoked', { participantId: participant.id, reason: 'replaced', connectionId, generation });
-			} else {
-				await this.revocationService.revokeLostGeneration(participant, generation, room.revision, connectionId);
-			}
+			// Serialize stale-generation recovery with createSession so a concurrent reconnect's TURN credentials are never revoked.
+			await this.liveConnectionService.withRoomLock(roomId, async () => {
+				const room = await this.roomService.getRoom(roomId);
+				const current = await this.liveConnectionService.get(participant.id);
+				if (current != null) {
+					if (current.connectionId !== connectionId) await this.eventService.publish(roomId, room.revision, 'revoked', { participantId: participant.id, reason: 'replaced', connectionId, generation });
+				} else {
+					await this.revocationService.revokeLostGeneration(participant, generation, room.revision, connectionId);
+				}
+			});
 			throw error;
 		}
 		if (participant.role === 'host') await this.liveConnectionService.touchHost(roomId);

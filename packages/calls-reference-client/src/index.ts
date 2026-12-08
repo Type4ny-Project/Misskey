@@ -91,19 +91,21 @@ export class CallsReferenceClient {
 			await this.waitForIceGathering(peer);
 			await this.ensureCredential(roomId);
 			const published = await this.api.request('calls/media/tracks/publish', {
-				roomId, participantId: this.participantId, connectionId: this.connectionId, generation: this.generation,
-				operationId: crypto.randomUUID(),
-				mediaCredential: this.mediaCredential, mid: transceiver.mid ?? '0',
+				...this.mediaParams(roomId), mid: transceiver.mid ?? '0',
 				sessionDescription: { type: 'offer', sdp: peer.localDescription?.sdp ?? offer.sdp ?? '' },
 			});
 			await this.applyNegotiation(roomId, published.negotiation);
 			await this.ensureCredential(roomId);
-			await this.api.request('calls/media/tracks/activate', {
-				roomId, participantId: this.participantId, connectionId: this.connectionId, generation: this.generation,
-				operationId: crypto.randomUUID(), mediaCredential: this.mediaCredential, publicationId: published.publicationId,
-			});
+			await this.api.request('calls/media/tracks/activate', { ...this.mediaParams(roomId), publicationId: published.publicationId });
 		}
 		await this.reconcile(roomId);
+	}
+
+	private mediaParams(roomId: string) {
+		return {
+			roomId, participantId: this.participantId!, connectionId: this.connectionId, generation: this.generation,
+			operationId: crypto.randomUUID(), mediaCredential: this.mediaCredential,
+		};
 	}
 
 	private async reconcile(roomId: string): Promise<void> {
@@ -115,21 +117,14 @@ export class CallsReferenceClient {
 		const publicationIds = remotePublications.filter(publication => !this.subscriptions.has(publication.id)).map(publication => publication.id);
 		if (publicationIds.length === 0) return;
 		await this.ensureCredential(roomId);
-		const negotiation = await this.api.request('calls/media/tracks/subscribe', {
-			roomId, participantId: this.participantId, connectionId: this.connectionId, generation: this.generation,
-			operationId: crypto.randomUUID(),
-			mediaCredential: this.mediaCredential, publicationIds,
-		});
+		const negotiation = await this.api.request('calls/media/tracks/subscribe', { ...this.mediaParams(roomId), publicationIds });
 		await this.applyNegotiation(roomId, negotiation);
 		for (const subscription of negotiation.subscriptions) this.subscriptions.add(subscription.publicationId);
 	}
 
 	private async ensureCredential(roomId: string): Promise<void> {
 		if (Date.now() < this.credentialExpiresAt - 10_000 || this.participantId == null) return;
-		const refreshed = await this.api.request('calls/media/credential/refresh', {
-			roomId, participantId: this.participantId, connectionId: this.connectionId, generation: this.generation,
-			operationId: crypto.randomUUID(), mediaCredential: this.mediaCredential,
-		});
+		const refreshed = await this.api.request('calls/media/credential/refresh', this.mediaParams(roomId));
 		this.mediaCredential = refreshed.mediaCredential;
 		this.credentialExpiresAt = Date.parse(refreshed.credentialExpiresAt);
 	}
@@ -151,9 +146,7 @@ export class CallsReferenceClient {
 			await this.waitForIceGathering(peer);
 			await this.ensureCredential(roomId);
 			const result = await this.api.request('calls/media/renegotiate', {
-				roomId, participantId: this.participantId, connectionId: this.connectionId, generation: this.generation,
-				operationId: crypto.randomUUID(),
-				mediaCredential: this.mediaCredential,
+				...this.mediaParams(roomId),
 				sessionDescription: { type: 'answer', sdp: peer.localDescription?.sdp ?? answer.sdp ?? '' },
 			});
 			if (result.sessionDescription != null) await this.applyNegotiation(roomId, result, depth + 1);
@@ -203,7 +196,10 @@ export class CallsReferenceClient {
 		if (this.heartbeatTimer != null) clearInterval(this.heartbeatTimer);
 		this.heartbeatTimer = null;
 		this.closeMedia();
-		await this.api.request('calls/rooms/leave', { roomId });
+		await this.api.request('calls/rooms/leave', {
+			roomId,
+			...(this.generation > 0 ? { connectionId: this.connectionId, generation: this.generation } : {}),
+		});
 	}
 
 	private closeMedia(stopMicrophone = true): void {

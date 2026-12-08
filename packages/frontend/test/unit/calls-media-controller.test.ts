@@ -1328,41 +1328,18 @@ describe('CallsMediaController', () => {
 		expect(transceiver.stop).not.toHaveBeenCalled();
 	});
 
-	test('retries remote subscription with backoff when SFU returns an empty subscription list (e.g. publisher ICE not yet connected)', async () => {
-		vi.useFakeTimers();
-		try {
-			const remoteTrack = { kind: 'audio', enabled: true, readyState: 'live', stop: vi.fn(), addEventListener: vi.fn() } as unknown as MediaStreamTrack;
-			installBrowserMedia(vi.fn());
-			let subscribeCalls = 0;
-			const onRemoteTrack = vi.fn();
-			apiMock.mockImplementation(async (endpoint: string) => {
-				if (endpoint === 'calls/media/turn-credentials') return null;
-				if (endpoint === 'calls/media/session/create') return { participantId: 'listener-a', generation: 1, canPublish: false, mediaCredential: 'credential', credentialExpiresAt: new Date(Date.now() + 600_000).toISOString() };
-				if (endpoint === 'calls/media/reconcile') return { roomRevision: 1, publications: [{ id: 'pub-remote', participantId: 'speaker-b', mediaKind: 'audio', mediaSource: 'microphone' }] };
-				if (endpoint === 'calls/media/tracks/subscribe') {
-					subscribeCalls += 1;
-					if (subscribeCalls === 1) {
-						return { requiresImmediateRenegotiation: false, sessionDescription: null, subscriptions: [] };
-					}
-					const peer = FakePeerConnection.instances[0]!;
-					peer.transceivers.push({ mid: '0', direction: 'recvonly', receiver: { track: remoteTrack }, sender: { track: null, replaceTrack: vi.fn() }, stop: vi.fn() } as unknown as FakePeerConnection['transceivers'][number]);
-					return { requiresImmediateRenegotiation: true, sessionDescription: { type: 'offer', sdp: 'offer' }, subscriptions: [{ publicationId: 'pub-remote', mid: '0' }] };
-				}
-				if (endpoint === 'calls/media/renegotiate') return { requiresImmediateRenegotiation: false, sessionDescription: null };
-				throw new Error(`unexpected endpoint: ${endpoint}`);
-			});
-			const controller = new CallsMediaController({ roomId: 'room-a', role: 'listener', onRemoteTrack });
-			await controller.connect();
-			expect(subscribeCalls).toBe(1);
-			expect(onRemoteTrack).not.toHaveBeenCalled();
-
-			await vi.advanceTimersByTimeAsync(500);
-			expect(subscribeCalls).toBe(2);
-			expect(onRemoteTrack).toHaveBeenCalledWith(remoteTrack, expect.objectContaining({ id: 'pub-remote' }));
-			await controller.close();
-		} finally {
-			vi.useRealTimers();
-		}
+	test('activates a published track only after applying the remote answer and connecting', async () => {
+		const order: string[] = [];
+		installBrowserMedia(vi.fn().mockResolvedValue(stream(makeTrack('audio'))));
+		const baseImpl = apiMock.getMockImplementation()!;
+		apiMock.mockImplementation(async (endpoint: string, body: unknown) => {
+			if (endpoint === 'calls/media/tracks/publish' || endpoint === 'calls/media/tracks/activate') order.push(endpoint);
+			return baseImpl(endpoint, body);
+		});
+		const controller = new CallsMediaController({ roomId: 'room-a', role: 'speaker' });
+		await controller.connect();
+		expect(order).toEqual(['calls/media/tracks/publish', 'calls/media/tracks/activate']);
+		await controller.close();
 	});
 
 	test('detaches microphone transceiver when server hard-stops publication so next unmute republishes cleanly', async () => {

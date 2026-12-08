@@ -33,7 +33,7 @@ function createConnectionFixture(role: 'host' | 'listener') {
 	const update = vi.fn();
 	const execute = vi.fn(async () => ({ affected: 1, raw: [{ ...room, state: 'ended', revision: 2 }] }));
 	const queryBuilder = { update: () => queryBuilder, set: () => queryBuilder, where: () => queryBuilder, returning: () => queryBuilder, execute };
-	const live = { removeHostDeadline: vi.fn(), clear: vi.fn().mockResolvedValue(true), isReconnectTokenConsumed: vi.fn().mockResolvedValue(false), get: vi.fn().mockResolvedValue({ connectionId: 'new-device', generation: 2 }), withRoomLock: async (_roomId: string, callback: () => Promise<unknown>) => callback() };
+	const live = { removeHostDeadline: vi.fn(), expiredParticipants: vi.fn().mockResolvedValue([]), removeParticipantDeadline: vi.fn(), clear: vi.fn().mockResolvedValue(true), isReconnectTokenConsumed: vi.fn().mockResolvedValue(false), get: vi.fn().mockResolvedValue({ connectionId: 'new-device', generation: 2 }), withRoomLock: async (_roomId: string, callback: () => Promise<unknown>) => callback() };
 	const revokeRoom = vi.fn();
 	const revokeParticipant = vi.fn();
 	const revokeDisconnectedGeneration = vi.fn().mockResolvedValue({ participantId: 'participant-a', generation: 2 });
@@ -43,8 +43,8 @@ function createConnectionFixture(role: 'host' | 'listener') {
 		{ findOneBy: async () => participant, update } as never,
 		{} as never, {} as never, {} as never, {} as never, {} as never,
 		{ isModerator: async () => false, getUserPolicies: async () => ({ ...DEFAULT_POLICIES }) } as never, live as never,
-		{ publish: vi.fn(), publishRoomsList: vi.fn() } as never,
-		{ revokeRoom, revokeParticipant, revokeDisconnectedGeneration, closeGeneration: vi.fn() } as never, { lifecycle: vi.fn() } as never,
+		{ publish: vi.fn(), publishRoomsList: vi.fn(), clearSpeaking: vi.fn() } as never,
+		{ revokeRoom, revokeParticipant, revokeDisconnectedGeneration, closeGeneration: vi.fn(), stopParticipantMicrophone: vi.fn() } as never, { lifecycle: vi.fn() } as never,
 	);
 	return { service, room, live, update, execute, revokeRoom, revokeParticipant, revokeDisconnectedGeneration };
 }
@@ -400,15 +400,16 @@ function createModerationFixture() {
 	const clearSpeaking = vi.fn();
 	const config = { cloudflareRealtime: { enabled: true } } as Config;
 	const isModerator = vi.fn().mockResolvedValue(false);
+	const stopParticipantMicrophone = vi.fn();
 	const service = new CallsRoomService(
 		config,
 		{ findOneBy: async () => room, createQueryBuilder: () => queryBuilder } as never,
 		{ findOneBy: async () => participant, findOneByOrFail: async () => participant, findBy: async () => [], existsBy, update } as never,
 		{ insert: insertLog } as never, {} as never, {} as never, {} as never,
 		{ gen: () => 'log-a' } as never, { isModerator, getUserPolicies: async () => ({ ...DEFAULT_POLICIES }) } as never,
-		{ withRoomLock: async (_roomId: string, callback: () => Promise<unknown>) => callback() } as never, { publish, publishRoomsList, clearSpeaking } as never, { revokeParticipant, stopParticipantVideo } as never, { lifecycle: vi.fn() } as never,
+		{ withRoomLock: async (_roomId: string, callback: () => Promise<unknown>) => callback() } as never, { publish, publishRoomsList, clearSpeaking } as never, { revokeParticipant, stopParticipantVideo, stopParticipantMicrophone } as never, { lifecycle: vi.fn() } as never,
 	);
-	return { service, config, isModerator, room, participant, existsBy, update, set, execute, revokeParticipant, stopParticipantVideo, insertLog, publish, publishRoomsList, clearSpeaking };
+	return { service, config, isModerator, room, participant, existsBy, update, set, execute, revokeParticipant, stopParticipantVideo, stopParticipantMicrophone, insertLog, publish, publishRoomsList, clearSpeaking };
 }
 
 describe('Calls room titles', () => {

@@ -33,19 +33,8 @@ export class CallsMicrophoneManager {
 
 	constructor(private callbacks: CallsMicrophoneCallbacks = {}) {}
 
-	public get handle(): CallsMicrophoneHandle | null {
-		return this.current;
-	}
-
-	public get outputTrack(): MediaStreamTrack | null {
-		return this.current?.outputTrack ?? null;
-	}
-
-	public get isLive(): boolean {
-		return this.current != null
-			&& this.current.rawTrack.readyState === 'live'
-			&& this.current.outputTrack.readyState === 'live';
-	}
+	public get handle(): CallsMicrophoneHandle | null { return this.current; }
+	public get outputTrack(): MediaStreamTrack | null { return this.current?.outputTrack ?? null; }
 
 	public cancelAcquisition(): void {
 		const cancel = this.cancelPending;
@@ -55,22 +44,17 @@ export class CallsMicrophoneManager {
 
 	public setMutedLocally(muted: boolean): void {
 		this.muted = muted;
-		if (muted) {
-			// Release the physical microphone while muted so OS mic indicators turn off and battery is preserved.
-			this.stop();
-		} else if (this.current != null) {
-			this.current.rawTrack.enabled = true;
-			this.current.outputTrack.enabled = true;
-			this.current.processing?.setMuted(false);
-		}
+		// Release the physical microphone while muted so OS mic indicators turn off and battery is preserved.
+		if (muted) this.stop();
 	}
 
 	public acquireSilenceTrack(): MediaStreamTrack | null {
-		if (this.silence != null && this.silence.track.readyState === 'live') return this.silence.track;
+		if (this.silence?.track.readyState === 'live') return this.silence.track;
 		this.releaseSilenceTrack();
 		if (typeof AudioContext !== 'function') return null;
+		let context: AudioContext | null = null;
 		try {
-			const context = new AudioContext();
+			context = new AudioContext();
 			if (typeof context.createMediaStreamDestination !== 'function' || typeof context.createConstantSource !== 'function') {
 				void context.close().catch(() => undefined);
 				return null;
@@ -90,6 +74,7 @@ export class CallsMicrophoneManager {
 			this.silence = { context, source, track };
 			return track;
 		} catch {
+			void context?.close().catch(() => undefined);
 			return null;
 		}
 	}
@@ -120,13 +105,10 @@ export class CallsMicrophoneManager {
 			rawTrack.stop();
 			throw new DOMException('Microphone acquisition cancelled', 'AbortError');
 		}
-		rawTrack.enabled = !this.muted;
+		rawTrack.enabled = true;
 
 		const abort = new AbortController();
-		const cancelProcessing = () => {
-			rawTrack.stop();
-			abort.abort();
-		};
+		const cancelProcessing = () => { rawTrack.stop(); abort.abort(); };
 		this.cancelPending = cancelProcessing;
 		let processing: CallsNoiseSuppression | null = null;
 		try {
@@ -144,9 +126,7 @@ export class CallsMicrophoneManager {
 					inputSensitivity: this.inputSensitivity,
 					inputVolume: this.inputVolume,
 					onLevel: (level, transmitting) => {
-						if (this.current?.rawTrack === rawTrack) {
-							this.callbacks.onInputLevel?.(this.muted ? -100 : level, transmitting && !this.muted);
-						}
+						if (this.current?.rawTrack === rawTrack) this.callbacks.onInputLevel?.(this.muted ? -100 : level, transmitting && !this.muted);
 					},
 				},
 			);
@@ -185,9 +165,7 @@ export class CallsMicrophoneManager {
 
 	public async restore(handle: CallsMicrophoneHandle | null): Promise<void> {
 		this.current = handle;
-		if (handle != null) {
-			await handle.processing?.setEnabled(this.noiseSuppression === 'rnnoise');
-		}
+		await handle?.processing?.setEnabled(this.noiseSuppression === 'rnnoise');
 		this.callbacks.onTrackChanged?.(handle?.outputTrack ?? null);
 	}
 
@@ -205,10 +183,7 @@ export class CallsMicrophoneManager {
 	}
 
 	public async setNoiseSuppression(mode: CallsNoiseSuppressionMode): Promise<void> {
-		if (this.current == null) {
-			this.noiseSuppression = mode;
-			return;
-		}
+		if (this.current == null) { this.noiseSuppression = mode; return; }
 		if (this.noiseSuppression === mode) return;
 		if (mode === 'rnnoise' && this.current.processing == null) throw new Error('RNNoise is unavailable');
 		const previous = this.noiseSuppression;
@@ -223,9 +198,7 @@ export class CallsMicrophoneManager {
 	}
 
 	public async setAutoGainControl(enabled: boolean): Promise<void> {
-		if (this.current != null) {
-			await this.current.rawTrack.applyConstraints({ autoGainControl: enabled, noiseSuppression: this.noiseSuppression === 'webrtc' });
-		}
+		await this.current?.rawTrack.applyConstraints({ autoGainControl: enabled, noiseSuppression: this.noiseSuppression === 'webrtc' });
 		this.autoGainControl = enabled;
 	}
 
@@ -255,30 +228,12 @@ export class CallsMicrophoneManager {
 				window.clearTimeout(timeout);
 				if (this.cancelPending === cancel) this.cancelPending = null;
 			};
-			const cancel = () => {
-				finish();
-				reject(new DOMException('Microphone acquisition cancelled', 'AbortError'));
-			};
-			const timeout = window.setTimeout(() => {
-				finish();
-				reject(new DOMException('Microphone permission is still pending', 'TimeoutError'));
-			}, 30_000);
+			const cancel = () => { finish(); reject(new DOMException('Microphone acquisition cancelled', 'AbortError')); };
+			const timeout = window.setTimeout(() => { finish(); reject(new DOMException('Microphone permission is still pending', 'TimeoutError')); }, 30_000);
 			this.cancelPending = cancel;
 			void request.then(
-				value => {
-					if (!pending) {
-						value.getTracks().forEach(track => track.stop());
-					} else {
-						finish();
-						resolve(value);
-					}
-				},
-				error => {
-					if (pending) {
-						finish();
-						reject(error);
-					}
-				},
+				value => { if (!pending) value.getTracks().forEach(track => track.stop()); else { finish(); resolve(value); } },
+				error => { if (pending) { finish(); reject(error); } },
 			);
 		});
 	}

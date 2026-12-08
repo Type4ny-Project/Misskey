@@ -112,14 +112,14 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 					await this.callsLiveConnectionService.removeHostDeadline(roomId);
 					return null;
 				}
-				const now = new Date();
-				const result = await this.callsRoomsRepository.createQueryBuilder().update()
-					.set({ state: 'ended', endedAt: now, updatedAt: now, revision: () => '"revision" + 1' })
-					.where('id = :roomId AND state = :state AND revision = :revision', { roomId, state: 'open', revision: room.revision })
-					.returning('*').execute();
-				if (result.affected !== 1) return null;
-				await this.callsLiveConnectionService.removeHostDeadline(roomId);
-				return result.raw[0] as MiCallsRoom;
+				try {
+					const endedRoom = await this.updateRoomWithRevision(roomId, room.revision, { state: 'ended', endedAt: new Date() }, 'open');
+					await this.callsLiveConnectionService.removeHostDeadline(roomId);
+					return endedRoom;
+				} catch (error) {
+					if (error instanceof CallsRoomError && error.code === 'stale-revision') return null;
+					throw error;
+				}
 			});
 			if (ended == null) continue;
 			await this.callsEventService.publish(roomId, ended.revision, 'lifecycle', { state: 'ended', reason: 'host-timeout' });
@@ -130,23 +130,23 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 	}
 
 	public async evictExpiredParticipants(): Promise<void> {
-		for (const participantId of await this.callsLiveConnectionService.expiredParticipants?.() ?? []) {
+		for (const participantId of await this.callsLiveConnectionService.expiredParticipants()) {
 			const candidate = await this.callsParticipantsRepository.findOneBy({ id: participantId });
 			if (candidate == null || candidate.state !== 'active') {
-				await this.callsLiveConnectionService.removeParticipantDeadline?.(participantId);
+				await this.callsLiveConnectionService.removeParticipantDeadline(participantId);
 				continue;
 			}
 			const evicted = await this.callsLiveConnectionService.withRoomLock(candidate.roomId, async () => {
 				if (await this.callsLiveConnectionService.get(participantId) != null) return null;
 				const active = await this.callsParticipantsRepository.findOneBy({ id: participantId, state: 'active' });
 				if (active == null) {
-					await this.callsLiveConnectionService.removeParticipantDeadline?.(participantId);
+					await this.callsLiveConnectionService.removeParticipantDeadline(participantId);
 					return null;
 				}
 				const now = new Date();
 				await this.callsParticipantsRepository.update(active.id, { state: 'left', leftAt: now, updatedAt: now });
 				const revision = await this.bumpRevision(active.roomId);
-				await this.callsLiveConnectionService.removeParticipantDeadline?.(participantId);
+				await this.callsLiveConnectionService.removeParticipantDeadline(participantId);
 				return { participant: active, revision };
 			});
 			if (evicted == null) continue;
@@ -555,7 +555,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 			await this.callsEventService.publish(roomId, revision, 'speakerRequest', { participantId: participant.id, requested: false });
 		}
 		if (role === 'listener') {
-			await this.callsEventService.clearSpeaking?.(roomId, revision, participant.id);
+			await this.callsEventService.clearSpeaking(roomId, revision, participant.id);
 			await this.callsMediaRevocationService.revokeParticipant(updated, revision, 'moderation');
 		}
 		this.callsTelemetryService.lifecycle({ action: `participant-${role}`, roomId, participantId: participant.id, reason: 'moderation' });
@@ -598,7 +598,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		const revision = await this.bumpRevision(roomId);
 		await this.logModeration({ roomId, actorUserId: user.id, targetParticipantId: participant.id, action: isMuted ? 'mute' : 'unmute', previousRole: participant.role, nextRole: participant.role, roomRevision: revision, createdAt: now });
 		await this.callsEventService.publish(roomId, revision, 'mute', { participantId: participant.id, isMuted });
-		if (isMuted) await this.callsEventService.clearSpeaking?.(roomId, revision, participant.id);
+		if (isMuted) await this.callsEventService.clearSpeaking(roomId, revision, participant.id);
 		this.callsTelemetryService.lifecycle({ action: isMuted ? 'participant-muted' : 'participant-unmuted', roomId, participantId: participant.id });
 	}
 
@@ -609,20 +609,17 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		await this.assertCanModerateParticipants(actor, room);
 		const participant = await this.callsParticipantsRepository.findOneBy({ id: participantId, roomId, state: 'active' });
 		if (participant == null || participant.role !== 'speaker') throw new CallsRoomError('participant-not-found');
-		if (participant.isMuted) {
-			await this.callsEventService.publish(roomId, room.revision, 'mute', { participantId: participant.id, isMuted: true });
-			await this.callsEventService.clearSpeaking?.(roomId, room.revision, participant.id);
-			await this.callsMediaRevocationService.stopParticipantMicrophone?.(participant, room.revision);
-			return;
+		let revision = room.revision;
+		if (!participant.isMuted) {
+			revision = await this.bumpExpectedRevision(roomId, expectedRevision, 'open');
+			const now = new Date();
+			await this.callsParticipantsRepository.update(participant.id, { isMuted: true, updatedAt: now });
+			await this.logModeration({ roomId, actorUserId: actor.id, targetParticipantId: participant.id, action: 'mute', previousRole: participant.role, nextRole: participant.role, roomRevision: revision, createdAt: now });
+			this.callsTelemetryService.lifecycle({ action: 'participant-muted', roomId, participantId: participant.id, reason: 'moderation' });
 		}
-		const revision = await this.bumpExpectedRevision(roomId, expectedRevision, 'open');
-		const now = new Date();
-		await this.callsParticipantsRepository.update(participant.id, { isMuted: true, updatedAt: now });
-		await this.logModeration({ roomId, actorUserId: actor.id, targetParticipantId: participant.id, action: 'mute', previousRole: participant.role, nextRole: participant.role, roomRevision: revision, createdAt: now });
 		await this.callsEventService.publish(roomId, revision, 'mute', { participantId: participant.id, isMuted: true });
-		await this.callsEventService.clearSpeaking?.(roomId, revision, participant.id);
-		await this.callsMediaRevocationService.stopParticipantMicrophone?.(participant, revision);
-		this.callsTelemetryService.lifecycle({ action: 'participant-muted', roomId, participantId: participant.id, reason: 'moderation' });
+		await this.callsEventService.clearSpeaking(roomId, revision, participant.id);
+		await this.callsMediaRevocationService.stopParticipantMicrophone(participant, revision);
 	}
 
 	@bindThis

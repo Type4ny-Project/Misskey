@@ -3,19 +3,20 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { computed, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 import type * as Misskey from 'misskey-js';
-import type { CallsMediaFailure, CallsMediaState, CallsRemotePublication, CallsVideoSource } from '@/utility/calls-media.js';
+import type { MenuItem } from '@/types/menu.js';
+import type { CallsMediaFailure, CallsMediaState, CallsRemotePublication, CallsVideoQuality, CallsVideoSource } from '@/utility/calls-media.js';
+import type { CallsNoiseSuppressionMode } from '@/utility/calls-noise-suppression.js';
 import { retainCallsRoomConnection } from '@/composables/use-calls-room.js';
 import { $i } from '@/i.js';
 import { i18n } from '@/i18n.js';
-import { alert, confirm, popup, toast } from '@/os.js';
+import { alert, confirm, popup, popupMenu, toast } from '@/os.js';
+import { prefer } from '@/preferences.js';
 import { misskeyApi } from '@/utility/misskey-api.js';
 import { CallsAudioOutput } from '@/utility/calls-audio-output.js';
-import { createCallsDeviceSettings } from '@/utility/calls-devices.js';
 import { CallsMediaController, captureCallsCamera } from '@/utility/calls-media.js';
 import { detectCallsMediaCapabilities, normalizeCallsMediaError } from '@/utility/calls-media-core.js';
-import { openCallsAudioSettingsDialog, openCallsDeviceMenu, openCallsScreenSettingsMenu } from '@/utility/calls-menus.js';
 import { createCallsParticipantVolumeManager } from '@/utility/calls-participant-volumes.js';
 import { createCallsReconnectManager } from '@/utility/calls-reconnect.js';
 import { callsScreenWindows, clearCallsScreenWindow, clearCallsScreenWindows, showCallsScreenWindow } from '@/utility/calls-screen-window.js';
@@ -46,6 +47,24 @@ const videoBusy = ref(false);
 const elapsedTime = ref<string | null>(null);
 const canShareScreen = typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
+const autoGainControl = ref(prefer.s.callsAutoGainControl);
+const noiseSuppression = ref<CallsNoiseSuppressionMode>(prefer.s.callsNoiseSuppression);
+const inputSensitivity = ref(prefer.s.callsInputSensitivity);
+const inputVolume = ref(prefer.s.callsInputVolume);
+const outputVolume = ref(prefer.s.callsOutputVolume);
+const selectedMicrophone = ref(prefer.s.callsMicrophone);
+const selectedCamera = ref(prefer.s.callsCamera);
+const selectedOutputDevice = ref(prefer.s.callsOutputDevice);
+const microphones = ref<MediaDeviceInfo[]>([]);
+const cameras = ref<MediaDeviceInfo[]>([]);
+const outputDevices = shallowRef<MediaDeviceInfo[]>([]);
+const audioSettingsBusy = ref(false);
+const videoQuality = ref<Record<CallsVideoSource, CallsVideoQuality>>({
+	camera: { height: 720, frameRate: 30 },
+	screen: { height: 1080, frameRate: 30 },
+});
+const supportsOutputDevice = typeof HTMLMediaElement.prototype.setSinkId === 'function';
+
 let audioOutput: CallsAudioOutput | null = null;
 let audioPlayback = Promise.resolve();
 const remoteAudio = new Map<string, { participantId: string; track: MediaStreamTrack; screenPublicationId?: string }>();
@@ -55,7 +74,6 @@ let sessionGeneration = 0;
 let sessionSoundActive = false;
 let cancelingSpeakerRequest = false;
 let pendingLocalMute: boolean | null = null;
-let reconcileRetryTimer: number | null = null;
 let cancelCameraPreview: (() => void) | null = null;
 
 const reconnect = createCallsReconnectManager();
@@ -72,19 +90,6 @@ const canSpeak = computed(() => $i?.policies.canJoinCalls === true && $i.policie
 const isSpeaker = computed(() => myParticipant.value?.role === 'host' || myParticipant.value?.role === 'speaker');
 const canPublishVideo = computed(() => isSpeaker.value && $i?.policies.canJoinCalls === true && $i.policies.canPublishCallsVideo === true);
 const canShareScreenMedia = computed(() => isSpeaker.value && $i?.policies.canJoinCalls === true && $i.policies.canShareCallsScreen === true);
-
-const devices = createCallsDeviceSettings({
-	getMedia: () => media.value,
-	getAudioOutput: () => audioOutput,
-	hasLocalCamera: () => localVideos.value.has('camera'),
-	isSpeaker: () => isSpeaker.value,
-	isJoining: () => joining.value,
-	isVideoBusy: () => videoBusy.value,
-	setVideoBusy: busy => { videoBusy.value = busy; },
-	canPublishVideo: () => canPublishVideo.value,
-	canShareScreen: () => canShareScreenMedia.value,
-	onOutputVolumeChange: applyParticipantVolumes,
-});
 
 const videos = computed(() => [
 	...[...localVideos.value].map(([id, stream]) => ({ id: `local-${id}`, participantId: myParticipant.value?.id ?? '', source: id === 'camera' ? 'camera' as const : 'screen' as const, stream, local: true })),
@@ -107,39 +112,6 @@ const controls = computed(() => ({
 	speakerRequestEnabled: canSpeak.value && room.value?.mode === 'stage',
 	speakerRequested: myParticipant.value?.speakerRequestedAt != null,
 }));
-
-function clearReconcileRetry(): void {
-	if (reconcileRetryTimer != null) {
-		window.clearTimeout(reconcileRetryTimer);
-		reconcileRetryTimer = null;
-	}
-}
-
-function scheduleMediaReconcile(retry = true): void {
-	const controller = media.value;
-	if (controller == null) return;
-	void controller.reconcile().catch(error => {
-		if (media.value !== controller) return;
-		if (retry) {
-			clearReconcileRetry();
-			reconcileRetryTimer = window.setTimeout(() => {
-				reconcileRetryTimer = null;
-				scheduleMediaReconcile(false);
-			}, 1_000);
-			return;
-		}
-		console.error('[Calls] Media reconciliation failed', error);
-		toast(i18n.ts._calls.mediaFailed);
-	});
-}
-
-function clearPendingLocalMute(): void {
-	pendingLocalMute = null;
-}
-
-function trackPendingLocalMute(nextMuted: boolean): void {
-	pendingLocalMute = nextMuted;
-}
 
 function resetInputMeter(): void {
 	inputLevel.value = -100;
@@ -174,7 +146,7 @@ function setScreenVolume(publicationId: string, volume: number): void {
 }
 
 function applyParticipantVolumes(): void {
-	const output = devices.outputVolume.value / 100;
+	const output = outputVolume.value / 100;
 	for (const [id, { participantId, screenPublicationId }] of remoteAudio) {
 		if (screenPublicationId != null) {
 			audioOutput?.setVolume(id, output * (getScreenVolume(screenPublicationId) / 100));
@@ -196,8 +168,8 @@ function startAudioPlayback(): void {
 	// Safari needs both play() and resume() within the join gesture, before network awaits.
 	audioPlayback = Promise.all([
 		output.play(),
-		devices.supportsOutputDevice
-			? output.setSinkId(devices.selectedOutputDevice.value).catch(error => {
+		supportsOutputDevice
+			? output.setSinkId(selectedOutputDevice.value).catch(error => {
 				console.warn('[Calls] Saved output device unavailable; using default output', error);
 			})
 			: undefined,
@@ -256,7 +228,7 @@ async function connectMedia(generation: number, previousConnection?: { connectio
 			mediaReady.value = true;
 			void announceMediaReady(controller, generation);
 		},
-		onNoiseSuppressionChanged: mode => { if (isCurrent(controller)) devices.noiseSuppression.value = mode; },
+		onNoiseSuppressionChanged: mode => { if (isCurrent(controller)) noiseSuppression.value = mode; },
 		onInputLevel: (level, transmitting) => { if (isCurrent(controller)) { inputLevel.value = level; inputTransmitting.value = transmitting; } },
 		onLocalTrack: (_source, track, id) => {
 			if (!isCurrent(controller)) return;
@@ -273,8 +245,11 @@ async function connectMedia(generation: number, previousConnection?: { connectio
 	});
 	media.value = controller;
 	await controller.setMuted(muted.value);
-	await devices.applyToController(controller);
-	await controller.connect(devices.selectedMicrophone.value || undefined);
+	await controller.setAutoGainControl(autoGainControl.value);
+	await controller.setNoiseSuppression(noiseSuppression.value);
+	controller.setInputSensitivity(inputSensitivity.value);
+	controller.setInputVolume(inputVolume.value);
+	await controller.connect(selectedMicrophone.value || undefined);
 	if (!isCurrent(controller)) {
 		await controller.close().catch(() => undefined);
 		return;
@@ -282,12 +257,12 @@ async function connectMedia(generation: number, previousConnection?: { connectio
 	if (participant.role !== 'listener' && controller.localTrack === null) {
 		muted.value = true;
 		if (!participant.isMuted) {
-			trackPendingLocalMute(true);
+			pendingLocalMute = true;
 			connection.value?.setMuted(true);
 		}
 	}
 	await controller.setMuted(muted.value);
-	if (participant.role !== 'listener') await devices.loadDevices();
+	if (participant.role !== 'listener') await loadDevices();
 }
 
 async function clearSession(): Promise<void> {
@@ -307,8 +282,7 @@ async function clearSession(): Promise<void> {
 	mediaState.value = 'idle';
 	resetInputMeter();
 	mediaFailure.value = null;
-	clearPendingLocalMute();
-	clearReconcileRetry();
+	pendingLocalMute = null;
 	muted.value = false;
 	muteBusy.value = false;
 	videoBusy.value = false;
@@ -324,13 +298,23 @@ async function clearSession(): Promise<void> {
 	await Promise.all([controller?.close().catch(() => undefined), closingOutput]);
 }
 
+function reconcileMedia(): void {
+	const controller = media.value;
+	if (controller == null) return;
+	void controller.reconcile().catch(error => {
+		if (media.value !== controller) return;
+		console.error('[Calls] Media reconciliation failed', error);
+		toast(i18n.ts._calls.mediaFailed);
+	});
+}
+
 function attachConnection(roomId: string): CallsRoomConnection {
 	disposeConnection();
 	const next = retainCallsRoomConnection(roomId);
 	connection.value = next;
 	removeTrackListener = next.onTrackChange(event => {
 		if (event != null && !event.available) media.value?.handlePublicationClosed(event.publicationId);
-		scheduleMediaReconcile();
+		reconcileMedia();
 	});
 	removeRevokedListener = next.onRevoked(event => {
 		const identity = media.value?.connectionIdentity;
@@ -403,7 +387,7 @@ async function join(roomId: string, alreadyParticipant: boolean, reconnectToken?
 		sessionSoundActive = true;
 		replacedRoomId.value = null;
 		if (startMuted && myParticipant.value != null && myParticipant.value.role !== 'listener' && !myParticipant.value.isMuted && pendingLocalMute !== true) {
-			trackPendingLocalMute(true);
+			pendingLocalMute = true;
 			next.setMuted(true);
 		}
 		reconnect.dismiss();
@@ -420,7 +404,6 @@ async function join(roomId: string, alreadyParticipant: boolean, reconnectToken?
 async function reconnectMedia(): Promise<void> {
 	if (!isActive.value) return;
 	cancelCameraPreview?.();
-	clearReconcileRetry();
 	const generation = ++sessionGeneration;
 	const controller = media.value;
 	const identity = controller?.connectionIdentity ?? undefined;
@@ -465,7 +448,7 @@ async function toggleMute(): Promise<void> {
 	if (!isSpeaker.value || !canSpeak.value || joining.value || muteBusy.value || controller == null) return;
 	const nextMuted = !muted.value;
 	muteBusy.value = true;
-	trackPendingLocalMute(nextMuted);
+	pendingLocalMute = nextMuted;
 	try {
 		await controller.setMuted(nextMuted);
 		if (media.value !== controller) return;
@@ -476,7 +459,7 @@ async function toggleMute(): Promise<void> {
 		}
 		connection.value?.setMuted(nextMuted);
 	} catch (error) {
-		clearPendingLocalMute();
+		pendingLocalMute = null;
 		console.error('[Calls] Microphone unavailable', error);
 		if (media.value === controller) await alert({ type: 'error', text: i18n.ts._calls.mediaFailed });
 	} finally {
@@ -497,8 +480,9 @@ async function cancelSpeakerRequest(): Promise<void> {
 	try {
 		await misskeyApi('calls/rooms/cancel-speaker-request', { roomId: currentRoomId.value });
 		await connection.value?.refresh();
+		await nextTick();
 	} finally {
-		window.setTimeout(() => { cancelingSpeakerRequest = false; });
+		cancelingSpeakerRequest = false;
 	}
 }
 
@@ -511,8 +495,8 @@ async function toggleVideo(source: CallsVideoSource, addScreen = false, videoId?
 	try {
 		if (!addScreen && active) await controller.stopVideo(source, videoId);
 		else if (source === 'camera') await startCameraWithPreview(controller);
-		else await controller.startVideo(source, undefined, devices.videoQuality.value[source]);
-		await devices.loadDevices();
+		else await controller.startVideo(source, undefined, videoQuality.value[source]);
+		await loadDevices();
 	} catch (error) {
 		console.error(`[Calls] ${source} start/stop failed`, error);
 		if (controller !== media.value) return;
@@ -528,7 +512,7 @@ async function toggleVideo(source: CallsVideoSource, addScreen = false, videoId?
 }
 
 async function startCameraWithPreview(controller: CallsMediaController): Promise<void> {
-	const stream = await captureCallsCamera(devices.selectedCamera.value || undefined, devices.videoQuality.value.camera);
+	const stream = await captureCallsCamera(selectedCamera.value || undefined, videoQuality.value.camera);
 	let published = false;
 	try {
 		const { default: PreviewDialog } = await import('@/components/MkCallsCameraPreviewDialog.vue');
@@ -538,7 +522,7 @@ async function startCameraWithPreview(controller: CallsMediaController): Promise
 			cancelCameraPreview = () => { stream.getTracks().forEach(track => track.stop()); dispose(); resolve(false); };
 		});
 		if (!confirmed || media.value !== controller) return;
-		await controller.startVideo('camera', devices.selectedCamera.value || undefined, devices.videoQuality.value.camera, stream);
+		await controller.startVideo('camera', selectedCamera.value || undefined, videoQuality.value.camera, stream);
 		published = true;
 	} finally {
 		cancelCameraPreview = null;
@@ -546,50 +530,239 @@ async function startCameraWithPreview(controller: CallsMediaController): Promise
 	}
 }
 
+// --- Devices, audio settings & menus ---
+
+async function withSettingsLock(label: string, errorText: string, fn: () => Promise<void>, blocked = false): Promise<void> {
+	if (audioSettingsBusy.value || blocked) return;
+	audioSettingsBusy.value = true;
+	try {
+		await fn();
+	} catch (error) {
+		console.error(`[Calls] ${label} failed`, error);
+		await alert({ type: 'error', text: errorText });
+	} finally {
+		audioSettingsBusy.value = false;
+	}
+}
+
+function applySyncSetting(label: string, errorText: string, fn: () => void): void {
+	try {
+		fn();
+	} catch (error) {
+		console.error(`[Calls] ${label} failed`, error);
+		void alert({ type: 'error', text: errorText });
+	}
+}
+
+async function loadDevices(): Promise<void> {
+	if (navigator.mediaDevices?.enumerateDevices == null) return;
+	const list = await navigator.mediaDevices.enumerateDevices();
+	microphones.value = list.filter(device => device.kind === 'audioinput');
+	cameras.value = list.filter(device => device.kind === 'videoinput');
+	outputDevices.value = list.filter(device => device.kind === 'audiooutput');
+	for (const [available, selected] of [[microphones.value, selectedMicrophone], [cameras.value, selectedCamera], [outputDevices.value, selectedOutputDevice]] as const) {
+		if (available.some(device => device.deviceId !== '') && !available.some(device => device.deviceId === selected.value)) selected.value = '';
+	}
+}
+
+function commitCamera(deviceId: string): void {
+	selectedCamera.value = deviceId;
+	prefer.commit('callsCamera', deviceId);
+}
+
+async function switchMicrophone(deviceId: string): Promise<void> {
+	if (isSpeaker.value && media.value != null) await media.value.switchMicrophone(deviceId || undefined);
+	selectedMicrophone.value = deviceId;
+	prefer.commit('callsMicrophone', deviceId);
+}
+
+async function switchCamera(deviceId: string): Promise<void> {
+	const controller = media.value;
+	if (controller == null) { commitCamera(deviceId); return; }
+	videoBusy.value = true;
+	try {
+		await controller.switchCamera(deviceId, videoQuality.value.camera);
+		commitCamera(deviceId);
+	} finally {
+		if (media.value === controller) videoBusy.value = false;
+	}
+}
+
+function refreshDevices(): Promise<void> {
+	return withSettingsLock('Device discovery', i18n.ts._calls.mediaFailed, async () => {
+		await loadDevices();
+		const stream = await navigator.mediaDevices.getUserMedia({ audio: microphones.value.length > 0, video: cameras.value.length > 0 });
+		stream.getTracks().forEach(track => track.stop());
+		await loadDevices();
+	});
+}
+
+function setDevice(kind: 'microphone' | 'camera' | 'output', deviceId: string): Promise<void> {
+	return withSettingsLock('Device change', i18n.ts._calls.mediaFailed, async () => {
+		if (kind === 'microphone') {
+			await switchMicrophone(deviceId);
+		} else if (kind === 'camera') {
+			if (localVideos.value.has('camera')) await media.value?.switchCamera(deviceId || undefined, videoQuality.value.camera);
+			commitCamera(deviceId);
+		} else {
+			if (!supportsOutputDevice) throw new Error('Audio output selection is unavailable');
+			await audioOutput?.setSinkId(deviceId);
+			selectedOutputDevice.value = deviceId;
+			prefer.commit('callsOutputDevice', deviceId);
+		}
+	}, joining.value || videoBusy.value);
+}
+
+function setInputVolume(volume: number): void {
+	applySyncSetting('Input volume change', i18n.ts._calls.mediaFailed, () => {
+		media.value?.setInputVolume(volume);
+		inputVolume.value = volume;
+		prefer.commit('callsInputVolume', volume);
+	});
+}
+
+function setOutputVolume(volume: number): void {
+	outputVolume.value = volume;
+	prefer.commit('callsOutputVolume', volume);
+	applyParticipantVolumes();
+}
+
+function setAutoGainControl(enabled: boolean): Promise<void> {
+	return withSettingsLock('Automatic gain control change', i18n.ts._calls.mediaFailed, async () => {
+		await media.value?.setAutoGainControl(enabled);
+		autoGainControl.value = enabled;
+		prefer.commit('callsAutoGainControl', enabled);
+	});
+}
+
+function setNoiseSuppression(mode: CallsNoiseSuppressionMode): Promise<void> {
+	return withSettingsLock('Noise suppression change', i18n.ts.somethingHappened, async () => {
+		await media.value?.setNoiseSuppression(mode);
+		noiseSuppression.value = mode;
+		prefer.commit('callsNoiseSuppression', mode);
+	});
+}
+
+function setInputSensitivity(threshold: number): void {
+	applySyncSetting('Input sensitivity change', i18n.ts.somethingHappened, () => {
+		media.value?.setInputSensitivity(threshold);
+		inputSensitivity.value = threshold;
+		prefer.commit('callsInputSensitivity', threshold);
+	});
+}
+
+async function setVideoQuality(source: CallsVideoSource, quality: CallsVideoQuality): Promise<void> {
+	if (joining.value || videoBusy.value || !(source === 'camera' ? canPublishVideo.value : canShareScreenMedia.value)) return;
+	videoBusy.value = true;
+	try {
+		await media.value?.setVideoQuality(source, quality);
+		videoQuality.value[source] = quality;
+	} catch (error) {
+		console.error(`[Calls] ${source} quality change failed`, error);
+		await alert({ type: 'error', text: i18n.ts._calls.videoFailed });
+	} finally {
+		videoBusy.value = false;
+	}
+}
+
 function getAudioSettings() {
-	return devices.getAudioSettings(inputLevel.value, inputTransmitting.value && !muted.value);
+	return {
+		autoGainControl: autoGainControl.value,
+		noiseSuppression: noiseSuppression.value,
+		inputSensitivity: inputSensitivity.value,
+		inputLevel: inputLevel.value,
+		transmitting: inputTransmitting.value && !muted.value,
+		busy: audioSettingsBusy.value || videoBusy.value || joining.value,
+		microphones: microphones.value,
+		cameras: cameras.value,
+		outputDevices: outputDevices.value,
+		microphoneId: selectedMicrophone.value,
+		cameraId: selectedCamera.value,
+		outputDeviceId: selectedOutputDevice.value,
+		inputVolume: inputVolume.value,
+		outputVolume: outputVolume.value,
+		supportsOutputDevice,
+	};
+}
+
+function buildVideoQualityMenu(source: CallsVideoSource): MenuItem[] {
+	const quality = videoQuality.value[source];
+	const resolutionLabel = (height: CallsVideoQuality['height']) => height === 'source'
+		? i18n.ts._calls.videoSourceQuality
+		: i18n.tsx._calls.videoResolutionValue({ height });
+	return [
+		{
+			type: 'parent',
+			text: `${i18n.ts._calls.videoResolution} · ${resolutionLabel(quality.height)}`,
+			children: ([480, 720, 1080, 1440, 2160, 'source'] as const).map(height => ({
+				type: 'radioOption',
+				text: resolutionLabel(height),
+				active: quality.height === height,
+				action: () => setVideoQuality(source, { ...videoQuality.value[source], height }),
+			})),
+		},
+		{
+			type: 'parent',
+			text: `${i18n.ts._calls.videoFrameRate} · ${i18n.tsx._calls.videoFrameRateValue({ fps: quality.frameRate })}`,
+			children: ([15, 30, 60, 90, 120, 144] as const).map(frameRate => ({
+				type: 'radioOption',
+				text: i18n.tsx._calls.videoFrameRateValue({ fps: frameRate }),
+				active: quality.frameRate === frameRate,
+				action: () => setVideoQuality(source, { ...videoQuality.value[source], frameRate }),
+			})),
+		},
+	];
 }
 
 async function openDeviceMenu(kind: 'microphone' | 'camera', event: MouseEvent): Promise<void> {
 	if (joining.value || videoBusy.value || !isSpeaker.value || !(kind === 'camera' ? canPublishVideo.value : canSpeak.value)) return;
-	await devices.loadDevices();
-	await openCallsDeviceMenu({
-		kind, event,
-		devices: kind === 'microphone' ? devices.microphones.value : devices.cameras.value,
-		selectedDeviceId: kind === 'microphone' ? devices.selectedMicrophone.value : devices.selectedCamera.value,
-		getCameraQuality: () => devices.videoQuality.value.camera,
-		canAct: () => !joining.value && !videoBusy.value && isSpeaker.value,
-		onSelect: deviceId => kind === 'microphone' ? devices.switchMicrophone(deviceId) : devices.switchCamera(deviceId),
-		onSetVideoQuality: devices.setVideoQuality,
-		onOpenAudioSettings: () => openAudioSettings(),
-	});
+	await loadDevices();
+	const list = kind === 'microphone' ? microphones.value : cameras.value;
+	const selectedId = kind === 'microphone' ? selectedMicrophone.value : selectedCamera.value;
+	popupMenu([
+		{ type: 'label', text: kind === 'microphone' ? i18n.ts._calls.selectMicrophone : i18n.ts._calls.selectCamera },
+		...list.map(device => ({
+			type: 'radioOption' as const,
+			text: device.label || (kind === 'microphone' ? i18n.ts._calls.microphone : i18n.ts._calls.camera),
+			active: device.deviceId === selectedId,
+			async action() {
+				if (joining.value || videoBusy.value || !isSpeaker.value) return;
+				try {
+					await (kind === 'microphone' ? switchMicrophone(device.deviceId) : switchCamera(device.deviceId));
+				} catch (error) {
+					console.error(`[Calls] ${kind} device switch failed`, error);
+					await alert({ type: 'error', text: kind === 'camera' ? i18n.ts._calls.videoFailed : i18n.ts._calls.mediaFailed });
+				}
+			},
+		})),
+		...(kind === 'camera'
+			? [null, ...buildVideoQualityMenu('camera')]
+			: [null, { text: i18n.ts._calls.audioSettings, icon: 'ti ti-adjustments', action: () => openAudioSettings() }]),
+	], event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined);
 }
 
 function openScreenSettings(event: MouseEvent): void {
 	if (joining.value || videoBusy.value || !canShareScreenMedia.value) return;
-	openCallsScreenSettingsMenu({
-		event,
-		getQuality: () => devices.videoQuality.value.screen,
-		localVideos: localVideos.value,
-		onSetVideoQuality: devices.setVideoQuality,
-		onAddScreen: () => toggleVideo('screen', true),
-		onStopScreen: id => toggleVideo('screen', false, id),
-	});
+	popupMenu([
+		...buildVideoQualityMenu('screen'),
+		{ type: 'divider' },
+		{ text: i18n.ts._calls.addScreenSharing, icon: 'ti ti-plus', action: () => toggleVideo('screen', true) },
+		...[...localVideos.value].filter(([id]) => id !== 'camera').map(([id, stream], index) => ({
+			text: `${i18n.ts._calls.stopScreenSharing} · ${stream.getVideoTracks()[0]?.label || index + 1}`,
+			icon: 'ti ti-screen-share-off',
+			action: () => toggleVideo('screen', false, id),
+		})),
+	], event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined);
 }
 
 async function openAudioSettings(initialPage: 'general' | 'statistics' = 'general'): Promise<void> {
-	await openCallsAudioSettingsDialog({
+	const { default: MkCallsSettings } = await import('@/components/MkCallsSettings.vue');
+	const { dispose } = popup(MkCallsSettings, {
 		initialPage,
 		getInfo: () => media.value?.getConnectionInfo() ?? Promise.resolve(null),
 		getSettings: getAudioSettings,
-		setDevice: devices.setDevice,
-		refreshDevices: devices.refreshDevices,
-		setInputVolume: devices.setInputVolume,
-		setOutputVolume: devices.setOutputVolume,
-		setAutoGainControl: devices.setAutoGainControl,
-		setNoiseSuppression: devices.setNoiseSuppression,
-		setInputSensitivity: devices.setInputSensitivity,
-	});
+		setDevice, refreshDevices, setInputVolume, setOutputVolume, setAutoGainControl, setNoiseSuppression, setInputSensitivity,
+	}, { closed: () => dispose() });
 }
 
 async function resumeAudio(): Promise<void> {
@@ -649,14 +822,12 @@ watch(muted, value => {
 	if (sessionSoundActive && !joining.value && isActive.value) playMisskeySfx(value ? 'callsMute' : 'callsUnmute');
 }, { flush: 'sync' });
 
-watch(() => participants.value.filter(participant => participant.role !== 'listener').map(participant => participant.id).join(','), () => {
-	scheduleMediaReconcile();
-});
+watch(() => participants.value.filter(participant => participant.role !== 'listener').map(participant => participant.id).join(','), reconcileMedia);
 
 watch(() => myParticipant.value?.isMuted, value => {
 	if (value == null) return;
 	if (pendingLocalMute != null) {
-		if (value === pendingLocalMute) clearPendingLocalMute();
+		if (value === pendingLocalMute) pendingLocalMute = null;
 		return;
 	}
 	if (muted.value === value) return;
@@ -670,7 +841,7 @@ watch(() => myParticipant.value?.isMuted, value => {
 		console.error('[Calls] Microphone unavailable', error);
 		if (!value && media.value === controller) {
 			muted.value = true;
-			trackPendingLocalMute(true);
+			pendingLocalMute = true;
 			connection.value?.setMuted(true);
 		}
 	});
@@ -678,7 +849,7 @@ watch(() => myParticipant.value?.isMuted, value => {
 
 watch(() => myParticipant.value?.role, (role, previousRole) => {
 	if (role == null || previousRole == null || role === previousRole) return;
-	clearPendingLocalMute();
+	pendingLocalMute = null;
 	media.value?.setRole(role);
 	if (previousRole === 'listener' && (role === 'speaker' || role === 'host') && room.value?.state === 'open') {
 		muted.value = true;
@@ -722,31 +893,21 @@ export function useCallsSession() {
 		getConnectionInfo() { return media.value?.getConnectionInfo() ?? Promise.resolve(null); },
 		mediaState, mediaFailure, muted, controls,
 		openDeviceMenu, openScreenSettings, openAudioSettings, getAudioSettings,
-		videoQuality: devices.videoQuality,
-		noiseSuppression: devices.noiseSuppression,
-		inputSensitivity: devices.inputSensitivity,
-		setAutoGainControl: devices.setAutoGainControl,
-		setNoiseSuppression: devices.setNoiseSuppression,
-		setInputSensitivity: devices.setInputSensitivity,
-		setDevice: devices.setDevice,
-		refreshDevices: devices.refreshDevices,
-		setInputVolume: devices.setInputVolume,
-		setOutputVolume: devices.setOutputVolume,
+		videoQuality, noiseSuppression, inputSensitivity,
+		setAutoGainControl, setNoiseSuppression, setInputSensitivity,
+		setDevice, refreshDevices, setInputVolume, setOutputVolume,
 		localVideos, videos,
 		screenWindows: callsScreenWindows,
 		showScreenWindow: showCallsScreenWindow,
 		videoBusy, canShareScreen, toggleVideo,
-		selectedMicrophone: devices.selectedMicrophone,
-		microphones: devices.microphones,
+		selectedMicrophone, microphones,
 		screenAudioIds, getScreenVolume, setScreenVolume, needsAudioResume,
 		reconnectCandidate: reconnect.candidate,
 		reconnectRoomState: reconnect.roomState,
 		reconnectSecondsRemaining: reconnect.secondsRemaining,
 		speakerRequestResult,
 		join, leave, toggleMute, requestSpeaker, cancelSpeakerRequest,
-		switchMicrophone: devices.switchMicrophone,
-		prepareMicrophones: devices.loadDevices,
-		resumeAudio,
+		switchMicrophone, prepareMicrophones: loadDevices, resumeAudio,
 		getParticipantVolume: participantVolumes.get,
 		setParticipantVolume: participantVolumes.set,
 		resumeRecentRoom,

@@ -43,9 +43,8 @@ export class CallsMediaService {
 		replaceExisting?: boolean;
 		sessionDescription?: CloudflareRealtimeSessionDescription;
 	}): Promise<{ participantId: string; generation: number; canPublish: boolean; sessionDescription?: CloudflareRealtimeSessionDescription }> {
-		const authorizedParticipant = await this.authorizeParticipant(user, input.roomId);
 		let locked: { participant: MiCallsParticipant; replacement: Awaited<ReturnType<CallsLiveConnectionService['replace']>> };
-		let quotaReserved = false;
+		let reservedParticipantId: string | null = null;
 		try {
 			locked = await this.liveConnectionService.withRoomLock(input.roomId, async (assertLockHeld) => {
 				const lockedParticipant = await this.authorizeParticipant(user, input.roomId);
@@ -57,7 +56,7 @@ export class CallsMediaService {
 				}
 				await assertLockHeld();
 				await this.quotaService.reserveSession(input.applicationId, lockedParticipant.id);
-				quotaReserved = true;
+				reservedParticipantId = lockedParticipant.id;
 				const replacement = await this.liveConnectionService.replace(lockedParticipant.id, input.connectionId, input.applicationId);
 				if (lockedParticipant.role === 'host') await this.liveConnectionService.touchHost(input.roomId);
 				return {
@@ -66,7 +65,7 @@ export class CallsMediaService {
 				};
 			});
 		} catch (error) {
-			if (quotaReserved) await this.quotaService.releaseSession(input.applicationId, authorizedParticipant.id);
+			if (reservedParticipantId != null) await this.quotaService.releaseSession(input.applicationId, reservedParticipantId);
 			throw error;
 		}
 		const { participant, replacement } = locked;
@@ -100,12 +99,9 @@ export class CallsMediaService {
 		screenPublicationId?: string;
 		sessionDescription: CloudflareRealtimeSessionDescription;
 	}): Promise<{ publicationId: string; negotiation: CloudflareRealtimeTracksResponse }> {
-		const participant = await this.authorizeParticipant(user, input.roomId);
-		if (participant.role === 'listener') throw new CallsMediaAccessError();
-		const connection = await this.liveConnectionService.assertCurrent(participant.id, input.connectionId, input.generation);
-		if (connection.sessionId == null) throw new CallsMediaAccessError();
 		const mediaSource = input.mediaSource ?? 'microphone';
-		await this.roomService.assertCanPublish(user, mediaSource);
+		const { participant, connection } = await this.assertPublishAuthorized(user, input.roomId, input.connectionId, input.generation, mediaSource);
+		if (connection.sessionId == null) throw new CallsMediaAccessError();
 		if (input.screenPublicationId != null) {
 			const screen = await this.bindingService.getPublication(input.screenPublicationId);
 			if (mediaSource !== 'screen' || screen.roomId !== input.roomId || screen.participantId !== participant.id || screen.connectionId !== input.connectionId || screen.generation !== input.generation || screen.mediaKind !== 'video' || screen.mediaSource !== 'screen') throw new CallsMediaAccessError();
@@ -120,10 +116,7 @@ export class CallsMediaService {
 			const track = response.tracks?.[0];
 			if (track?.errorCode != null) throw new CallsMediaAccessError();
 			providerMid = track?.mid ?? input.mid;
-			const currentParticipant = await this.authorizeParticipant(user, input.roomId);
-			if (currentParticipant.role === 'listener') throw new CallsMediaAccessError();
-			await this.roomService.assertCanPublish(user, mediaSource);
-			await this.liveConnectionService.assertCurrent(participant.id, input.connectionId, input.generation);
+			await this.assertPublishAuthorized(user, input.roomId, input.connectionId, input.generation, mediaSource);
 			publication = await this.bindingService.createPublication({
 				roomId: input.roomId,
 				participantId: participant.id,
@@ -300,6 +293,14 @@ export class CallsMediaService {
 		const participant = await this.participantsRepository.findOneBy({ roomId, userId: user.id, state: 'active' });
 		if (participant == null) throw new CallsRoomError('participant-not-found');
 		return participant;
+	}
+
+	private async assertPublishAuthorized(user: MiUser, roomId: string, connectionId: string, generation: number, mediaSource: 'microphone' | 'camera' | 'screen'): Promise<{ participant: MiCallsParticipant; connection: CallsLiveConnection }> {
+		const participant = await this.authorizeParticipant(user, roomId);
+		if (participant.role === 'listener') throw new CallsMediaAccessError();
+		await this.roomService.assertCanPublish(user, mediaSource);
+		const connection = await this.liveConnectionService.assertCurrent(participant.id, connectionId, generation);
+		return { participant, connection };
 	}
 
 	private async cleanUp(scope: { operation: string; roomId: string; participantId: string; generation: number }, cleanup: () => Promise<unknown>): Promise<void> {

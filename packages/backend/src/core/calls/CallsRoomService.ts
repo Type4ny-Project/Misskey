@@ -151,7 +151,7 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 			});
 			if (evicted == null) continue;
 			await this.callsEventService.publish(evicted.participant.roomId, evicted.revision, 'participant', { participantId: evicted.participant.id, action: 'left' });
-			await this.callsMediaRevocationService.revokeParticipant(evicted.participant, evicted.revision, 'access');
+			await this.callsMediaRevocationService.revokeParticipant(evicted.participant, evicted.revision, 'access', { skipIfLive: true });
 			this.callsTelemetryService.lifecycle({ action: 'participant-left', roomId: evicted.participant.roomId, participantId: evicted.participant.id, reason: 'timeout' });
 		}
 	}
@@ -605,16 +605,21 @@ export class CallsRoomService implements OnModuleInit, OnApplicationShutdown {
 		const participant = await this.callsParticipantsRepository.findOneBy({ id: participantId, roomId, state: 'active' });
 		if (participant == null || participant.role !== 'speaker') throw new CallsRoomError('participant-not-found');
 		let revision = room.revision;
-		if (!participant.isMuted) {
+		const wasMuted = participant.isMuted;
+		if (!wasMuted) {
 			revision = await this.bumpExpectedRevision(roomId, expectedRevision, 'open');
 			const now = new Date();
 			await this.callsParticipantsRepository.update(participant.id, { isMuted: true, updatedAt: now });
 			await this.logModeration({ roomId, actorUserId: actor.id, targetParticipantId: participant.id, action: 'mute', previousRole: participant.role, nextRole: participant.role, roomRevision: revision, createdAt: now });
 			this.callsTelemetryService.lifecycle({ action: 'participant-muted', roomId, participantId: participant.id, reason: 'moderation' });
+		} else if (room.revision !== expectedRevision) {
+			throw new CallsRoomError('stale-revision');
 		}
-		await this.callsEventService.publish(roomId, revision, 'mute', { participantId: participant.id, isMuted: true });
+		await this.callsEventService.publish(roomId, revision, 'mute', { participantId: participant.id, isMuted: true, forced: true });
 		await this.callsEventService.clearSpeaking(roomId, revision, participant.id);
-		await this.callsMediaRevocationService.stopParticipantMicrophone(participant, revision);
+		if (!wasMuted || (await this.callsParticipantsRepository.findOneBy({ id: participant.id, roomId, state: 'active' }))?.isMuted !== false) {
+			await this.callsMediaRevocationService.stopParticipantMicrophone(participant, revision);
+		}
 	}
 
 	@bindThis

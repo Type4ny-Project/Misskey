@@ -221,6 +221,7 @@ export class CallsMediaController {
 			await this.enqueue(async () => {
 				if (this.isClosed() || this.localVideos.get('camera') !== video) { track.stop(); return; }
 				await video.transceiver?.sender.replaceTrack(track);
+				if (this.isClosed() || this.localVideos.get('camera') !== video) { track.stop(); return; }
 				video.track.stop();
 				video.track = track;
 				track.contentHint = 'motion';
@@ -247,20 +248,21 @@ export class CallsMediaController {
 	}
 
 	public handlePublicationClosed(publicationId: string): void {
-		if (this.microphoneTrack?.publicationId !== publicationId) {
-			this.closedPublicationIds.add(publicationId);
-			return;
-		}
-		const closedMic = this.microphoneTrack;
-		this.microphoneTrack = null;
+		this.closedPublicationIds.add(publicationId);
 		const wasUnmuted = !this.mic.muted;
-		if (wasUnmuted) {
-			this.mic.setMutedLocally(true);
-			this.stopStats();
-		}
-		this.mic.releaseSilenceTrack();
-		void this.enqueue(() => this.detachLocalTrack(closedMic, false)).catch(() => undefined);
-		if (wasUnmuted) this.options.onMicrophoneClosed?.();
+		void this.enqueue(async () => {
+			if (this.microphoneTrack?.publicationId !== publicationId) return;
+			this.closedPublicationIds.delete(publicationId);
+			const closedMic = this.microphoneTrack;
+			this.microphoneTrack = null;
+			if (wasUnmuted && !this.mic.muted) {
+				this.mic.setMutedLocally(true);
+				this.stopStats();
+			}
+			this.mic.releaseSilenceTrack();
+			await this.detachLocalTrack(closedMic, false);
+			if (wasUnmuted) this.options.onMicrophoneClosed?.();
+		}).catch(() => undefined);
 	}
 
 	public setRole(role: 'host' | 'speaker' | 'listener'): void {
@@ -517,12 +519,12 @@ export class CallsMediaController {
 		else transceiver.stop();
 	}
 
-	private async detachLocalTrack(media: CallsLocalTrack, stopTrack = true): Promise<void> {
+	private async detachLocalTrack(media: CallsLocalTrack, stopTrack = true, keepPublicationId = false): Promise<void> {
 		if (stopTrack) media.track.stop();
 		await media.transceiver?.sender.replaceTrack(null);
 		this.releaseTransceiver(media.transceiver);
 		media.transceiver = undefined;
-		if (media.publicationId != null) this.publications.delete(media.publicationId);
+		if (!keepPublicationId && media.publicationId != null) this.publications.delete(media.publicationId);
 		media.publicationId = undefined;
 	}
 
@@ -552,7 +554,11 @@ export class CallsMediaController {
 			this.subscribeRetryAttempt += 1;
 			this.subscribeRetryTimer = window.setTimeout(() => {
 				this.subscribeRetryTimer = null;
-				void this.reconcile().catch(() => undefined);
+				// Retry subscription on the same peer without forcing immediate reconnect during transient ICE disconnection.
+				void this.enqueue(async () => {
+					if (this.peer !== peer || this.isClosed() || peer.iceConnectionState === 'disconnected') return;
+					await this.reconcileNow();
+				}).catch(() => undefined);
 			}, delay);
 		}
 		return subscribedAny;
@@ -723,10 +729,12 @@ export class CallsMediaController {
 
 	private async closePublishedTrack(media: CallsLocalTrack): Promise<void> {
 		const publicationId = media.publicationId;
-		await this.detachLocalTrack(media, false);
+		// Keep publicationId in this.publications until server close succeeds so close() can retry on transient errors.
+		await this.detachLocalTrack(media, false, publicationId != null);
 		if (publicationId == null || this.isClosed()) return;
 		await this.ensureCredential();
 		await misskeyApi('calls/media/tracks/close', { ...this.mediaParams(), publicationId });
+		this.publications.delete(publicationId);
 	}
 
 	private async replaceMicrophoneNow(deviceId?: string): Promise<void> {

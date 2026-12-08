@@ -122,6 +122,18 @@ describe('Calls media browser contract', () => {
 			turnRelayPeer.dispatchEvent(Object.assign(new Event('icecandidate'), { candidate: { type: 'relay', candidate: 'typ relay' } }));
 			await vi.advanceTimersByTimeAsync(500);
 			expect(relayDone).toBe(true);
+
+			// TURN configured, srflx arrives at 0ms then relay arrives at 1001ms: fallback timer is cleared so relay gets its full 500ms grace (1501ms).
+			const srflxThenRelayPeer = makePeer([{ urls: 'turns:turn.cloudflare.com:5349' }]);
+			let srflxRelayDone = false;
+			void waitForCallsIceGathering(srflxThenRelayPeer).then(() => { srflxRelayDone = true; });
+			srflxThenRelayPeer.dispatchEvent(Object.assign(new Event('icecandidate'), { candidate: { type: 'srflx', candidate: 'typ srflx' } }));
+			await vi.advanceTimersByTimeAsync(1_001);
+			srflxThenRelayPeer.dispatchEvent(Object.assign(new Event('icecandidate'), { candidate: { type: 'relay', candidate: 'typ relay' } }));
+			await vi.advanceTimersByTimeAsync(499);
+			expect(srflxRelayDone).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(srflxRelayDone).toBe(true);
 		} finally {
 			vi.useRealTimers();
 		}

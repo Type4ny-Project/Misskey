@@ -189,13 +189,16 @@ export class CallsLiveConnectionService {
 			if not value then return 0 end
 			local decoded = cjson.decode(value)
 			if decoded.connectionId ~= ARGV[1] or decoded.generation ~= tonumber(ARGV[2]) then return 0 end
-			return redis.call('DEL', KEYS[1])`,
-			1,
+			local deleted = redis.call('DEL', KEYS[1])
+			if deleted == 1 then redis.call('ZREM', KEYS[2], ARGV[3]) end
+			return deleted`,
+			2,
 			this.connectionKey(participantId),
+			'calls:participant-deadlines',
 			connectionId,
 			generation,
+			participantId,
 		);
-		if (result === 1) await this.removeParticipantDeadline(participantId);
 		return result === 1;
 	}
 

@@ -50,7 +50,7 @@ const fixture = vi.hoisted(() => {
 	identifyParticipant: vi.fn(),
 	role: 'listener' as 'listener' | 'host',
 	revoked: [] as Array<(event: { reason: string; connectionId?: string; generation?: number }) => void>,
-	muteEvents: [] as Array<(event: { participantId: string; isMuted: boolean; roomRevision: number }) => void>,
+	muteEvents: [] as Array<(event: { participantId: string; isMuted: boolean; roomRevision: number; forced: boolean }) => void>,
 	trackListenerRemovals: [] as Array<ReturnType<typeof vi.fn>>,
 	revocationListenerRemovals: [] as Array<ReturnType<typeof vi.fn>>,
 	connections: [] as Array<{ room: { value: { id: string; title: string; state: string; revision: number } }; endReason: { value: 'host-timeout' | null }; participants: { value: Array<{ id: string; userId: string; role: string; isMuted: boolean; joinedAt?: string }> }; refresh: ReturnType<typeof vi.fn> }>,
@@ -1141,19 +1141,14 @@ describe('Calls session device handoff', () => {
 		fixture.participantMuted = true;
 		await session.join('room-a', false);
 		const controller = fixture.controllers[0];
-		const connection = fixture.connections[0];
 		let finishUnmute!: () => void;
 		controller.setMuted.mockImplementationOnce(() => new Promise<void>(resolve => { finishUnmute = resolve; }));
 
 		const unmuting = session.toggleMute();
 		await vi.waitFor(() => expect(finishUnmute).toBeTypeOf('function'));
 
-		// Simulate moderator forcing mute (bumping revision) while controller.setMuted(false) is still in flight.
-		connection.room.value = { ...connection.room.value, revision: 2 };
-		connection.participants.value = connection.participants.value.map(p => ({ ...p, isMuted: false }));
-		await nextTick();
-		connection.room.value = { ...connection.room.value, revision: 3 };
-		connection.participants.value = connection.participants.value.map(p => ({ ...p, isMuted: true }));
+		// Simulate moderator forcing mute at the same revision while controller.setMuted(false) is still in flight.
+		fixture.muteEvents.at(-1)!({ participantId: 'participant-a', isMuted: true, roomRevision: 1, forced: true });
 		await nextTick();
 
 		finishUnmute();
@@ -1162,7 +1157,7 @@ describe('Calls session device handoff', () => {
 		expect(controller.setMuted).toHaveBeenLastCalledWith(true);
 	});
 
-	test('applies an authoritative forced mute event even while pendingLocalMute is false and participant.isMuted was still true', async () => {
+	test('applies forced moderator mute over pendingLocalMute while ignoring delayed self-unmute echoes', async () => {
 		fixture.role = 'host';
 		fixture.participantMuted = true;
 		await session.join('room-a', false);
@@ -1170,10 +1165,53 @@ describe('Calls session device handoff', () => {
 		await session.toggleMute();
 		expect(session.muted.value).toBe(false);
 
-		// A moderator forced mute arrives before the local unmute echo (even with same revision or true -> true).
-		fixture.muteEvents.at(-1)!({ participantId: 'participant-a', isMuted: true, roomRevision: 1 });
+		// A moderator forced mute (forced=true) overrides pendingLocalMute=false even at the same revision.
+		fixture.muteEvents.at(-1)!({ participantId: 'participant-a', isMuted: true, roomRevision: 1, forced: true });
 		await nextTick();
 		expect(session.muted.value).toBe(true);
 		expect(controller.setMuted).toHaveBeenLastCalledWith(true);
+
+		// User unmutes then immediately mutes before the server echoes the unmute (revision advances to 2).
+		await session.toggleMute();
+		await session.toggleMute();
+		expect(session.muted.value).toBe(true);
+		const callCountBeforeEcho = controller.setMuted.mock.calls.length;
+		fixture.muteEvents.at(-1)!({ participantId: 'participant-a', isMuted: false, roomRevision: 2, forced: false });
+		await nextTick();
+		// Delayed self-unmute echo must NOT re-open the microphone.
+		expect(session.muted.value).toBe(true);
+		expect(controller.setMuted).toHaveBeenCalledTimes(callCountBeforeEcho);
+	});
+
+	test('stale toggleMute from a previous room does not clear muteBusy or pendingLocalMute in a new room', async () => {
+		fixture.role = 'host';
+		fixture.participantMuted = true;
+		await session.join('room-a', false);
+		const firstController = fixture.controllers[0];
+		let finishFirstUnmute!: () => void;
+		firstController.setMuted.mockImplementationOnce(() => new Promise<void>(resolve => { finishFirstUnmute = resolve; }));
+
+		const firstToggle = session.toggleMute();
+		await vi.waitFor(() => expect(finishFirstUnmute).toBeTypeOf('function'));
+
+		// Leave room A and join room B while room A's toggleMute is still in flight.
+		await session.leave();
+		await session.join('room-b', false);
+		const secondController = fixture.controllers[1];
+		let finishSecondUnmute!: () => void;
+		secondController.setMuted.mockImplementationOnce(() => new Promise<void>(resolve => { finishSecondUnmute = resolve; }));
+		const secondToggle = session.toggleMute();
+		await vi.waitFor(() => expect(finishSecondUnmute).toBeTypeOf('function'));
+		const secondSetMutedCalls = secondController.setMuted.mock.calls.length;
+
+		// Room A's stale toggleMute completes: room B must remain busy so a concurrent toggleMute is ignored.
+		finishFirstUnmute();
+		await firstToggle;
+		await session.toggleMute();
+		expect(secondController.setMuted).toHaveBeenCalledTimes(secondSetMutedCalls);
+
+		finishSecondUnmute();
+		await secondToggle;
+		expect(session.muted.value).toBe(false);
 	});
 });

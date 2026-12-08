@@ -28,7 +28,7 @@ export function createCallsRoomConnection(roomId: string) {
 	const stream = useStream();
 	const channel = stream.useChannel('callsRoom', { roomId });
 	const trackListeners = new Set<(event?: CallsTrackChangeEvent) => void>();
-	const muteListeners = new Set<(event: { participantId: string; isMuted: boolean; roomRevision: number }) => void>();
+	const muteListeners = new Set<(event: { participantId: string; isMuted: boolean; roomRevision: number; forced: boolean }) => void>();
 	const revocationListeners = new Set<(event: CallsRevokedEvent) => void>();
 	let ownParticipantId: string | null = null;
 	let lastSentSpeaking: boolean | null = null;
@@ -55,8 +55,13 @@ export function createCallsRoomConnection(roomId: string) {
 			if (event.sequence <= lastSequence.value && event.roomRevision <= lastRoomRevision.value) return;
 		}
 		const missedRevision = lastRoomRevision.value > 0 && event.roomRevision > lastRoomRevision.value + 1;
-		if (event.sequence > lastSequence.value) lastSequence.value = event.sequence;
-		if (event.roomRevision > lastRoomRevision.value) {
+		const advancedRevision = event.roomRevision > lastRoomRevision.value;
+		// Bypassed track/videoStopped notifications must never advance normal sequence tracking;
+		// normal events on a newer revision reset lastSequence so post-reset sequences are accepted.
+		if (!bypassRevisionGate) {
+			lastSequence.value = advancedRevision ? event.sequence : Math.max(lastSequence.value, event.sequence);
+		}
+		if (advancedRevision) {
 			lastRoomRevision.value = event.roomRevision;
 			if (room.value != null && room.value.revision !== event.roomRevision) room.value = { ...room.value, revision: event.roomRevision };
 		}
@@ -143,7 +148,7 @@ export function createCallsRoomConnection(roomId: string) {
 			nextParticipantIds.delete(event.participantId);
 			speakingParticipantIds.value = nextParticipantIds;
 		}
-		for (const listener of muteListeners) listener({ participantId: event.participantId, isMuted: event.isMuted, roomRevision: event.roomRevision });
+		for (const listener of muteListeners) listener({ participantId: event.participantId, isMuted: event.isMuted, roomRevision: event.roomRevision, forced: Boolean(event.forced) });
 	}));
 	// Media track notifications can arrive with the pre-unmute roomRevision after the mute=false event; never drop them.
 	channel.on('track', event => accept(event, () => {
@@ -181,7 +186,7 @@ export function createCallsRoomConnection(roomId: string) {
 		setSpeaking,
 		heartbeat(connectionId: string, generation: number) { channel.send('heartbeat', { connectionId, generation }); },
 		onTrackChange(listener: (event?: CallsTrackChangeEvent) => void) { trackListeners.add(listener); return () => trackListeners.delete(listener); },
-		onMute(listener: (event: { participantId: string; isMuted: boolean; roomRevision: number }) => void) { muteListeners.add(listener); return () => muteListeners.delete(listener); },
+		onMute(listener: (event: { participantId: string; isMuted: boolean; roomRevision: number; forced: boolean }) => void) { muteListeners.add(listener); return () => muteListeners.delete(listener); },
 		onRevoked(listener: (event: CallsRevokedEvent) => void) { revocationListeners.add(listener); return () => revocationListeners.delete(listener); },
 		dispose,
 	};

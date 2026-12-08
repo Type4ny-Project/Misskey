@@ -150,9 +150,10 @@ export class CallsMediaService {
 		const connection = await this.liveConnectionService.assertCurrent(participant.id, input.connectionId, input.generation);
 		const binding = await this.bindingService.getPublication(input.publicationId);
 		if (binding.roomId !== input.roomId || binding.participantId !== participant.id || binding.generation !== input.generation) throw new CallsMediaAccessError();
+		await this.roomService.assertCanPublish(user, binding.mediaSource ?? 'microphone');
+		const room = await this.roomService.getRoom(input.roomId);
 		const activated = await this.bindingService.markPublicationReady(binding.id);
 		if (activated == null) return;
-		const room = await this.roomService.getRoom(input.roomId);
 		await this.eventService.publish(input.roomId, room.revision, 'track', {
 			participantId: participant.id,
 			publicationId: activated.id,

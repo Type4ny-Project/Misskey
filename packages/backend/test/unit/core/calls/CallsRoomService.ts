@@ -458,7 +458,7 @@ describe('Calls VC moderators', () => {
 		await fixture.service.muteParticipant({ id, host: null } as MiUser, fixture.room.id, fixture.participant.id, 1);
 		expect(fixture.update).toHaveBeenCalledWith(fixture.participant.id, { isMuted: true, updatedAt: expect.any(Date) });
 		expect(fixture.insertLog).toHaveBeenCalledWith(expect.objectContaining({ actorUserId: id, action: 'mute', previousRole: 'speaker', nextRole: 'speaker', roomRevision: 2 }));
-		expect(fixture.publish).toHaveBeenCalledWith(fixture.room.id, 2, 'mute', { participantId: fixture.participant.id, isMuted: true });
+		expect(fixture.publish).toHaveBeenCalledWith(fixture.room.id, 2, 'mute', { participantId: fixture.participant.id, isMuted: true, forced: true });
 		expect(fixture.clearSpeaking).toHaveBeenCalledWith(fixture.room.id, 2, fixture.participant.id);
 		expect(fixture.revokeParticipant).not.toHaveBeenCalled();
 	});
@@ -476,7 +476,7 @@ describe('Calls VC moderators', () => {
 		fixture.participant.isMuted = true;
 		await fixture.service.muteParticipant({ id: 'moderator-a', host: null } as MiUser, fixture.room.id, fixture.participant.id, 1);
 		expect(fixture.execute).not.toHaveBeenCalled();
-		expect(fixture.publish).toHaveBeenCalledWith(fixture.room.id, 1, 'mute', { participantId: fixture.participant.id, isMuted: true });
+		expect(fixture.publish).toHaveBeenCalledWith(fixture.room.id, 1, 'mute', { participantId: fixture.participant.id, isMuted: true, forced: true });
 		expect(fixture.update).not.toHaveBeenCalled();
 		expect(fixture.insertLog).not.toHaveBeenCalled();
 	});
@@ -490,7 +490,7 @@ describe('Calls VC moderators', () => {
 		fixture.room.revision = 2;
 		await fixture.service.muteParticipant(actor, fixture.room.id, fixture.participant.id, 2);
 		expect(fixture.publish).toHaveBeenCalledTimes(2);
-		expect(fixture.publish).toHaveBeenLastCalledWith(fixture.room.id, 2, 'mute', { participantId: fixture.participant.id, isMuted: true });
+		expect(fixture.publish).toHaveBeenLastCalledWith(fixture.room.id, 2, 'mute', { participantId: fixture.participant.id, isMuted: true, forced: true });
 		expect(fixture.execute).toHaveBeenCalledTimes(1);
 		expect(fixture.update).toHaveBeenCalledTimes(1);
 		expect(fixture.insertLog).toHaveBeenCalledTimes(1);
@@ -796,7 +796,7 @@ describe('Calls room security & lifecycle guards', () => {
 		await fixture.service.evictExpiredParticipants();
 		expect(fixture.update).toHaveBeenCalledWith('participant-a', expect.objectContaining({ state: 'left' }));
 		expect(publish).toHaveBeenCalledWith(fixture.room.id, 2, 'participant', { participantId: 'participant-a', action: 'left' });
-		expect(fixture.revokeParticipant).toHaveBeenCalledWith(expect.objectContaining({ id: 'participant-a' }), 2, 'access');
+		expect(fixture.revokeParticipant).toHaveBeenCalledWith(expect.objectContaining({ id: 'participant-a' }), 2, 'access', { skipIfLive: true });
 		expect(removeParticipantDeadline).toHaveBeenCalledWith('participant-a');
 	});
 
@@ -808,5 +808,17 @@ describe('Calls room security & lifecycle guards', () => {
 		});
 		await fixture.service.muteParticipant({ id: 'owner-a', host: null } as MiUser, fixture.room.id, fixture.participant.id, 1);
 		expect(stopParticipantMicrophone).toHaveBeenCalledWith(fixture.participant, 2);
+	});
+
+	test('rejects a stale moderator mute on an already-muted speaker without stopping their microphone', async () => {
+		const fixture = createModerationFixture();
+		fixture.participant.isMuted = true;
+		fixture.room.revision = 3;
+		const stopParticipantMicrophone = vi.fn();
+		Object.assign(fixture.service, {
+			callsMediaRevocationService: { stopParticipantMicrophone, revokeParticipant: fixture.revokeParticipant },
+		});
+		await expect(fixture.service.muteParticipant({ id: 'owner-a', host: null } as MiUser, fixture.room.id, fixture.participant.id, 1)).rejects.toMatchObject({ code: 'stale-revision' });
+		expect(stopParticipantMicrophone).not.toHaveBeenCalled();
 	});
 });

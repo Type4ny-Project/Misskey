@@ -149,6 +149,11 @@ export class CallsMicrophoneManager {
 		} finally {
 			if (this.cancelPending === cancelProcessing) this.cancelPending = null;
 		}
+		if (abort.signal.aborted || this.muted || shouldAbort()) {
+			processing?.close();
+			rawTrack.stop();
+			throw new DOMException('Microphone acquisition cancelled', 'AbortError');
+		}
 		return { rawTrack, outputTrack: processing?.track ?? rawTrack, processing };
 	}
 

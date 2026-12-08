@@ -57,4 +57,12 @@ describe('CallsOperationGuardService', () => {
 
 		await expect(service.execute({ ...scope, payload: { publicationId: 'pub-b' } }, op)).rejects.toBeInstanceOf(CallsOperationPayloadMismatchError);
 	});
+
+	test('treats equivalent payloads with different object key order as the same idempotent request', async () => {
+		const service = new CallsOperationGuardService(new FakeRedis() as unknown as Redis.Redis);
+		const op = vi.fn().mockResolvedValue({ ok: true });
+		expect(await service.execute({ ...scope, payload: { generation: 1, mid: '0', nested: { b: 2, a: 1 } } }, op)).toEqual({ ok: true });
+		expect(await service.execute({ ...scope, payload: { mid: '0', nested: { a: 1, b: 2 }, generation: 1 } }, op)).toEqual({ ok: true });
+		expect(op).toHaveBeenCalledTimes(1);
+	});
 });

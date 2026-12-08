@@ -64,7 +64,16 @@ export class CallsOperationGuardService {
 	}
 
 	private hashPayload(payload: unknown): string {
-		return createHash('sha256').update(JSON.stringify(payload ?? null)).digest('hex');
+		return createHash('sha256').update(JSON.stringify(this.canonicalize(payload ?? null))).digest('hex');
+	}
+
+	private canonicalize(value: unknown): unknown {
+		if (Array.isArray(value)) return value.map(item => this.canonicalize(item));
+		if (value !== null && typeof value === 'object') {
+			const record = value as Record<string, unknown>;
+			return Object.fromEntries(Object.keys(record).sort().map(key => [key, this.canonicalize(record[key])]));
+		}
+		return value;
 	}
 
 	private unwrapCached<T>(raw: string, expectedHash: string): T {

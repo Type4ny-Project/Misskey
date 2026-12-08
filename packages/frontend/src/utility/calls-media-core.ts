@@ -87,8 +87,12 @@ export function waitForCallsIceGathering(peer: RTCPeerConnection, signal?: Abort
 			// When TURN is configured, wait briefly for a relay candidate, but fall back after srflx so unreachable TURN does not stall 4s.
 			const isRelay = event.candidate.type === 'relay' || /\btyp relay\b/.test(event.candidate.candidate);
 			const isSrflx = event.candidate.type === 'srflx' || /\btyp srflx\b/.test(event.candidate.candidate);
+			if (isRelay && fallbackGraceTimer != null) {
+				window.clearTimeout(fallbackGraceTimer);
+				fallbackGraceTimer = null;
+			}
 			if ((!hasTurn || isRelay) && graceTimer == null) graceTimer = window.setTimeout(finish, 500);
-			else if (hasTurn && isSrflx && fallbackGraceTimer == null) fallbackGraceTimer = window.setTimeout(finish, 1_500);
+			else if (hasTurn && isSrflx && graceTimer == null && fallbackGraceTimer == null) fallbackGraceTimer = window.setTimeout(finish, 1_500);
 		};
 		maxTimer = window.setTimeout(finish, hasTurn ? 4_000 : 2_500);
 		peer.addEventListener('icegatheringstatechange', onState);

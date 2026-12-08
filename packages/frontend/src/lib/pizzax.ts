@@ -140,27 +140,29 @@ export class Pizzax<T extends StateDef> {
 			if ($i) {
 				// api関数と循環参照なので一応setTimeoutしておく
 				window.setTimeout(async () => {
-					const { store } = await import('@/store.js');
-					await store.ready;
+					try {
+						const { store } = await import('@/store.js');
+						await store.ready;
 
-					misskeyApi('i/registry/get-all', { scope: ['client', this.key] })
-						.then(kvs => {
-							const cache: Partial<T> = {};
-							for (const [k, v] of Object.entries(this.def) as [keyof T, T[keyof T]['default']][]) {
-								if (v.where === 'account') {
-									if (Object.prototype.hasOwnProperty.call(kvs, k)) {
-										this.r[k].value = this.s[k] = (kvs as Partial<T>)[k];
-										cache[k] = (kvs as Partial<T>)[k];
-									} else {
-										// 参照渡しになるのを防ぐためclone
-										this.r[k].value = this.s[k] = deepClone(v.default);
-									}
+						const kvs = await misskeyApi('i/registry/get-all', { scope: ['client', this.key] });
+						const cache: Partial<T> = {};
+						for (const [k, v] of Object.entries(this.def) as [keyof T, T[keyof T]['default']][]) {
+							if (v.where === 'account') {
+								if (Object.prototype.hasOwnProperty.call(kvs, k)) {
+									this.r[k].value = this.s[k] = (kvs as Partial<T>)[k];
+									cache[k] = (kvs as Partial<T>)[k];
+								} else {
+									// 参照渡しになるのを防ぐためclone
+									this.r[k].value = this.s[k] = deepClone(v.default);
 								}
 							}
+						}
 
-							return set(this.registryCacheKeyName, cache);
-						})
-						.then(() => resolve());
+						await set(this.registryCacheKeyName, cache);
+						resolve();
+					} catch (err) {
+						reject(err);
+					}
 				}, 1);
 			} else {
 				resolve();

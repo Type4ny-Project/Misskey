@@ -30,9 +30,18 @@ export class CallsMediaRevocationService {
 		private quota: CallsApplicationQuotaService,
 	) {}
 
-	public async revokeParticipant(participant: MiCallsParticipant, roomRevision: number, reason: CallsRevocationReason): Promise<void> {
+	public async revokeParticipant(participant: MiCallsParticipant, roomRevision: number, reason: CallsRevocationReason, options?: { skipIfLive?: boolean }): Promise<void> {
 		const connection = await this.liveConnections.get(participant.id);
 		if (connection != null) {
+			if (options?.skipIfLive) {
+				// Participant rejoined with a new live connection before sweeper cleanup ran; close only older generations.
+				const stalePublications = (await this.bindings.listRoomPublications(participant.roomId))
+					.filter(binding => binding.participantId === participant.id && binding.generation < connection.generation);
+				for (const generation of new Set(stalePublications.map(binding => binding.generation))) {
+					await this.bestEffort('Provider track close failed during stale participant cleanup', () => this.closeGeneration(participant.id, generation));
+				}
+				return;
+			}
 			// Invalidate first so an in-flight media operation cannot retain new tracks.
 			await this.liveConnections.clear(participant.id, connection.connectionId, connection.generation);
 			await this.bestEffort('Provider track close failed during participant revocation', () => this.closeGeneration(participant.id, connection.generation));
@@ -61,7 +70,6 @@ export class CallsMediaRevocationService {
 			return;
 		}
 		for (const publication of publications) {
-			await this.bindings.removePublication(publication.id);
 			await this.events.publish(participant.roomId, roomRevision, 'track', {
 				participantId: participant.id,
 				publicationId: publication.id,
@@ -69,6 +77,7 @@ export class CallsMediaRevocationService {
 				mediaKind: 'audio',
 				mediaSource: 'microphone',
 			});
+			await this.bindings.removePublication(publication.id);
 		}
 	}
 
@@ -155,7 +164,7 @@ export class CallsMediaRevocationService {
 			.map(result => result.value));
 		await Promise.all(publications
 			.filter(publication => succeededSessions.has(publication.providerSessionId))
-			.map(publication => this.quota.releaseTrack(publication.applicationId, publication.providerTrackName)));
+			.map(publication => this.bestEffort('Quota release failed after provider track close', () => this.quota.releaseTrack(publication.applicationId, publication.providerTrackName))));
 		const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
 		if (failed != null) throw failed.reason;
 	}

@@ -90,14 +90,20 @@ export class CallsReferenceClient {
 			await peer.setLocalDescription(offer);
 			await this.waitForIceGathering(peer);
 			await this.ensureCredential(roomId);
+			if (this.peer !== peer) return;
 			const published = await this.api.request('calls/media/tracks/publish', {
 				...this.mediaParams(roomId), mid: transceiver.mid ?? '0',
 				sessionDescription: { type: 'offer', sdp: peer.localDescription?.sdp ?? offer.sdp ?? '' },
 			});
+			if (this.peer !== peer) return;
 			await this.applyNegotiation(roomId, published.negotiation);
+			await this.waitForOutboundRtp(peer, transceiver);
+			if (this.peer !== peer) return;
 			await this.ensureCredential(roomId);
+			if (this.peer !== peer) return;
 			await this.api.request('calls/media/tracks/activate', { ...this.mediaParams(roomId), publicationId: published.publicationId });
 		}
+		if (this.peer !== peer) return;
 		await this.reconcile(roomId);
 	}
 
@@ -145,16 +151,33 @@ export class CallsReferenceClient {
 			await peer.setLocalDescription(answer);
 			await this.waitForIceGathering(peer);
 			await this.ensureCredential(roomId);
+			if (this.peer !== peer) return;
 			const result = await this.api.request('calls/media/renegotiate', {
 				...this.mediaParams(roomId),
 				sessionDescription: { type: 'answer', sdp: peer.localDescription?.sdp ?? answer.sdp ?? '' },
 			});
+			if (this.peer !== peer) return;
 			if (result.sessionDescription != null) await this.applyNegotiation(roomId, result, depth + 1);
 		} catch (error) {
 			if (this.peer === peer && peer.signalingState === 'have-remote-offer') {
 				await peer.setRemoteDescription({ type: 'rollback' }).catch(() => undefined);
 			}
 			throw error;
+		}
+	}
+
+	private async waitForOutboundRtp(peer: RTCPeerConnection, transceiver: RTCRtpTransceiver): Promise<void> {
+		if (typeof transceiver.sender?.getStats !== 'function') return;
+		const deadline = Date.now() + 1_500;
+		while (Date.now() < deadline) {
+			if (this.peer !== peer) return;
+			const report = await transceiver.sender.getStats().catch(() => null);
+			let sent = false;
+			report?.forEach(stat => {
+				if (stat.type === 'outbound-rtp' && typeof stat.packetsSent === 'number' && stat.packetsSent > 0) sent = true;
+			});
+			if (sent) return;
+			await new Promise(resolve => setTimeout(resolve, 50));
 		}
 	}
 

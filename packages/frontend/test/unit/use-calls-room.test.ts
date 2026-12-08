@@ -491,4 +491,22 @@ describe('useCallsRoom streaming updates', () => {
 		expect(calls.room.value?.revision).toBe(3);
 		calls.dispose();
 	});
+
+	test('resets lastSequence on a newer revision and prevents bypassed track events from blocking subsequent revoked events', async () => {
+		const calls = useCallsRoom('room-a');
+		calls.identifyParticipant('participant-a');
+		await calls.refresh();
+		const revoked = vi.fn();
+		calls.onRevoked(revoked);
+
+		// Advance to revision 3, sequence 8.
+		fixture.channelHandlers.get('mute')?.({ sequence: 8, roomRevision: 3, participantId: 'participant-a', isMuted: true });
+		// Sequence resets to 1 on revision 4 (e.g. Redis counter reset): subsequent sequence 2 revoked must be accepted.
+		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 4, participantId: 'participant-a', role: 'listener', isMuted: true });
+		// A bypassed old-revision track event with higher sequence 9 must not advance normal lastSequence.
+		fixture.channelHandlers.get('track')?.({ sequence: 9, roomRevision: 3, participantId: 'participant-a', publicationId: 'pub-a', available: false, mediaKind: 'audio', mediaSource: 'microphone' });
+		fixture.channelHandlers.get('revoked')?.({ sequence: 2, roomRevision: 4, participantId: 'participant-a', reason: 'moderation' });
+		expect(revoked).toHaveBeenCalledOnce();
+		calls.dispose();
+	});
 });

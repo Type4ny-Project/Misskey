@@ -39,11 +39,21 @@ class FakeRedis {
 
 	public async zscore(key: string, member: string) { return this.sets.get(key)?.get(member)?.toString() ?? null; }
 	public async zcard(key: string) { return this.sets.get(key)?.size ?? 0; }
-	public async zadd(key: string, score: number, member: string) {
+	public async zadd(key: string, ...args: Array<string | number>) {
+		let index = 0;
+		const xx = args[0] === 'XX';
+		if (xx) index = 1;
 		const set = this.sets.get(key) ?? new Map<string, number>();
-		set.set(member, score);
-		this.sets.set(key, set);
-		return 1;
+		let updated = 0;
+		for (; index + 1 < args.length; index += 2) {
+			const score = Number(args[index]);
+			const member = String(args[index + 1]);
+			if (xx && !set.has(member)) continue;
+			set.set(member, score);
+			updated++;
+		}
+		if (set.size > 0) this.sets.set(key, set);
+		return updated;
 	}
 	public async zrem(key: string, ...members: string[]) {
 		const set = this.sets.get(key);
@@ -100,5 +110,27 @@ describe('CallsApplicationQuotaService', () => {
 		const service = new CallsApplicationQuotaService(config, new FakeRedis() as unknown as Redis.Redis);
 		await expect(service.reserveSession('disabled-app', 'participant-a')).rejects.toBeInstanceOf(CallsApplicationDisabledError);
 		await expect(service.touch('disabled-app', 'participant-a')).rejects.toBeInstanceOf(CallsApplicationDisabledError);
+	});
+
+	test('does not release another participant track whose mid contains the target participant ID', async () => {
+		const twoTrackConfig = {
+			cloudflareRealtime: { ...config.cloudflareRealtime!, maxPublishedTracksPerApplication: 2 },
+		} as Config;
+		const redis = new FakeRedis();
+		const service = new CallsApplicationQuotaService(twoTrackConfig, redis as unknown as Redis.Redis);
+		await service.reserveTrack('app-a', 'microphone-attacker-1--victim-0');
+		await service.reserveTrack('app-a', 'microphone-victim-1-0');
+		await service.release('app-a', 'victim');
+		expect(await redis.zrange('calls:quota:tracks:app-a')).toEqual(['microphone-attacker-1--victim-0']);
+	});
+
+	test('touch updates existing reservations only and never resurrects released entries', async () => {
+		const redis = new FakeRedis();
+		const service = new CallsApplicationQuotaService(config, redis as unknown as Redis.Redis);
+		await service.reserveSession('app-a', 'participant-a');
+		await service.release('app-a', 'participant-a');
+		await service.touch('app-a', 'participant-a', ['microphone-participant-a-1-0']);
+		expect(await redis.zrange('calls:quota:sessions:app-a')).toEqual([]);
+		expect(await redis.zrange('calls:quota:tracks:app-a')).toEqual([]);
 	});
 });

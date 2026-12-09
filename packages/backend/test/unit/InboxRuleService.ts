@@ -165,72 +165,6 @@ test('hourly counters include each receipt, share server counts, isolate account
 	}
 });
 
-describe('InboxRuleService caching and lazy instance lookup', () => {
-	test('does not fetch federated instance for non-instance conditions', async () => {
-		const service = createService();
-		const formula: InboxRuleCondFormulaValue = {
-			id: 'and', type: 'and', values: [
-				condition,
-				{ id: 'host', type: 'serverHost', value: sender.host },
-			],
-		};
-		expect(await service.evalCond(follow, sender, formula)).toBe(true);
-		expect(service._mocks.federatedInstanceService.fetch).not.toHaveBeenCalled();
-	});
-
-	test('fetches federated instance at most once across nested server conditions and short-circuits', async () => {
-		const service = createService({
-			instance: { host: sender.host, softwareName: 'mastodon', followersCount: 5, followingCount: 2 },
-		});
-		const formula: InboxRuleCondFormulaValue = {
-			id: 'and', type: 'and', values: [
-				{ id: 'sw', type: 'serverSoftware', value: 'mastodon' },
-				{ id: 'pub', type: 'serverPubMoreThanOrEq', value: 3 },
-				{ id: 'sub', type: 'serverSubLessThanOrEq', value: 10 },
-			],
-		};
-		expect(await service.evalCond(follow, sender, formula)).toBe(true);
-		expect(service._mocks.federatedInstanceService.fetch).toHaveBeenCalledTimes(1);
-
-		const shortCircuitService = createService({
-			instance: { host: sender.host, softwareName: 'mastodon', followersCount: 5, followingCount: 2 },
-		});
-		const shortCircuitFormula: InboxRuleCondFormulaValue = {
-			id: 'and', type: 'and', values: [
-				condition,
-				{ id: 'sw', type: 'serverSoftware', value: 'mastodon' },
-			],
-		};
-		expect(await shortCircuitService.evalCond({ type: 'Create', object: { type: 'Note' } } as IObject, sender, shortCircuitFormula)).toBe(false);
-		expect(shortCircuitService._mocks.federatedInstanceService.fetch).not.toHaveBeenCalled();
-	});
-
-	test('evaluates serverIsSilenced directly from meta without fetching instance', async () => {
-		const service = createService({ silencedHosts: [sender.host] });
-		expect(await service.evalCond(follow, sender, { id: 'silenced', type: 'serverIsSilenced' })).toBe(true);
-		expect(service._mocks.federatedInstanceService.fetch).not.toHaveBeenCalled();
-	});
-
-	test('caches getRules() in memory and invalidates on inboxRulesUpdated internal event', async () => {
-		const ruleA = { id: 'a' };
-		const ruleB = { id: 'b' };
-		const service = createService({ rules: [ruleA] });
-
-		expect(await service.getRules()).toEqual([ruleA]);
-		expect(await service.getRules()).toEqual([ruleA]);
-		expect(service._mocks.inboxRuleRepository.find).toHaveBeenCalledTimes(1);
-
-		service._mocks.inboxRuleRepository.find.mockResolvedValue([ruleB]);
-		service._mocks.redisForSub.emit('message', 'host', JSON.stringify({
-			channel: 'internal',
-			message: { type: 'inboxRulesUpdated', body: null },
-		}));
-
-		expect(await service.getRules()).toEqual([ruleB]);
-		expect(service._mocks.inboxRuleRepository.find).toHaveBeenCalledTimes(2);
-	});
-});
-
 test.each([
 	[{ type: 'Note', inReplyTo: 'https://local.example/notes/1' }, true],
 	[{ type: 'Note', inReplyTo: null }, false],
@@ -353,6 +287,13 @@ describe('InboxRuleService caching and lazy instance lookup', () => {
 		const service = createService({ silencedHosts: [sender.host] });
 		expect(await service.evalCond(follow, sender, { id: 'silenced', type: 'serverIsSilenced' })).toBe(true);
 		expect(service._mocks.federatedInstanceService.fetch).not.toHaveBeenCalled();
+	});
+
+	test('evaluates non-instance conditions even when instance record is missing, while instance conditions return false', async () => {
+		const service = createService({ instance: null });
+		expect(await service.evalCond(follow, sender, condition)).toBe(true);
+		expect(await service.evalCond(follow, sender, { id: 'sw', type: 'serverSoftware', value: 'mastodon' })).toBe(false);
+		expect(service._mocks.federatedInstanceService.fetch).toHaveBeenCalledTimes(1);
 	});
 
 	test('caches getRules() in memory and invalidates on inboxRulesUpdated internal event', async () => {

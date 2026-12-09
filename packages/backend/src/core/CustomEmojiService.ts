@@ -80,8 +80,8 @@ export class CustomEmojiService implements OnApplicationShutdown {
 		this.emojisCache = new MemoryKVCache<MiEmoji | null>(1000 * 60 * 60 * 12); // 12h
 
 		this.localEmojisCache = new RedisSingleCache<Map<string, MiEmoji>>(this.redisClient, 'localEmojis', {
-			lifetime: 1000 * 60 * 60 * 24, // 24h (invalidated via localEmojisUpdated internal event)
-			memoryCacheLifetime: 1000 * 60 * 60 * 6, // 6h
+			lifetime: 1000 * 60 * 60 * 6, // 6h (invalidated via localEmojisUpdated internal event)
+			memoryCacheLifetime: 1000 * 60 * 30, // 30m
 			fetcher: () => this.emojisRepository.find({ where: { host: IsNull() } }).then(emojis => new Map(emojis.map(emoji => [emoji.name, emoji]))),
 			toRedisConverter: (value) => JSON.stringify(Array.from(value.values())),
 			fromRedisConverter: (value) => {
@@ -109,9 +109,11 @@ export class CustomEmojiService implements OnApplicationShutdown {
 
 	@bindThis
 	private refreshLocalEmojisCache(): void {
-		this.localEmojisCache.refresh().then(() => {
-			this.globalEventService.publishInternalEvent('localEmojisUpdated');
-		}).catch(() => {});
+		this.localEmojisCache.refresh()
+			.catch(() => this.localEmojisCache.delete().catch(() => {}))
+			.finally(() => {
+				this.globalEventService.publishInternalEvent('localEmojisUpdated');
+			});
 	}
 
 	@bindThis

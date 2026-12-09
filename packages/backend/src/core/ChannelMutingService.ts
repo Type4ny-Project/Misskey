@@ -158,7 +158,7 @@ export class ChannelMutingService {
 			expiresAt: params.expiresAt,
 		});
 
-		await this.mutingChannelsCache.delete(params.requestUserId);
+		await this.mutingChannelsCache.delete(params.requestUserId).catch(() => {});
 
 		this.globalEventService.publishInternalEvent('muteChannel', {
 			userId: params.requestUserId,
@@ -180,7 +180,7 @@ export class ChannelMutingService {
 			channelId: params.targetChannelId,
 		});
 
-		await this.mutingChannelsCache.delete(params.requestUserId);
+		await this.mutingChannelsCache.delete(params.requestUserId).catch(() => {});
 
 		this.globalEventService.publishInternalEvent('unmuteChannel', {
 			userId: params.requestUserId,

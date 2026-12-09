@@ -44,7 +44,7 @@ export class InboxRuleService implements OnApplicationShutdown {
 		private federatedInstanceService: FederatedInstanceService,
 		private apMentionService: ApMentionService,
 	) {
-		this.rulesCache = new MemorySingleCache<MiInboxRule[]>(1000 * 60 * 60); // 1h
+		this.rulesCache = new MemorySingleCache<MiInboxRule[]>(1000 * 60 * 5); // 5m (invalidated via inboxRulesUpdated internal event)
 		this.redisForSub.on?.('message', this.onMessage);
 	}
 

@@ -116,7 +116,7 @@ export class ChannelFollowingService implements OnModuleInit {
 			});
 		});
 
-		await this.userFollowingChannelsCache.delete(requestUser.id);
+		await this.userFollowingChannelsCache.delete(requestUser.id).catch(() => {});
 		this.globalEventService.publishInternalEvent('followChannel', {
 			userId: requestUser.id,
 			channelId: targetChannel.id,
@@ -165,7 +165,7 @@ export class ChannelFollowingService implements OnModuleInit {
 		});
 
 		if (followed) {
-			await this.userFollowingChannelsCache.delete(requestUser.id);
+			await this.userFollowingChannelsCache.delete(requestUser.id).catch(() => {});
 			this.publishFollowEvent(requestUser.id, targetChannel.id);
 		}
 		return state;
@@ -191,7 +191,7 @@ export class ChannelFollowingService implements OnModuleInit {
 			});
 		});
 
-		await this.userFollowingChannelsCache.delete(requestUser.id);
+		await this.userFollowingChannelsCache.delete(requestUser.id).catch(() => {});
 		this.globalEventService.publishInternalEvent('unfollowChannel', {
 			userId: requestUser.id,
 			channelId: targetChannel.id,
@@ -230,7 +230,7 @@ export class ChannelFollowingService implements OnModuleInit {
 		});
 
 		if (approved) {
-			await this.userFollowingChannelsCache.delete(follower.id);
+			await this.userFollowingChannelsCache.delete(follower.id).catch(() => {});
 			this.globalEventService.publishInternalEvent('followChannel', {
 				userId: follower.id,
 				channelId: targetChannel.id,
@@ -282,7 +282,7 @@ export class ChannelFollowingService implements OnModuleInit {
 		});
 
 		for (const followerId of approvedFollowerIds) {
-			await this.userFollowingChannelsCache.delete(followerId);
+			await this.userFollowingChannelsCache.delete(followerId).catch(() => {});
 			this.publishFollowEvent(followerId, targetChannel.id);
 		}
 	}

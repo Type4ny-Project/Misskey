@@ -541,5 +541,36 @@ describe('UserEntityService', () => {
 				}
 			});
 		});
+
+		describe('canSendFollowRequest', () => {
+			test('設定がオンの鍵アカウントには、フォローされている人だけがリクエストを送れる', async () => {
+				const followee = await createUser({ isLocked: true, followRequestsOnlyFromFollowing: true });
+				const stranger = await createUser();
+				const followed = await createUser();
+				await follow(followee, followed);
+
+				expect((await service.pack(followee, stranger, { schema: 'UserDetailed' }) as any).canSendFollowRequest).toBe(false);
+				expect((await service.pack(followee, followed, { schema: 'UserDetailed' }) as any).canSendFollowRequest).toBe(true);
+				const [packed] = await service.packMany([followee], stranger, { schema: 'UserDetailed' }) as any[];
+				expect(packed.canSendFollowRequest).toBe(false);
+			});
+
+			test('鍵アカウントでなければ、設定がオンでもリクエストを送れる', async () => {
+				const followee = await createUser({ isLocked: false, followRequestsOnlyFromFollowing: true });
+				const stranger = await createUser();
+
+				expect((await service.pack(followee, stranger, { schema: 'UserDetailed' }) as any).canSendFollowRequest).toBe(true);
+			});
+
+			test('移行前のアカウントがフォローしていた場合、移行後のアカウントはリクエストを送れる', async () => {
+				const followee = await createUser({ isLocked: true, followRequestsOnlyFromFollowing: true });
+				const newAccount = await createUser();
+				const oldAccount = await createUser({ movedToUri: service.genLocalUserUri(newAccount.id) });
+				await usersRepository.update(newAccount.id, { alsoKnownAs: [service.genLocalUserUri(oldAccount.id)] });
+				await follow(oldAccount, followee);
+
+				expect((await service.pack(followee, newAccount, { schema: 'UserDetailed' }) as any).canSendFollowRequest).toBe(true);
+			});
+		});
 	});
 });

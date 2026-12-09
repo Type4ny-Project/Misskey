@@ -270,6 +270,40 @@ describe('ActivityPub', () => {
 		});
 	});
 
+	describe('_misskey_followRequestsOnlyFromFollowing field', () => {
+		test('Defaults to false', async () => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+
+			const user = await personService.createPerson(actor.id, resolver);
+
+			assert.strictEqual(user.followRequestsOnlyFromFollowing, false);
+		});
+
+		test('Saved on create and update', async () => {
+			const actor = {
+				...createRandomActor(),
+				manuallyApprovesFollowers: true,
+				_misskey_followRequestsOnlyFromFollowing: true,
+			};
+			resolver.register(actor.id, actor);
+
+			const user = await personService.createPerson(actor.id, resolver);
+			assert.strictEqual(user.followRequestsOnlyFromFollowing, true);
+
+			const updatedActor = {
+				...actor,
+				_misskey_followRequestsOnlyFromFollowing: false,
+			};
+			resolver.register(actor.id, updatedActor);
+
+			await personService.updatePerson(actor.id, resolver, updatedActor);
+
+			const updatedUser = await personService.fetchPerson(actor.id);
+			assert.strictEqual(updatedUser?.followRequestsOnlyFromFollowing, false);
+		});
+	});
+
 	describe('Collection visibility', () => {
 		test('Public following/followers', async () => {
 			const actor = createRandomActor();
@@ -555,6 +589,21 @@ describe('ActivityPub', () => {
 				'https://example.org/ns#unknown': 'test test bar',
 				// undefined: 'test test baz',
 			});
+		});
+
+		test('Compaction keeps _misskey_followRequestsOnlyFromFollowing', async () => {
+			const jsonLd = jsonLdService.use();
+
+			const object = {
+				'@context': CONTEXT,
+				id: 'https://example.com/users/1',
+				type: 'Person',
+				manuallyApprovesFollowers: true,
+				_misskey_followRequestsOnlyFromFollowing: true,
+			};
+			const compacted = await jsonLd.compact(object);
+
+			assert.strictEqual((compacted as Record<string, unknown>)._misskey_followRequestsOnlyFromFollowing, true);
 		});
 	});
 });

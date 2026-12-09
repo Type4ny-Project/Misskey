@@ -229,6 +229,36 @@ export class UserFollowingService implements OnModuleInit {
 			}
 
 			if (!autoAccept) {
+				// フォローしている人からのリクエストだけを受け付ける設定の場合
+				if (followee.isLocked && followee.followRequestsOnlyFromFollowing) {
+					const [isFollowedByFollowee, hasPendingRequest] = await Promise.all([
+						this.followingsRepository.exists({
+							where: {
+								followerId: followee.id,
+								followeeId: follower.id,
+							},
+						}),
+						// 設定を有効にする前に届いていたリクエストは残すので、その再送も受け付ける
+						this.followRequestsRepository.exists({
+							where: {
+								followerId: follower.id,
+								followeeId: followee.id,
+							},
+						}),
+					]);
+
+					if (!hasPendingRequest && !this.userEntityService.canSendFollowRequest(followee, isFollowedByFollowee)) {
+						if (this.userEntityService.isRemoteUser(follower) && this.userEntityService.isLocalUser(followee)) {
+							// リモートからのフォローはRejectを送り返しておしまい
+							const content = this.apRendererService.addContext(this.apRendererService.renderReject(this.apRendererService.renderFollow(follower, followee, requestId), followee));
+							await this.queueService.deliver(followee, content, follower.inbox, false);
+							return;
+						}
+
+						throw new IdentifiableError('9c6e2f31-5a4d-4b8e-a0c7-3f1d2e8b6a95', 'follow requests only from following');
+					}
+				}
+
 				await this.createFollowRequest(follower, followee, requestId, withReplies);
 				return;
 			}

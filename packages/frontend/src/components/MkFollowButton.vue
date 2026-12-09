@@ -4,7 +4,17 @@ SPDX-License-Identifier: AGPL-3.0-only
 -->
 
 <template>
+<div
+	v-if="!isFollowing && !hasPendingFollowRequestFromYou && canSendFollowRequest === false"
+	v-tooltip="full ? null : i18n.ts._followApproval.onlyFromFollowingNotice"
+	:class="[$style.unavailable, { [$style.full]: full, [$style.large]: large }]"
+	role="note"
+	:aria-label="i18n.ts._followApproval.onlyFromFollowingNotice"
+>
+	<i class="ti ti-lock"></i><span v-if="full" :class="$style.unavailableText">{{ i18n.ts._followApproval.onlyFromFollowingNotice }}</span>
+</div>
 <button
+	v-else
 	class="_button"
 	:class="[$style.root, { [$style.wait]: wait, [$style.active]: isFollowing || hasPendingFollowRequestFromYou, [$style.full]: full, [$style.large]: large }]"
 	:disabled="wait"
@@ -63,6 +73,7 @@ const emit = defineEmits<{
 
 const isFollowing = ref(props.user.isFollowing);
 const hasPendingFollowRequestFromYou = ref(props.user.hasPendingFollowRequestFromYou);
+const canSendFollowRequest = ref(props.user.canSendFollowRequest);
 const wait = ref(false);
 const connection = useStream().useChannel('main');
 
@@ -77,7 +88,17 @@ function onFollowChange(user: Misskey.entities.UserDetailed) {
 	if (user.id === props.user.id) {
 		isFollowing.value = user.isFollowing;
 		hasPendingFollowRequestFromYou.value = user.hasPendingFollowRequestFromYou;
+		canSendFollowRequest.value = user.canSendFollowRequest;
 	}
+}
+
+function onFollowed(user: Misskey.entities.UserDetailed | Misskey.entities.UserLite) {
+	// 相手からフォローされるとリクエストを送れるようになる場合があるが、イベントには関係の情報が含まれないので取り直す
+	if (user.id !== props.user.id || canSendFollowRequest.value !== false) return;
+	misskeyApi('users/show', {
+		userId: props.user.id,
+	})
+		.then(onFollowChange);
 }
 
 async function onClick() {
@@ -169,6 +190,10 @@ async function onClick() {
 			}
 		}
 	} catch (err) {
+		if (err != null && typeof err === 'object' && 'code' in err && err.code === 'FOLLOW_REQUESTS_ONLY_FROM_FOLLOWING') {
+			// 表示していた情報が古かった場合
+			canSendFollowRequest.value = false;
+		}
 		console.error(err);
 	} finally {
 		wait.value = false;
@@ -178,6 +203,7 @@ async function onClick() {
 onMounted(() => {
 	connection.on('follow', onFollowChange);
 	connection.on('unfollow', onFollowChange);
+	connection.on('followed', onFollowed);
 });
 
 onBeforeUnmount(() => {
@@ -248,5 +274,37 @@ onBeforeUnmount(() => {
 
 .text {
 	margin-right: 6px;
+}
+
+.unavailable {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	width: 31px;
+	height: 31px;
+	font-size: 16px;
+	color: var(--MI_THEME-fgTransparentWeak);
+	border: solid 1px var(--MI_THEME-divider);
+	border-radius: 32px;
+	cursor: default;
+
+	&.full {
+		width: auto;
+		max-width: 100%;
+		padding: 0 12px;
+		font-size: 13px;
+	}
+
+	&.large {
+		height: 38px;
+	}
+}
+
+.unavailableText {
+	margin-left: 6px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 </style>

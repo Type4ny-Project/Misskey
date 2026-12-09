@@ -27,7 +27,18 @@ export class GroupedChartGroupDateIndex1796834000000 {
 	async up(queryRunner) {
 		const concurrently = isConcurrentIndexMigrationEnabled ? ' CONCURRENTLY' : '';
 		for (const table of GROUPED_CHART_TABLES) {
-			await queryRunner.query(`CREATE INDEX${concurrently} IF NOT EXISTS "IDX_${table}_group_date" ON "${table}" ("group", "date")`);
+			const indexName = `IDX_${table}_group_date`;
+			if (isConcurrentIndexMigrationEnabled) {
+				// An interrupted CREATE INDEX CONCURRENTLY leaves an INVALID index behind, which IF NOT EXISTS would silently keep.
+				const invalid = await queryRunner.query(
+					'SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1 AND NOT i.indisvalid',
+					[indexName],
+				);
+				if (invalid.length > 0) {
+					await queryRunner.query(`DROP INDEX CONCURRENTLY IF EXISTS "${indexName}"`);
+				}
+			}
+			await queryRunner.query(`CREATE INDEX${concurrently} IF NOT EXISTS "${indexName}" ON "${table}" ("group", "date")`);
 		}
 	}
 

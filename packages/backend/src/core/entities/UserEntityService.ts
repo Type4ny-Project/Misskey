@@ -170,150 +170,60 @@ export class UserEntityService implements OnModuleInit {
 
 	@bindThis
 	public async getRelation(me: MiUser['id'], target: MiUser['id']): Promise<UserRelation> {
-		const [
-			following,
-			isFollowed,
-			hasPendingFollowRequestFromYou,
-			hasPendingFollowRequestToYou,
-			isBlocking,
-			isBlocked,
-			isMuted,
-			isRenoteMuted,
-		] = await Promise.all([
-			this.followingsRepository.findOneBy({
-				followerId: me,
-				followeeId: target,
-			}),
-			this.followingsRepository.exists({
-				where: {
-					followerId: target,
-					followeeId: me,
-				},
-			}),
-			this.followRequestsRepository.exists({
-				where: {
-					followerId: me,
-					followeeId: target,
-				},
-			}),
-			this.followRequestsRepository.exists({
-				where: {
-					followerId: target,
-					followeeId: me,
-				},
-			}),
-			this.blockingsRepository.exists({
-				where: {
-					blockerId: me,
-					blockeeId: target,
-				},
-			}),
-			this.blockingsRepository.exists({
-				where: {
-					blockerId: target,
-					blockeeId: me,
-				},
-			}),
-			this.mutingsRepository.exists({
-				where: {
-					muterId: me,
-					muteeId: target,
-				},
-			}),
-			this.renoteMutingsRepository.exists({
-				where: {
-					muterId: me,
-					muteeId: target,
-				},
-			}),
-		]);
-
-		return {
-			id: target,
-			following,
-			isFollowing: following != null,
-			isFollowed,
-			hasPendingFollowRequestFromYou,
-			hasPendingFollowRequestToYou,
-			isBlocking,
-			isBlocked,
-			isMuted,
-			isRenoteMuted,
-		};
+		const relations = await this.getRelations(me, [target]);
+		return relations.get(target)!;
 	}
 
 	@bindThis
 	public async getRelations(me: MiUser['id'], targets: MiUser['id'][]): Promise<Map<MiUser['id'], UserRelation>> {
-		const [
-			followers,
-			followees,
-			followersRequests,
-			followeesRequests,
-			blockers,
-			blockees,
-			muters,
-			renoteMuters,
-		] = await Promise.all([
-			this.followingsRepository.findBy({ followerId: me })
-				.then(f => new Map(f.map(it => [it.followeeId, it]))),
-			this.followingsRepository.createQueryBuilder('f')
-				.select('f.followerId')
-				.where('f.followeeId = :me', { me })
-				.getRawMany<{ f_followerId: string }>()
-				.then(it => it.map(it => it.f_followerId)),
-			this.followRequestsRepository.createQueryBuilder('f')
-				.select('f.followeeId')
-				.where('f.followerId = :me', { me })
-				.getRawMany<{ f_followeeId: string }>()
-				.then(it => it.map(it => it.f_followeeId)),
-			this.followRequestsRepository.createQueryBuilder('f')
-				.select('f.followerId')
-				.where('f.followeeId = :me', { me })
-				.getRawMany<{ f_followerId: string }>()
-				.then(it => it.map(it => it.f_followerId)),
-			this.blockingsRepository.createQueryBuilder('b')
-				.select('b.blockeeId')
-				.where('b.blockerId = :me', { me })
-				.getRawMany<{ b_blockeeId: string }>()
-				.then(it => it.map(it => it.b_blockeeId)),
-			this.blockingsRepository.createQueryBuilder('b')
-				.select('b.blockerId')
-				.where('b.blockeeId = :me', { me })
-				.getRawMany<{ b_blockerId: string }>()
-				.then(it => it.map(it => it.b_blockerId)),
-			this.mutingsRepository.createQueryBuilder('m')
-				.select('m.muteeId')
-				.where('m.muterId = :me', { me })
-				.getRawMany<{ m_muteeId: string }>()
-				.then(it => it.map(it => it.m_muteeId)),
-			this.renoteMutingsRepository.createQueryBuilder('m')
-				.select('m.muteeId')
-				.where('m.muterId = :me', { me })
-				.getRawMany<{ m_muteeId: string }>()
-				.then(it => it.map(it => it.m_muteeId)),
-		]);
+		if (targets.length === 0) return new Map();
 
-		return new Map(
-			targets.map(target => {
-				const following = followers.get(target) ?? null;
-
-				return [
-					target,
-					{
-						id: target,
-						following: following,
-						isFollowing: following != null,
-						isFollowed: followees.includes(target),
-						hasPendingFollowRequestFromYou: followersRequests.includes(target),
-						hasPendingFollowRequestToYou: followeesRequests.includes(target),
-						isBlocking: blockers.includes(target),
-						isBlocked: blockees.includes(target),
-						isMuted: muters.includes(target),
-						isRenoteMuted: renoteMuters.includes(target),
-					},
-				];
-			}),
+		const uniqueTargets = [...new Set(targets)];
+		const rows = await this.followingsRepository.manager.query<{
+			id: MiUser['id'];
+			following: MiFollowing | null;
+			isFollowing: boolean;
+			isFollowed: boolean;
+			hasPendingFollowRequestFromYou: boolean;
+			hasPendingFollowRequestToYou: boolean;
+			isBlocking: boolean;
+			isBlocked: boolean;
+			isMuted: boolean;
+			isRenoteMuted: boolean;
+		}[]>(
+			`SELECT
+				t.id AS "id",
+				CASE WHEN f."id" IS NULL THEN NULL ELSE row_to_json(f) END AS "following",
+				(f."id" IS NOT NULL) AS "isFollowing",
+				EXISTS(SELECT 1 FROM "following" WHERE "followerId" = t.id AND "followeeId" = $1) AS "isFollowed",
+				EXISTS(SELECT 1 FROM "follow_request" WHERE "followerId" = $1 AND "followeeId" = t.id) AS "hasPendingFollowRequestFromYou",
+				EXISTS(SELECT 1 FROM "follow_request" WHERE "followerId" = t.id AND "followeeId" = $1) AS "hasPendingFollowRequestToYou",
+				EXISTS(SELECT 1 FROM "blocking" WHERE "blockerId" = $1 AND "blockeeId" = t.id) AS "isBlocking",
+				EXISTS(SELECT 1 FROM "blocking" WHERE "blockerId" = t.id AND "blockeeId" = $1) AS "isBlocked",
+				EXISTS(SELECT 1 FROM "muting" WHERE "muterId" = $1 AND "muteeId" = t.id) AS "isMuted",
+				EXISTS(SELECT 1 FROM "renote_muting" WHERE "muterId" = $1 AND "muteeId" = t.id) AS "isRenoteMuted"
+			FROM unnest($2::varchar[]) AS t(id)
+			LEFT JOIN "following" f ON f."followerId" = $1 AND f."followeeId" = t.id`,
+			[me, uniqueTargets],
 		);
+
+		const byId = new Map<MiUser['id'], UserRelation>();
+		for (const row of rows) {
+			byId.set(row.id, {
+				id: row.id,
+				following: row.following,
+				isFollowing: Boolean(row.isFollowing),
+				isFollowed: Boolean(row.isFollowed),
+				hasPendingFollowRequestFromYou: Boolean(row.hasPendingFollowRequestFromYou),
+				hasPendingFollowRequestToYou: Boolean(row.hasPendingFollowRequestToYou),
+				isBlocking: Boolean(row.isBlocking),
+				isBlocked: Boolean(row.isBlocked),
+				isMuted: Boolean(row.isMuted),
+				isRenoteMuted: Boolean(row.isRenoteMuted),
+			});
+		}
+
+		return new Map(targets.map(target => [target, byId.get(target)!]));
 	}
 
 	@bindThis
@@ -427,23 +337,27 @@ export class UserEntityService implements OnModuleInit {
 		const isDetailed = opts.schema !== 'UserLite';
 		const meId = me ? me.id : null;
 		const isMe = meId === user.id;
-		const iAmModerator = me ? await this.roleService.isModerator(me as MiUser) : false;
-
-		const profile = isDetailed
-			? (opts.userProfile ?? await this.userProfilesRepository.findOneByOrFail({ userId: user.id }))
-			: null;
-
-		let relation: UserRelation | null = null;
-		if (meId && !isMe && isDetailed) {
-			if (opts.userRelations) {
-				relation = opts.userRelations.get(user.id) ?? null;
-			} else {
-				relation = await this.getRelation(meId, user.id);
-			}
-		}
 
 		// 互いに依存しない取得は直列にせず並べて待つ (DBが遠いと往復数がそのまま応答時間になる)
-		const [memo, pins, unreadAnnouncements, notificationsInfo] = await Promise.all([
+		const [
+			meIsModerator,
+			profile,
+			relation,
+			memo,
+			pins,
+			unreadAnnouncements,
+			notificationsInfo,
+			userRoles,
+			hasUnreadChatMessages,
+			hasPendingReceivedFollowRequest,
+		] = await Promise.all([
+			me && !isMe ? this.roleService.isModerator(me as MiUser) : Promise.resolve(false),
+			isDetailed
+				? (opts.userProfile != null ? Promise.resolve(opts.userProfile) : this.userProfilesRepository.findOneByOrFail({ userId: user.id }))
+				: Promise.resolve(null),
+			meId && !isMe && isDetailed
+				? (opts.userRelations ? Promise.resolve(opts.userRelations.get(user.id) ?? null) : this.getRelation(meId, user.id))
+				: Promise.resolve(null),
 			(async (): Promise<string | null> => {
 				if (!(isDetailed && meId)) return null;
 				if (opts.userMemos) return opts.userMemos.get(user.id) ?? null;
@@ -461,9 +375,18 @@ export class UserEntityService implements OnModuleInit {
 			})(),
 			isMe && isDetailed
 				? this.announcementService.getUnreadAnnouncements(user).then(announcements => this.announcementEntityService.packMany(announcements, user))
-				: null,
-			isMe && isDetailed ? this.getNotificationsInfo(user.id) : null,
+				: Promise.resolve(null),
+			isMe && isDetailed ? this.getNotificationsInfo(user.id) : Promise.resolve(null),
+			isDetailed ? this.roleService.getUserRoles(user.id) : Promise.resolve(null),
+			isMe && isDetailed ? this.chatService.hasUnreadMessages(user.id) : Promise.resolve(undefined),
+			isMe && isDetailed ? this.getHasPendingReceivedFollowRequest(user.id) : Promise.resolve(undefined),
 		]);
+
+		const iAmModerator = isMe
+			? (userRoles != null
+				? await this.roleService.isModeratorWithRoles(user, userRoles)
+				: await this.roleService.isModerator(user))
+			: meIsModerator;
 
 		const followingCount = profile == null ? null :
 			(profile.followingVisibility === 'public') || isMe || iAmModerator ? user.followingCount :
@@ -480,8 +403,24 @@ export class UserEntityService implements OnModuleInit {
 			(profile.pointsVisibility === 'followers') && (relation && relation.isFollowing) ? user.points :
 			null;
 
-		const isModerator = isMe && isDetailed ? this.roleService.isModerator(user) : undefined;
-		const isAdmin = isMe && isDetailed ? this.roleService.isAdministrator(user) : undefined;
+		const userPolicies = userRoles != null ? this.roleService.computePoliciesFromRoles(userRoles) : null;
+		const isModerator = isMe && isDetailed ? iAmModerator : undefined;
+		const isAdmin = isMe && isDetailed ? this.roleService.isAdministratorWithRoles(user, userRoles!) : undefined;
+
+		const securityKeysListPromise = opts.includeSecrets
+			? (profile!.twoFactorEnabled
+				? this.userSecurityKeysRepository.find({
+					where: {
+						userId: user.id,
+					},
+					select: {
+						id: true,
+						name: true,
+						lastUsed: true,
+					},
+				})
+				: Promise.resolve([]))
+			: undefined;
 
 		// TODO: 例えば avatarUrl: true など間違った型を設定しても型エラーにならないのをどうにかする(ジェネリクス使わない方法で実装するしかなさそう？)
 		const packed = {
@@ -516,15 +455,26 @@ export class UserEntityService implements OnModuleInit {
 			emojis: this.customEmojiService.populateEmojis(user.emojis, user.host),
 			onlineStatus: this.getOnlineStatus(user),
 			// パフォーマンス上の理由で、明示的に設定しない場合はローカルユーザーのみ取得
-			badgeRoles: (this.meta.showRoleBadgesOfRemoteUsers || user.host == null) ? this.roleService.getUserBadgeRoles(user.id).then((rs) => rs
-				.filter((r) => r.isPublic || iAmModerator)
-				.sort((a, b) => b.displayOrder - a.displayOrder)
-				.map((r) => ({
-					name: r.name,
-					iconUrl: r.iconUrl,
-					displayOrder: r.displayOrder,
-				})),
-			) : undefined,
+			badgeRoles: (this.meta.showRoleBadgesOfRemoteUsers || user.host == null)
+				? (userRoles != null
+					? userRoles
+						.filter((r) => r.asBadge && (r.isPublic || iAmModerator))
+						.sort((a, b) => b.displayOrder - a.displayOrder)
+						.map((r) => ({
+							name: r.name,
+							iconUrl: r.iconUrl,
+							displayOrder: r.displayOrder,
+						}))
+					: this.roleService.getUserBadgeRoles(user.id).then((rs) => rs
+						.filter((r) => r.isPublic || iAmModerator)
+						.sort((a, b) => b.displayOrder - a.displayOrder)
+						.map((r) => ({
+							name: r.name,
+							iconUrl: r.iconUrl,
+							displayOrder: r.displayOrder,
+						})),
+					))
+				: undefined,
 
 			...(isDetailed ? {
 				url: profile!.url,
@@ -540,7 +490,7 @@ export class UserEntityService implements OnModuleInit {
 				bannerUrl: user.bannerId == null ? null : user.bannerUrl,
 				bannerBlurhash: user.bannerId == null ? null : user.bannerBlurhash,
 				isLocked: user.isLocked,
-				isSilenced: this.roleService.getUserPolicies(user.id).then(r => !r.canPublicNote),
+				isSilenced: !userPolicies!.canPublicNote,
 				isSuspended: user.isSuspended,
 				description: profile!.description,
 				location: profile!.location,
@@ -552,9 +502,11 @@ export class UserEntityService implements OnModuleInit {
 				followingCount: followingCount ?? 0,
 				notesCount: user.notesCount,
 				pinnedNoteIds: pins.map(pin => pin.noteId),
-				pinnedNotes: this.noteEntityService.packMany(pins.map(pin => pin.note!), me, {
-					detail: true,
-				}),
+				pinnedNotes: pins.length > 0
+					? this.noteEntityService.packMany(pins.map(pin => pin.note!), me, {
+						detail: true,
+					})
+					: [],
 				pinnedPageId: profile!.pinnedPageId,
 				pinnedPage: profile!.pinnedPageId ? this.pageEntityService.pack(profile!.pinnedPageId, me) : null,
 				publicReactions: this.isLocalUser(user) ? profile!.publicReactions : false, // https://github.com/misskey-dev/misskey/issues/12964
@@ -563,8 +515,8 @@ export class UserEntityService implements OnModuleInit {
 				points: points,
 				pointsVisibility: profile!.pointsVisibility,
 				chatScope: user.chatScope,
-				canChat: this.roleService.getUserPolicies(user.id).then(r => r.chatAvailability === 'available'),
-				roles: this.roleService.getUserRoles(user.id).then(roles => roles.filter(role => role.isPublic).sort((a, b) => b.displayOrder - a.displayOrder).map(role => ({
+				canChat: userPolicies!.chatAvailability === 'available',
+				roles: userRoles!.filter(role => role.isPublic).sort((a, b) => b.displayOrder - a.displayOrder).map(role => ({
 					id: role.id,
 					name: role.name,
 					color: role.color,
@@ -573,7 +525,7 @@ export class UserEntityService implements OnModuleInit {
 					isModerator: role.isModerator,
 					isAdministrator: role.isAdministrator,
 					displayOrder: role.displayOrder,
-				}))),
+				})),
 				memo: memo,
 				moderationNote: iAmModerator ? (profile!.moderationNote ?? '') : undefined,
 			} : {}),
@@ -582,7 +534,9 @@ export class UserEntityService implements OnModuleInit {
 				twoFactorEnabled: profile!.twoFactorEnabled,
 				usePasswordLessLogin: profile!.usePasswordLessLogin,
 				securityKeys: profile!.twoFactorEnabled
-					? this.userSecurityKeysRepository.countBy({ userId: user.id }).then(result => result >= 1)
+					? (securityKeysListPromise != null
+						? securityKeysListPromise.then(list => list.length >= 1)
+						: this.userSecurityKeysRepository.countBy({ userId: user.id }).then(result => result >= 1))
 					: false,
 			} : {}),
 
@@ -608,13 +562,13 @@ export class UserEntityService implements OnModuleInit {
 				hideOnlineStatus: user.hideOnlineStatus,
 				hasUnreadSpecifiedNotes: false, // 後方互換性のため
 				hasUnreadMentions: false, // 後方互換性のため
-				hasUnreadChatMessages: this.chatService.hasUnreadMessages(user.id),
+				hasUnreadChatMessages,
 				hasUnreadAnnouncement: unreadAnnouncements!.length > 0,
 				unreadAnnouncements,
 				hasUnreadAntenna: this.getHasUnreadAntenna(user.id),
 				hasUnreadChannel: false, // 後方互換性のため
 				hasUnreadNotification: notificationsInfo?.hasUnread, // 後方互換性のため
-				hasPendingReceivedFollowRequest: this.getHasPendingReceivedFollowRequest(user.id),
+				hasPendingReceivedFollowRequest,
 				unreadNotificationsCount: notificationsInfo?.unreadCount,
 				mutedWords: profile!.mutedWords,
 				hardMutedWords: profile!.hardMutedWords,
@@ -624,24 +578,13 @@ export class UserEntityService implements OnModuleInit {
 				emailNotificationTypes: profile!.emailNotificationTypes,
 				achievements: profile!.achievements,
 				loggedInDays: profile!.loggedInDates.length,
-				policies: this.roleService.getUserPolicies(user.id),
+				policies: userPolicies!,
 			} : {}),
 
 			...(opts.includeSecrets ? {
 				email: profile!.email,
 				emailVerified: profile!.emailVerified,
-				securityKeysList: profile!.twoFactorEnabled
-					? this.userSecurityKeysRepository.find({
-						where: {
-							userId: user.id,
-						},
-						select: {
-							id: true,
-							name: true,
-							lastUsed: true,
-						},
-					})
-					: [],
+				securityKeysList: securityKeysListPromise!,
 			} : {}),
 
 			...(relation ? {
@@ -674,53 +617,70 @@ export class UserEntityService implements OnModuleInit {
 
 		const _users = users.filter((user): user is MiUser => typeof user !== 'string');
 		if (_users.length !== users.length) {
-			_users.push(
-				...await this.usersRepository.findBy({
-					id: In(users.filter((user): user is string => typeof user === 'string')),
-				}),
-			);
+			const missingIds = [...new Set(users.filter((user): user is string => typeof user === 'string'))];
+			if (missingIds.length > 0) {
+				_users.push(
+					...await this.usersRepository.findBy({
+						id: In(missingIds),
+					}),
+				);
+			}
 		}
+		if (_users.length === 0) return [];
 		const _userIds = _users.map(u => u.id);
 
 		// -- 実行者の有無や指定スキーマの種別によって要否が異なる値群を取得
 
-		let profilesMap: Map<MiUser['id'], MiUserProfile> = new Map();
-		let userRelations: Map<MiUser['id'], UserRelation> = new Map();
-		let userMemos: Map<MiUser['id'], string | null> = new Map();
-		let pinNotes: Map<MiUser['id'], MiUserNotePining[]> = new Map();
-
 		const schema = (options?.schema ?? 'UserLite') as S;
-		if (schema !== 'UserLite') {
-			profilesMap = await this.userProfilesRepository.findBy({ userId: In(_userIds) })
-				.then(profiles => new Map(profiles.map(p => [p.userId, p])));
+		const meId = me ? me.id : null;
+		const isDetailed = schema !== 'UserLite';
 
-			const meId = me ? me.id : null;
-			if (meId) {
-				if (_userIds.length > 0) {
-					userMemos = await this.userMemosRepository.findBy({ userId: meId, targetUserId: In(_userIds) })
-						.then(memos => new Map(memos.map(memo => [memo.targetUserId, memo.memo])));
-
-					userRelations = await this.getRelations(meId, _userIds);
-					pinNotes = await this.userNotePiningsRepository.createQueryBuilder('pin')
-						.where('pin.userId IN (:...userIds)', { userIds: _userIds })
-						.innerJoinAndSelect('pin.note', 'note')
-						.getMany()
-						.then(pinsNotes => {
-							const map = new Map<MiUser['id'], MiUserNotePining[]>();
-							for (const note of pinsNotes) {
-								const notes = map.get(note.userId) ?? [];
-								notes.push(note);
-								map.set(note.userId, notes);
-							}
-							for (const [, notes] of map.entries()) {
-								// pack側ではDESCで取得しているので、それに合わせて降順に並び替えておく
-								notes.sort((a, b) => b.id.localeCompare(a.id));
-							}
-							return map;
-						});
-				}
+		const rolePrefetchIds: MiUser['id'][] = [];
+		if (meId) rolePrefetchIds.push(meId);
+		for (const u of _users) {
+			if (isDetailed || this.meta.showRoleBadgesOfRemoteUsers || u.host == null) {
+				rolePrefetchIds.push(u.id);
 			}
 		}
+
+		const [
+			profilesMap,
+			userMemos,
+			userRelations,
+			pinNotes,
+		] = await Promise.all([
+			isDetailed
+				? this.userProfilesRepository.findBy({ userId: In(_userIds) })
+					.then(profiles => new Map(profiles.map(p => [p.userId, p])))
+				: Promise.resolve(new Map<MiUser['id'], MiUserProfile>()),
+			isDetailed && meId
+				? this.userMemosRepository.findBy({ userId: meId, targetUserId: In(_userIds) })
+					.then(memos => new Map(memos.map(memo => [memo.targetUserId, memo.memo])))
+				: Promise.resolve(new Map<MiUser['id'], string | null>()),
+			isDetailed && meId
+				? this.getRelations(meId, _userIds)
+				: Promise.resolve(new Map<MiUser['id'], UserRelation>()),
+			isDetailed
+				? this.userNotePiningsRepository.createQueryBuilder('pin')
+					.where('pin.userId IN (:...userIds)', { userIds: _userIds })
+					.innerJoinAndSelect('pin.note', 'note')
+					.getMany()
+					.then(pinsNotes => {
+						const map = new Map<MiUser['id'], MiUserNotePining[]>();
+						for (const note of pinsNotes) {
+							const notes = map.get(note.userId) ?? [];
+							notes.push(note);
+							map.set(note.userId, notes);
+						}
+						for (const [, notes] of map.entries()) {
+							// pack側ではDESCで取得しているので、それに合わせて降順に並び替えておく
+							notes.sort((a, b) => b.id.localeCompare(a.id));
+						}
+						return map;
+					})
+				: Promise.resolve(new Map<MiUser['id'], MiUserNotePining[]>()),
+			rolePrefetchIds.length > 0 ? this.roleService.prefetchUserAssigns(rolePrefetchIds) : Promise.resolve(),
+		]);
 
 		return Promise.all(
 			_users.map(u => this.pack(
@@ -729,7 +689,7 @@ export class UserEntityService implements OnModuleInit {
 				{
 					...options,
 					schema,
-					userProfile: profilesMap?.get(u.id),
+					userProfile: profilesMap.get(u.id),
 					userRelations: userRelations,
 					userMemos: userMemos,
 					pinNotes: pinNotes,

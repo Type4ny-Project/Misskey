@@ -9,6 +9,8 @@ import type { InboxRuleRepository, RegistrationTicketsRepository } from '@/model
 import { IdService } from '@/core/IdService.js';
 import { DI } from '@/di-symbols.js';
 import { ModerationLogService } from '@/core/ModerationLogService.js';
+import { GlobalEventService } from '@/core/GlobalEventService.js';
+import { InboxRuleService } from '@/core/InboxRuleService.js';
 
 export const meta = {
 	tags: ['admin'],
@@ -44,6 +46,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 
 		private idService: IdService,
 		private moderationLogService: ModerationLogService,
+		private globalEventService: GlobalEventService,
+		private inboxRuleService: InboxRuleService,
 	) {
 		super(meta, paramDef, async (ps, me) => {
 			await this.inboxRuleRepository.insert({
@@ -53,6 +57,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				action: ps.action,
 				description: ps.description,
 			});
+			this.inboxRuleService.invalidateRulesCache();
+			this.globalEventService.publishInternalEvent('inboxRulesUpdated');
 			await this.moderationLogService.log(me, 'setInboxRule', {
 				userId: me.id,
 				rule: {

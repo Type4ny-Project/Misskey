@@ -32,10 +32,15 @@ export class ChannelMutingService {
 		this.mutingChannelsCache = new RedisKVCache<Set<string>>(this.redisClient, 'channelMutingChannels', {
 			lifetime: 1000 * 60 * 30, // 30m
 			memoryCacheLifetime: 1000 * 60, // 1m
-			fetcher: (userId) => this.channelMutingRepository.find({
-				where: { userId: userId },
-				select: { channelId: true },
-			}).then(xs => new Set(xs.map(x => x.channelId))),
+			fetcher: (userId) => this.channelMutingRepository.createQueryBuilder('channel_muting')
+				.select('channel_muting.channelId')
+				.where('channel_muting.userId = :userId', { userId })
+				.andWhere(new Brackets(qb => {
+					qb.where('channel_muting.expiresAt IS NULL')
+						.orWhere('channel_muting.expiresAt > :now', { now: new Date() });
+				}))
+				.getRawMany<{ channel_muting_channelId: string }>()
+				.then(xs => new Set(xs.map(x => x.channel_muting_channelId))),
 			toRedisConverter: (value) => JSON.stringify(Array.from(value)),
 			fromRedisConverter: (value) => new Set(JSON.parse(value)),
 		});
@@ -153,6 +158,8 @@ export class ChannelMutingService {
 			expiresAt: params.expiresAt,
 		});
 
+		await this.mutingChannelsCache.delete(params.requestUserId);
+
 		this.globalEventService.publishInternalEvent('muteChannel', {
 			userId: params.requestUserId,
 			channelId: params.targetChannelId,
@@ -172,6 +179,8 @@ export class ChannelMutingService {
 			userId: params.requestUserId,
 			channelId: params.targetChannelId,
 		});
+
+		await this.mutingChannelsCache.delete(params.requestUserId);
 
 		this.globalEventService.publishInternalEvent('unmuteChannel', {
 			userId: params.requestUserId,

@@ -83,7 +83,12 @@ export class ServerService implements OnApplicationShutdown {
 		const fastify = Fastify({
 			trustProxy: this.config.trustProxy,
 			logger: false,
+			// Reverse proxies such as cloudflared reuse HTTP/1.1 keep-alive connections
+			// for up to 90s by default; keeping the server timeout higher avoids 502 EOF races.
+			keepAliveTimeout: 95_000,
 		});
+		// Node.js requires headersTimeout > keepAliveTimeout.
+		fastify.server.headersTimeout = 100_000;
 		this.#fastify = fastify;
 		registerHttpAccessLog(fastify);
 

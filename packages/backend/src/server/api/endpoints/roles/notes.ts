@@ -105,9 +105,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				.leftJoinAndSelect('renote.user', 'renoteUser');
 
 			// -- ミュートされたチャンネル対策
-			const mutingChannelIds = await this.channelMutingService
-				.list({ requestUserId: me.id }, { idOnly: true })
-				.then(x => x.map(x => x.id));
+			const mutingChannelIds = Array.from(await this.channelMutingService.mutingChannelsCache.fetch(me.id));
 			if (mutingChannelIds.length > 0) {
 				query.andWhere(new Brackets(qb => {
 					qb.orWhere('note.channelId IS NULL');

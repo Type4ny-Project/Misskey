@@ -249,49 +249,62 @@ export default abstract class Chart<T extends Schema> {
 		hour: EntitySchema,
 		day: EntitySchema,
 	} {
-		const createEntity = (span: 'hour' | 'day'): EntitySchema => new EntitySchema({
-			name:
-				span === 'hour' ? `ChartX${name}` :
-				span === 'day' ? `ChartDayX${name}` :
-				new Error('not happen') as never,
-			tableName:
+		const createEntity = (span: 'hour' | 'day'): EntitySchema => {
+			const tableName =
 				span === 'hour' ? `__chart__${camelToSnake(name)}` :
 				span === 'day' ? `__chart_day__${camelToSnake(name)}` :
-				new Error('not happen') as never,
-			columns: {
-				id: {
-					type: 'integer',
-					primary: true,
-					generated: true,
-				},
-				date: {
-					type: 'integer',
-				},
-				...(grouped ? {
-					group: {
-						type: 'varchar',
-						length: 128,
+				new Error('not happen') as never;
+
+			return new EntitySchema({
+				name:
+					span === 'hour' ? `ChartX${name}` :
+					span === 'day' ? `ChartDayX${name}` :
+					new Error('not happen') as never,
+				tableName,
+				columns: {
+					id: {
+						type: 'integer',
+						primary: true,
+						generated: true,
 					},
-				} : {}),
-				...Chart.convertSchemaToColumnDefinitions(schema),
-			},
-			indices: [{
-				columns: grouped ? ['date', 'group'] : ['date'],
-				unique: true,
-			}],
-			uniques: [{
-				columns: grouped ? ['date', 'group'] : ['date'],
-			}],
-			relations: {
-				/* TODO
-					group: {
-						target: () => Foo,
-						type: 'many-to-one',
-						onDelete: 'CASCADE',
+					date: {
+						type: 'integer',
 					},
-				*/
-			},
-		});
+					...(grouped ? {
+						group: {
+							type: 'varchar',
+							length: 128,
+						},
+					} : {}),
+					...Chart.convertSchemaToColumnDefinitions(schema),
+				},
+				indices: grouped ? [
+					{
+						columns: ['date', 'group'],
+						unique: true,
+					},
+					{
+						name: `IDX_${tableName}_group_date`,
+						columns: ['group', 'date'],
+					},
+				] : [{
+					columns: ['date'],
+					unique: true,
+				}],
+				uniques: [{
+					columns: grouped ? ['date', 'group'] : ['date'],
+				}],
+				relations: {
+					/* TODO
+						group: {
+							target: () => Foo,
+							type: 'many-to-one',
+							onDelete: 'CASCADE',
+						},
+					*/
+				},
+			});
+		};
 
 		return {
 			hour: createEntity('hour'),

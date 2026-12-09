@@ -145,9 +145,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		if (me) {
 			this.queryService.generateMutedUserRenotesQueryForNotes(query, me);
 
-			const mutedChannelIds = await this.channelMutingService
-				.list({ requestUserId: me.id }, { idOnly: true })
-				.then(x => x.map(x => x.id));
+			const mutedChannelIds = Array.from(await this.channelMutingService.mutingChannelsCache.fetch(me.id));
 			if (mutedChannelIds.length > 0) {
 				query.andWhere(new Brackets(qb => {
 					qb.orWhere('note.renoteChannelId IS NULL')

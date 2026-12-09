@@ -186,7 +186,7 @@ export class RoleService implements OnApplicationShutdown, OnModuleInit {
 		private fanoutTimelineService: FanoutTimelineService,
 	) {
 		this.rolesCache = new MemorySingleCache<MiRole[]>(1000 * 60 * 60); // 1h
-		this.roleAssignmentByUserIdCache = new MemoryKVCache<MiRoleAssignment[]>(1000 * 60 * 5); // 5m
+		this.roleAssignmentByUserIdCache = new MemoryKVCache<MiRoleAssignment[]>(1000 * 60 * 60); // 1h (invalidated via internal events)
 
 		this.redisForSub.on('message', this.onMessage);
 	}
@@ -355,6 +355,24 @@ export class RoleService implements OnApplicationShutdown, OnModuleInit {
 	}
 
 	@bindThis
+	public async prefetchUserAssigns(userIds: MiUser['id'][]): Promise<void> {
+		const missing = [...new Set(userIds)].filter(id => this.roleAssignmentByUserIdCache.get(id) === undefined);
+		if (missing.length === 0) return;
+
+		const assigns = await this.roleAssignmentsRepository.findBy({ userId: In(missing) });
+		const byUserId = new Map<MiUser['id'], MiRoleAssignment[]>();
+		for (const id of missing) {
+			byUserId.set(id, []);
+		}
+		for (const assign of assigns) {
+			byUserId.get(assign.userId)?.push(assign);
+		}
+		for (const [id, list] of byUserId.entries()) {
+			this.roleAssignmentByUserIdCache.set(id, list);
+		}
+	}
+
+	@bindThis
 	public async getUserAssigns(userId: MiUser['id']) {
 		const now = Date.now();
 		let assigns = await this.roleAssignmentByUserIdCache.fetch(userId, () => this.roleAssignmentsRepository.findBy({ userId }));
@@ -396,12 +414,8 @@ export class RoleService implements OnApplicationShutdown, OnModuleInit {
 	}
 
 	@bindThis
-	public async getUserPolicies(userId: MiUser['id'] | null): Promise<RolePolicies> {
+	public computePoliciesFromRoles(roles: MiRole[]): RolePolicies {
 		const basePolicies = { ...DEFAULT_POLICIES, ...this.meta.policies };
-
-		if (userId == null) return basePolicies;
-
-		const roles = await this.getUserRoles(userId);
 
 		function calc<T extends keyof RolePolicies>(name: T, aggregate: (values: RolePolicies[T][]) => RolePolicies[T]) {
 			if (roles.length === 0) return aggregate([basePolicies[name]]);
@@ -488,13 +502,22 @@ export class RoleService implements OnApplicationShutdown, OnModuleInit {
 	}
 
 	@bindThis
+	public async getUserPolicies(userId: MiUser['id'] | null): Promise<RolePolicies> {
+		if (userId == null) return { ...DEFAULT_POLICIES, ...this.meta.policies };
+		const roles = await this.getUserRoles(userId);
+		return this.computePoliciesFromRoles(roles);
+	}
+
+	@bindThis
 	private async isConfiguredAdminUser(user: RoleUser | null): Promise<boolean> {
 		if (user == null) return false;
 		if (this.config.rootUserName == null && this.config.adminUserName == null) return false;
 
 		const localUser = user.username != null && 'host' in user
 			? user
-			: await this.usersRepository.findOneBy({ id: user.id });
+			: (this.cacheService?.userByIdCache
+				? await this.cacheService.userByIdCache.fetchMaybe(user.id, async () => (await this.usersRepository.findOneBy({ id: user.id })) ?? undefined)
+				: await this.usersRepository.findOneBy({ id: user.id }));
 
 		if (localUser == null || localUser.host != null) return false;
 
@@ -519,6 +542,18 @@ export class RoleService implements OnApplicationShutdown, OnModuleInit {
 		});
 
 		return users.map(user => user.id);
+	}
+
+	@bindThis
+	public async isModeratorWithRoles(user: RoleUser | null, roles: MiRole[]): Promise<boolean> {
+		if (user == null) return false;
+		return (this.meta.rootUserId === user.id) || await this.isConfiguredAdminUser(user) || roles.some(r => r.isModerator || r.isAdministrator);
+	}
+
+	@bindThis
+	public async isAdministratorWithRoles(user: RoleUser | null, roles: MiRole[]): Promise<boolean> {
+		if (user == null) return false;
+		return (this.meta.rootUserId === user.id) || await this.isConfiguredAdminUser(user) || roles.some(r => r.isAdministrator);
 	}
 
 	@bindThis

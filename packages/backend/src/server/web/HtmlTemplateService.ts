@@ -150,6 +150,35 @@ export class HtmlTemplateService {
 	}
 
 	@bindThis
+	private getPreconnectOrigins(): string[] {
+		const origins = new Set<string>();
+		let selfOrigin: string | null = null;
+		try {
+			selfOrigin = new URL(this.config.url).origin;
+		} catch {
+			// Ignore malformed config.url
+		}
+
+		const candidates = [
+			this.config.mediaProxy,
+			this.meta.useObjectStorage ? this.meta.objectStorageBaseUrl : null,
+		];
+		for (const candidate of candidates) {
+			if (!candidate) continue;
+			try {
+				const origin = new URL(candidate).origin;
+				if (origin !== selfOrigin) {
+					origins.add(origin);
+				}
+			} catch {
+				// Ignore relative or invalid URLs
+			}
+		}
+
+		return Array.from(origins);
+	}
+
+	@bindThis
 	public async getCommonData(): Promise<CommonData> {
 		await this.prepareFrontendAssets();
 
@@ -166,6 +195,7 @@ export class HtmlTemplateService {
 			notFoundImageUrl: this.meta.notFoundImageUrl ?? 'https://xn--931a.moe/assets/not-found.jpg',
 			instanceUrl: this.config.url,
 			metaJson: htmlSafeJsonStringify(await this.metaEntityService.packDetailed(this.meta)),
+			preconnectOrigins: this.getPreconnectOrigins(),
 			now: Date.now(),
 			federationEnabled: this.meta.federation !== 'none',
 			frontendViteFiles: this.frontendViteFiles,

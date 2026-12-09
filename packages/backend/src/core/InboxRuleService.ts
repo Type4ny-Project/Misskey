@@ -4,39 +4,70 @@
  */
 import { randomUUID } from 'node:crypto';
 import * as Redis from 'ioredis';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, OnApplicationShutdown } from '@nestjs/common';
 import { bindThis } from '@/decorators.js';
 import type { MiRemoteUser } from '@/models/User.js';
 import { IdService } from '@/core/IdService.js';
 import { isAnnounce, isCreate, isFollow, isLike, isNote, isPost } from '@/core/activitypub/type.js';
-import type { IObject, IPost } from '@/core/activitypub/type.js';
-import type { InstancesRepository } from '@/models/_.js';
+import type { IObject } from '@/core/activitypub/type.js';
+import type { InboxRuleRepository, MiInboxRule, MiInstance } from '@/models/_.js';
 import { DI } from '@/di-symbols.js';
 import { UtilityService } from '@/core/UtilityService.js';
-import { InstanceEntityService } from '@/core/entities/InstanceEntityService.js';
+import { FederatedInstanceService } from '@/core/FederatedInstanceService.js';
 import type { InboxRuleCondFormulaValue } from '@/models/InboxRule.js';
 import { ApMentionService } from '@/core/activitypub/models/ApMentionService.js';
 import type { MiMeta } from '@/models/Meta.js';
+import { MemorySingleCache } from '@/misc/cache.js';
+import type { GlobalEvents } from '@/core/GlobalEventService.js';
 
 type FollowRequestCounts = { user: number; server: number };
 
 @Injectable()
-export class InboxRuleService {
+export class InboxRuleService implements OnApplicationShutdown {
+	private rulesCache: MemorySingleCache<MiInboxRule[]>;
+
 	constructor(
 		@Inject(DI.redis)
 		private redisClient: Redis.Redis,
 
-		@Inject(DI.instancesRepository)
-		private instancesRepository: InstancesRepository,
+		@Inject(DI.redisForSub)
+		private redisForSub: Redis.Redis,
+
+		@Inject(DI.inboxRuleRepository)
+		private inboxRuleRepository: InboxRuleRepository,
 
 		@Inject(DI.meta)
 		private meta: MiMeta,
 
 		private idService: IdService,
 		private utilityService: UtilityService,
-		private instanceEntityService: InstanceEntityService,
+		private federatedInstanceService: FederatedInstanceService,
 		private apMentionService: ApMentionService,
 	) {
+		this.rulesCache = new MemorySingleCache<MiInboxRule[]>(1000 * 60 * 60); // 1h
+		this.redisForSub.on?.('message', this.onMessage);
+	}
+
+	@bindThis
+	private onMessage(_: string, data: string): void {
+		const obj = JSON.parse(data);
+
+		if (obj.channel === 'internal') {
+			const { type } = obj.message as GlobalEvents['internal']['payload'];
+			if (type === 'inboxRulesUpdated') {
+				this.rulesCache.delete();
+			}
+		}
+	}
+
+	@bindThis
+	public invalidateRulesCache(): void {
+		this.rulesCache.delete();
+	}
+
+	@bindThis
+	public async getRules(): Promise<MiInboxRule[]> {
+		return await this.rulesCache.fetch(() => this.inboxRuleRepository.find());
 	}
 
 	@bindThis
@@ -63,24 +94,40 @@ export class InboxRuleService {
 	@bindThis
 	async evalCond(activity: IObject, user: MiRemoteUser, value: InboxRuleCondFormulaValue, followRequestCounts?: FollowRequestCounts, resolveObject?: (object: string | IObject) => Promise<IObject>): Promise<boolean> {
 		const object = isCreate(activity) && typeof activity.object !== 'string' ? activity.object : activity;
-		const instanceUnpack = await this.instancesRepository
-			.findOneBy({ host: this.utilityService.toPuny(user.host) });
-		if (!instanceUnpack) {
-			return false;
-		}
-		const instance = await this.instanceEntityService.pack(instanceUnpack, user);
+		let instancePromise: Promise<MiInstance | null> | undefined;
+		const getInstance = () => (instancePromise ??= this.federatedInstanceService.fetch(user.host));
+		return await this.evalCondNode(activity, object, user, value, getInstance, followRequestCounts, resolveObject);
+	}
+
+	private async evalCondNode(
+		activity: IObject,
+		object: IObject,
+		user: MiRemoteUser,
+		value: InboxRuleCondFormulaValue,
+		getInstance: () => Promise<MiInstance | null>,
+		followRequestCounts?: FollowRequestCounts,
+		resolveObject?: (object: string | IObject) => Promise<IObject>,
+	): Promise<boolean> {
 		try {
 			switch (value.type) {
 				case 'and': {
-					const results = await Promise.all(value.values.map(v => this.evalCond(activity, user, v, followRequestCounts, resolveObject)));
-					return results.every(result => result);
+					for (const v of value.values) {
+						if (!(await this.evalCondNode(activity, object, user, v, getInstance, followRequestCounts, resolveObject))) {
+							return false;
+						}
+					}
+					return true;
 				}
 				case 'or': {
-					const results = await Promise.all(value.values.map(v => this.evalCond(activity, user, v, followRequestCounts, resolveObject)));
-					return results.some(result => result);
+					for (const v of value.values) {
+						if (await this.evalCondNode(activity, object, user, v, getInstance, followRequestCounts, resolveObject)) {
+							return true;
+						}
+					}
+					return false;
 				}
 				case 'not': {
-					return !(await this.evalCond(activity, user, value.value, followRequestCounts, resolveObject));
+					return !(await this.evalCondNode(activity, object, user, value.value, getInstance, followRequestCounts, resolveObject));
 				}
 				// サスペンド済みユーザである
 				case 'isSuspended': {
@@ -184,27 +231,32 @@ export class InboxRuleService {
 				}
 				// 指定されたサーバーソフトウェア
 				case 'serverSoftware': {
-					return instance.softwareName === value.value;
+					const instance = await getInstance();
+					return instance != null && instance.softwareName === value.value;
 				}
 				// サーバーサイレンスされている
 				case 'serverIsSilenced': {
-					return instance.isSilenced;
+					return this.utilityService.isSilencedHost(this.meta.silencedHosts, this.utilityService.toPuny(user.host));
 				}
 				// このサーバーのユーザーからフォローされているユーザーの数が～以下
 				case 'serverPubLessThanOrEq': {
-					return instance.followersCount <= value.value;
+					const instance = await getInstance();
+					return instance != null && instance.followersCount <= value.value;
 				}
 				// このサーバーのユーザーからフォローされているユーザーの数が～以上
 				case 'serverPubMoreThanOrEq': {
-					return instance.followersCount >= value.value;
+					const instance = await getInstance();
+					return instance != null && instance.followersCount >= value.value;
 				}
 				// このサーバーのユーザーをフォローしているユーザーの数が～以下
 				case 'serverSubLessThanOrEq': {
-					return instance.followingCount <= value.value;
+					const instance = await getInstance();
+					return instance != null && instance.followingCount <= value.value;
 				}
 				// このサーバーのユーザーをフォローしているユーザーの数が～以上
 				case 'serverSubMoreThanOrEq': {
-					return instance.followingCount >= value.value;
+					const instance = await getInstance();
+					return instance != null && instance.followingCount >= value.value;
 				}
 
 				default:
@@ -214,5 +266,15 @@ export class InboxRuleService {
 			// TODO: log error
 			return false;
 		}
+	}
+
+	@bindThis
+	public dispose(): void {
+		this.redisForSub.off?.('message', this.onMessage);
+	}
+
+	@bindThis
+	public onApplicationShutdown(): void {
+		this.dispose();
 	}
 }

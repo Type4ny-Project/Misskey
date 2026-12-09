@@ -8,7 +8,7 @@ import * as Redis from 'ioredis';
 import { In, IsNull } from 'typeorm';
 import { EmojiSuggestionService } from '@/core/EmojiSuggestionService.js';
 import { EmojiEntityService } from '@/core/entities/EmojiEntityService.js';
-import { GlobalEventService } from '@/core/GlobalEventService.js';
+import { GlobalEventService, type GlobalEvents } from '@/core/GlobalEventService.js';
 import { IdService } from '@/core/IdService.js';
 import { ModerationLogService } from '@/core/ModerationLogService.js';
 import { UtilityService } from '@/core/UtilityService.js';
@@ -66,6 +66,8 @@ export class CustomEmojiService implements OnApplicationShutdown {
 	constructor(
 		@Inject(DI.redis)
 		private redisClient: Redis.Redis,
+		@Inject(DI.redisForSub)
+		private redisForSub: Redis.Redis,
 		@Inject(DI.emojisRepository)
 		private emojisRepository: EmojisRepository,
 		private utilityService: UtilityService,
@@ -78,8 +80,8 @@ export class CustomEmojiService implements OnApplicationShutdown {
 		this.emojisCache = new MemoryKVCache<MiEmoji | null>(1000 * 60 * 60 * 12); // 12h
 
 		this.localEmojisCache = new RedisSingleCache<Map<string, MiEmoji>>(this.redisClient, 'localEmojis', {
-			lifetime: 1000 * 60 * 30, // 30m
-			memoryCacheLifetime: 1000 * 60 * 3, // 3m
+			lifetime: 1000 * 60 * 60 * 24, // 24h (invalidated via localEmojisUpdated internal event)
+			memoryCacheLifetime: 1000 * 60 * 60 * 6, // 6h
 			fetcher: () => this.emojisRepository.find({ where: { host: IsNull() } }).then(emojis => new Map(emojis.map(emoji => [emoji.name, emoji]))),
 			toRedisConverter: (value) => JSON.stringify(Array.from(value.values())),
 			fromRedisConverter: (value) => {
@@ -89,6 +91,27 @@ export class CustomEmojiService implements OnApplicationShutdown {
 				}]));
 			},
 		});
+
+		this.redisForSub.on('message', this.onMessage);
+	}
+
+	@bindThis
+	private onMessage(_: string, data: string): void {
+		const obj = JSON.parse(data);
+
+		if (obj.channel === 'internal') {
+			const { type } = obj.message as GlobalEvents['internal']['payload'];
+			if (type === 'localEmojisUpdated') {
+				this.localEmojisCache.clearMemoryCache();
+			}
+		}
+	}
+
+	@bindThis
+	private refreshLocalEmojisCache(): void {
+		this.localEmojisCache.refresh().then(() => {
+			this.globalEventService.publishInternalEvent('localEmojisUpdated');
+		}).catch(() => {});
 	}
 
 	@bindThis
@@ -123,7 +146,7 @@ export class CustomEmojiService implements OnApplicationShutdown {
 
 		if (data.host == null) {
 			await this.emojiSuggestionService.syncEmoji(emoji);
-			this.localEmojisCache.refresh();
+			this.refreshLocalEmojisCache();
 
 			this.globalEventService.publishBroadcastStream('emojiAdded', {
 				emoji: await this.emojiEntityService.packDetailed(emoji.id),
@@ -185,7 +208,7 @@ export class CustomEmojiService implements OnApplicationShutdown {
 			roleIdsThatCanBeUsedThisEmojiAsReaction: data.roleIdsThatCanBeUsedThisEmojiAsReaction ?? undefined,
 		});
 
-		this.localEmojisCache.refresh();
+		this.refreshLocalEmojisCache();
 
 		await this.emojiSuggestionService.syncEmoji(await this.emojisRepository.findOneByOrFail({ id }), false, doNameUpdate ? emoji.name : undefined);
 
@@ -229,7 +252,7 @@ export class CustomEmojiService implements OnApplicationShutdown {
 			});
 		}
 
-		this.localEmojisCache.refresh();
+		this.refreshLocalEmojisCache();
 
 		this.globalEventService.publishBroadcastStream('emojiUpdated', {
 			emojis: await this.emojiEntityService.packDetailedMany(ids),
@@ -245,7 +268,7 @@ export class CustomEmojiService implements OnApplicationShutdown {
 			aliases: aliases,
 		});
 
-		this.localEmojisCache.refresh();
+		this.refreshLocalEmojisCache();
 
 		this.globalEventService.publishBroadcastStream('emojiUpdated', {
 			emojis: await this.emojiEntityService.packDetailedMany(ids),
@@ -265,7 +288,7 @@ export class CustomEmojiService implements OnApplicationShutdown {
 			});
 		}
 
-		this.localEmojisCache.refresh();
+		this.refreshLocalEmojisCache();
 
 		this.globalEventService.publishBroadcastStream('emojiUpdated', {
 			emojis: await this.emojiEntityService.packDetailedMany(ids),
@@ -281,7 +304,7 @@ export class CustomEmojiService implements OnApplicationShutdown {
 			category: category,
 		});
 
-		this.localEmojisCache.refresh();
+		this.refreshLocalEmojisCache();
 
 		this.globalEventService.publishBroadcastStream('emojiUpdated', {
 			emojis: await this.emojiEntityService.packDetailedMany(ids),
@@ -297,7 +320,7 @@ export class CustomEmojiService implements OnApplicationShutdown {
 			license: license,
 		});
 
-		this.localEmojisCache.refresh();
+		this.refreshLocalEmojisCache();
 
 		this.globalEventService.publishBroadcastStream('emojiUpdated', {
 			emojis: await this.emojiEntityService.packDetailedMany(ids),
@@ -311,7 +334,7 @@ export class CustomEmojiService implements OnApplicationShutdown {
 		await this.emojisRepository.delete(emoji.id);
 		await this.emojiSuggestionService.syncEmoji(emoji, true);
 
-		this.localEmojisCache.refresh();
+		this.refreshLocalEmojisCache();
 
 		this.globalEventService.publishBroadcastStream('emojiDeleted', {
 			emojis: [await this.emojiEntityService.packDetailed(emoji)],
@@ -343,7 +366,7 @@ export class CustomEmojiService implements OnApplicationShutdown {
 			}
 		}
 
-		this.localEmojisCache.refresh();
+		this.refreshLocalEmojisCache();
 
 		this.globalEventService.publishBroadcastStream('emojiDeleted', {
 			emojis: await this.emojiEntityService.packDetailedMany(emojis),
@@ -423,17 +446,24 @@ export class CustomEmojiService implements OnApplicationShutdown {
 	 */
 	@bindThis
 	public async prefetchEmojis(emojis: { name: string; host: string | null; }[]): Promise<void> {
-		const notCachedEmojis = emojis.filter(emoji => this.emojisCache.get(`${emoji.name} ${emoji.host}`) == null);
-		const emojisQuery: any[] = [];
-		const hosts = new Set(notCachedEmojis.map(e => e.host));
-		for (const host of hosts) {
-			if (host == null) continue;
-			emojisQuery.push({
-				name: In(notCachedEmojis.filter(e => e.host === host).map(e => e.name)),
-				host: host,
-			});
+		const byHost = new Map<string, Set<string>>();
+		for (const emoji of emojis) {
+			if (emoji.host == null) continue;
+			if (this.emojisCache.get(`${emoji.name} ${emoji.host}`) !== undefined) continue;
+			let names = byHost.get(emoji.host);
+			if (!names) {
+				names = new Set<string>();
+				byHost.set(emoji.host, names);
+			}
+			names.add(emoji.name);
 		}
-		const _emojis = emojisQuery.length > 0 ? await this.emojisRepository.find({
+		if (byHost.size === 0) return;
+
+		const emojisQuery = Array.from(byHost.entries()).map(([host, names]) => ({
+			name: In(Array.from(names)),
+			host,
+		}));
+		const _emojis = await this.emojisRepository.find({
 			where: emojisQuery,
 			select: {
 				name: true,
@@ -441,9 +471,20 @@ export class CustomEmojiService implements OnApplicationShutdown {
 				originalUrl: true,
 				publicUrl: true,
 			},
-		}) : [];
+		});
+		const foundKeys = new Set<string>();
 		for (const emoji of _emojis) {
-			this.emojisCache.set(`${emoji.name} ${emoji.host}`, emoji);
+			const key = `${emoji.name} ${emoji.host}`;
+			foundKeys.add(key);
+			this.emojisCache.set(key, emoji);
+		}
+		for (const [host, names] of byHost.entries()) {
+			for (const name of names) {
+				const key = `${name} ${host}`;
+				if (!foundKeys.has(key)) {
+					this.emojisCache.set(key, null);
+				}
+			}
 		}
 	}
 
@@ -613,6 +654,7 @@ export class CustomEmojiService implements OnApplicationShutdown {
 
 	@bindThis
 	public dispose(): void {
+		this.redisForSub.off('message', this.onMessage);
 		this.emojisCache.dispose();
 	}
 

@@ -140,14 +140,13 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 	}
 
 	private async getFromDb(ps: { untilId: string | null; sinceId: string | null; limit: number; includeMyRenotes: boolean; includeRenotedMyNotes: boolean; includeLocalRenotes: boolean; withFiles: boolean; withRenotes: boolean; }, me: MiLocalUser) {
-		const followees = await this.userFollowingService.getFollowees(me.id);
-
-		const mutingChannelIds = await this.channelMutingService
-			.list({ requestUserId: me.id }, { idOnly: true })
-			.then(x => x.map(x => x.id));
-		const followingChannelIds = await this.channelFollowingService
-			.list({ requestUserId: me.id }, { idOnly: true })
-			.then(x => x.map(x => x.id).filter(x => !mutingChannelIds.includes(x)));
+		const [followees, mutingChannelSet, followingChannelSet] = await Promise.all([
+			this.userFollowingService.getFollowees(me.id),
+			this.channelMutingService.mutingChannelsCache.fetch(me.id),
+			this.channelFollowingService.userFollowingChannelsCache.fetch(me.id),
+		]);
+		const mutingChannelIds = Array.from(mutingChannelSet);
+		const followingChannelIds = Array.from(followingChannelSet).filter(x => !mutingChannelSet.has(x));
 
 		//#region Construct query
 		const query = this.queryService.makePaginationQuery(this.notesRepository.createQueryBuilder('note'), ps.sinceId, ps.untilId)

@@ -3,21 +3,25 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { Brackets } from 'typeorm';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, OnApplicationShutdown } from '@nestjs/common';
+import * as Redis from 'ioredis';
 import JSON5 from 'json5';
 import type { Packed } from '@/misc/json-schema.js';
 import type { MiMeta } from '@/models/Meta.js';
-import type { AdsRepository } from '@/models/_.js';
+import type { AdsRepository, MiAd } from '@/models/_.js';
 import { MAX_NOTE_TEXT_LENGTH } from '@/const.js';
 import { bindThis } from '@/decorators.js';
 import { SystemAccountService } from '@/core/SystemAccountService.js';
 import type { Config } from '@/config.js';
 import { DI } from '@/di-symbols.js';
 import { DEFAULT_POLICIES } from '@/core/RoleService.js';
+import { MemorySingleCache } from '@/misc/cache.js';
+import type { GlobalEvents } from '@/core/GlobalEventService.js';
 
 @Injectable()
-export class MetaEntityService {
+export class MetaEntityService implements OnApplicationShutdown {
+	private adsCache: MemorySingleCache<MiAd[]>;
+
 	constructor(
 		@Inject(DI.config)
 		private config: Config,
@@ -25,11 +29,34 @@ export class MetaEntityService {
 		@Inject(DI.meta)
 		private meta: MiMeta,
 
+		@Inject(DI.redisForSub)
+		private redisForSub: Redis.Redis,
+
 		@Inject(DI.adsRepository)
 		private adsRepository: AdsRepository,
 
 		private systemAccountService: SystemAccountService,
-	) { }
+	) {
+		this.adsCache = new MemorySingleCache<MiAd[]>(1000 * 60 * 10); // 10m
+		this.redisForSub.on?.('message', this.onMessage);
+	}
+
+	@bindThis
+	private onMessage(_: string, data: string): void {
+		const obj = JSON.parse(data);
+
+		if (obj.channel === 'internal') {
+			const { type } = obj.message as GlobalEvents['internal']['payload'];
+			if (type === 'adsUpdated') {
+				this.adsCache.delete();
+			}
+		}
+	}
+
+	@bindThis
+	public invalidateAdsCache(): void {
+		this.adsCache.delete();
+	}
 
 	@bindThis
 	public async pack(meta?: MiMeta): Promise<Packed<'MetaLite'>> {
@@ -39,15 +66,15 @@ export class MetaEntityService {
 			instance = this.meta;
 		}
 
-		const ads = await this.adsRepository.createQueryBuilder('ads')
-			.where('ads.expiresAt > :now', { now: new Date() })
-			.andWhere('ads.startsAt <= :now', { now: new Date() })
-			.andWhere(new Brackets(qb => {
-				// 曜日のビットフラグを確認する
-				qb.where('ads.dayOfWeek & :dayOfWeek > 0', { dayOfWeek: 1 << new Date().getDay() })
-					.orWhere('ads.dayOfWeek = 0');
-			}))
-			.getMany();
+		const now = new Date();
+		const nowMs = now.getTime();
+		const dayBit = 1 << now.getDay();
+		const allAds = await this.adsCache.fetch(() => this.adsRepository.find());
+		const ads = allAds.filter(ad =>
+			ad.expiresAt.getTime() > nowMs &&
+			ad.startsAt.getTime() <= nowMs &&
+			((ad.dayOfWeek & dayBit) > 0 || ad.dayOfWeek === 0),
+		);
 
 		// クライアントの手間を減らすためあらかじめJSONに変換しておく
 		let defaultLightTheme = null;
@@ -154,9 +181,10 @@ export class MetaEntityService {
 			instance = this.meta;
 		}
 
-		const packed = await this.pack(instance);
-
-		const proxyAccount = await this.systemAccountService.fetch('proxy');
+		const [packed, proxyAccount] = await Promise.all([
+			this.pack(instance),
+			this.systemAccountService.fetch('proxy'),
+		]);
 
 		const packDetailed: Packed<'MetaDetailed'> = {
 			...packed,
@@ -179,5 +207,15 @@ export class MetaEntityService {
 		};
 
 		return packDetailed;
+	}
+
+	@bindThis
+	public dispose(): void {
+		this.redisForSub.off?.('message', this.onMessage);
+	}
+
+	@bindThis
+	public onApplicationShutdown(): void {
+		this.dispose();
 	}
 }

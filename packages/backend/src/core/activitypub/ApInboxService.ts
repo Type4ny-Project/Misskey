@@ -159,7 +159,9 @@ export class ApInboxService {
 		if (actor.isSuspended) return;
 
 		const followRequestCounts = isFollow(activity) ? await this.inboxRuleService.recordFollowRequest(actor, receipt?.id, receipt?.timestamp) : undefined;
-		const rules = await this.inboxRuleRepository.find();
+		const rules = typeof this.inboxRuleService?.getRules === 'function'
+			? await this.inboxRuleService.getRules()
+			: await this.inboxRuleRepository.find();
 		// Share the resolved object between condition evaluation and import.
 		let resolvedObject: Promise<IObject> | undefined;
 		const resolveObject = (object: string | IObject) => resolvedObject ??= (async () => {

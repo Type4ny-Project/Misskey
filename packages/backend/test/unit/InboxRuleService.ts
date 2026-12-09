@@ -17,17 +17,48 @@ const sender = { host: 'remote.example' } as MiRemoteUser;
 const follow = { type: 'Follow', object: 'https://local.example/users/alice' };
 const condition: InboxRuleCondFormulaValue = { id: 'follow', type: 'thisActivityIsFollow' };
 
-function createService(redisClient?: Redis.Redis) {
+function createService(opts?: {
+	redisClient?: Redis.Redis;
+	rules?: unknown[];
+	instance?: Record<string, unknown> | null;
+	silencedHosts?: string[];
+}) {
+	const listeners = new Map<string, ((...args: any[]) => void)[]>();
+	const redisForSub = {
+		on: vi.fn((event: string, fn: (...args: any[]) => void) => {
+			listeners.set(event, [...(listeners.get(event) ?? []), fn]);
+		}),
+		off: vi.fn((event: string, fn: (...args: any[]) => void) => {
+			listeners.set(event, (listeners.get(event) ?? []).filter(x => x !== fn));
+		}),
+		emit: (event: string, ...args: any[]) => {
+			for (const fn of listeners.get(event) ?? []) fn(...args);
+		},
+	};
+	const inboxRuleRepository = {
+		find: vi.fn().mockResolvedValue(opts?.rules ?? []),
+	};
+	const federatedInstanceService = {
+		fetch: vi.fn().mockResolvedValue(opts && 'instance' in opts ? opts.instance : { host: sender.host }),
+	};
+	const utilityService = {
+		toPuny: (host: string) => host,
+		isSilencedHost: (silencedHosts: string[], host: string) => silencedHosts.includes(host),
+	};
 	const dependencies = [
-		redisClient ?? {},
-		{ findOneBy: vi.fn().mockResolvedValue({ host: sender.host }) },
+		opts?.redisClient ?? {},
+		redisForSub,
+		inboxRuleRepository,
+		{ silencedHosts: opts?.silencedHosts ?? [] },
 		{},
-		{},
-		{ toPuny: (host: string) => host },
-		{ pack: vi.fn().mockResolvedValue({ host: sender.host }) },
+		utilityService,
+		federatedInstanceService,
 		{},
 	] as unknown as ConstructorParameters<typeof InboxRuleService>;
-	return new InboxRuleService(...dependencies);
+	const service = new InboxRuleService(...dependencies);
+	return Object.assign(service, {
+		_mocks: { redisForSub, inboxRuleRepository, federatedInstanceService },
+	});
 }
 
 describe('InboxRuleService follow request condition', () => {
@@ -88,7 +119,7 @@ describe('InboxRuleService hourly follow request conditions', () => {
 test('hourly counters include each receipt, share server counts, isolate accounts and expire old receipts', async () => {
 	const config = loadConfig();
 	const redis = new Redis.Redis(config.redis.port, config.redis.host);
-	const service = createService(redis);
+	const service = createService({ redisClient: redis });
 	const suffix = randomUUID();
 	const alice = { id: `alice-${suffix}`, host: `${suffix}.example` } as MiRemoteUser;
 	const bob = { id: `bob-${suffix}`, host: alice.host } as MiRemoteUser;
@@ -106,9 +137,11 @@ test('hourly counters include each receipt, share server counts, isolate account
 			id: 'rate-rule', action: { type: 'reject' },
 			condFormula: { id: 'and', type: 'and', values: [condition, { id: 'rate', type: 'userFollowRequestsLastHourMoreThanOrEq', value: 3 }] },
 		};
+		service._mocks.inboxRuleRepository.find.mockResolvedValue([rejectRule, rejectRule]);
+		service.invalidateRulesCache();
 		const inboxDependencies = {
 			inboxRuleService: service,
-			inboxRuleRepository: { find: vi.fn().mockResolvedValue([rejectRule, rejectRule]) },
+			inboxRuleRepository: service._mocks.inboxRuleRepository,
 			moderationLogService: { log: vi.fn() },
 			follow: vi.fn().mockResolvedValue('accepted'),
 			create: vi.fn().mockResolvedValue('created'),
@@ -132,6 +165,72 @@ test('hourly counters include each receipt, share server counts, isolate account
 	}
 });
 
+describe('InboxRuleService caching and lazy instance lookup', () => {
+	test('does not fetch federated instance for non-instance conditions', async () => {
+		const service = createService();
+		const formula: InboxRuleCondFormulaValue = {
+			id: 'and', type: 'and', values: [
+				condition,
+				{ id: 'host', type: 'serverHost', value: sender.host },
+			],
+		};
+		expect(await service.evalCond(follow, sender, formula)).toBe(true);
+		expect(service._mocks.federatedInstanceService.fetch).not.toHaveBeenCalled();
+	});
+
+	test('fetches federated instance at most once across nested server conditions and short-circuits', async () => {
+		const service = createService({
+			instance: { host: sender.host, softwareName: 'mastodon', followersCount: 5, followingCount: 2 },
+		});
+		const formula: InboxRuleCondFormulaValue = {
+			id: 'and', type: 'and', values: [
+				{ id: 'sw', type: 'serverSoftware', value: 'mastodon' },
+				{ id: 'pub', type: 'serverPubMoreThanOrEq', value: 3 },
+				{ id: 'sub', type: 'serverSubLessThanOrEq', value: 10 },
+			],
+		};
+		expect(await service.evalCond(follow, sender, formula)).toBe(true);
+		expect(service._mocks.federatedInstanceService.fetch).toHaveBeenCalledTimes(1);
+
+		const shortCircuitService = createService({
+			instance: { host: sender.host, softwareName: 'mastodon', followersCount: 5, followingCount: 2 },
+		});
+		const shortCircuitFormula: InboxRuleCondFormulaValue = {
+			id: 'and', type: 'and', values: [
+				condition,
+				{ id: 'sw', type: 'serverSoftware', value: 'mastodon' },
+			],
+		};
+		expect(await shortCircuitService.evalCond({ type: 'Create', object: { type: 'Note' } } as IObject, sender, shortCircuitFormula)).toBe(false);
+		expect(shortCircuitService._mocks.federatedInstanceService.fetch).not.toHaveBeenCalled();
+	});
+
+	test('evaluates serverIsSilenced directly from meta without fetching instance', async () => {
+		const service = createService({ silencedHosts: [sender.host] });
+		expect(await service.evalCond(follow, sender, { id: 'silenced', type: 'serverIsSilenced' })).toBe(true);
+		expect(service._mocks.federatedInstanceService.fetch).not.toHaveBeenCalled();
+	});
+
+	test('caches getRules() in memory and invalidates on inboxRulesUpdated internal event', async () => {
+		const ruleA = { id: 'a' };
+		const ruleB = { id: 'b' };
+		const service = createService({ rules: [ruleA] });
+
+		expect(await service.getRules()).toEqual([ruleA]);
+		expect(await service.getRules()).toEqual([ruleA]);
+		expect(service._mocks.inboxRuleRepository.find).toHaveBeenCalledTimes(1);
+
+		service._mocks.inboxRuleRepository.find.mockResolvedValue([ruleB]);
+		service._mocks.redisForSub.emit('message', 'host', JSON.stringify({
+			channel: 'internal',
+			message: { type: 'inboxRulesUpdated', body: null },
+		}));
+
+		expect(await service.getRules()).toEqual([ruleB]);
+		expect(service._mocks.inboxRuleRepository.find).toHaveBeenCalledTimes(2);
+	});
+});
+
 test.each([
 	[{ type: 'Note', inReplyTo: 'https://local.example/notes/1' }, true],
 	[{ type: 'Note', inReplyTo: null }, false],
@@ -141,15 +240,17 @@ test.each([
 	const resolve = vi.fn(async (object: string | IObject) => typeof object === 'string' ? resolvedNote : object);
 	const resolver = { resolve };
 	const createNote = vi.fn().mockResolvedValue('created');
+	const replyRule = {
+		id: 'reply-rule', action: { type: 'reject' },
+		condFormula: { id: 'or', type: 'or', values: [
+			{ id: 'reply-1', type: 'thisActivityIsReply' },
+			{ id: 'reply-2', type: 'thisActivityIsReply' },
+		] },
+	};
+	const inboxRuleService = createService({ rules: [replyRule] });
 	const dependencies = {
-		inboxRuleService: createService(),
-		inboxRuleRepository: { find: vi.fn().mockResolvedValue([{
-			id: 'reply-rule', action: { type: 'reject' },
-			condFormula: { id: 'or', type: 'or', values: [
-				{ id: 'reply-1', type: 'thisActivityIsReply' },
-				{ id: 'reply-2', type: 'thisActivityIsReply' },
-			] },
-		}]) },
+		inboxRuleService,
+		inboxRuleRepository: inboxRuleService._mocks.inboxRuleRepository,
 		moderationLogService: { log: vi.fn() },
 		apResolverService: { createResolver: vi.fn().mockResolvedValue(resolver) },
 		createNote,
@@ -170,7 +271,11 @@ test.each([
 test('queue retries do not add Follow receipts or extend their one-hour window', async () => {
 	const config = loadConfig();
 	const redis = new Redis.Redis(config.redis.port, config.redis.host);
-	const service = createService(redis);
+	const rateRule = {
+		id: 'rate', action: { type: 'reject' },
+		condFormula: { id: 'count', type: 'userFollowRequestsLastHourMoreThanOrEq', value: 2 },
+	};
+	const service = createService({ redisClient: redis, rules: [rateRule] });
 	const suffix = randomUUID();
 	const actor = { id: suffix, host: `${suffix}.example`, lastFetchedAt: new Date() } as MiRemoteUser;
 	const keys = [`inboxFollowRequests:user:${actor.id}`, `inboxFollowRequests:server:${actor.host}`];
@@ -179,10 +284,7 @@ test('queue retries do not add Follow receipts or extend their one-hour window',
 	const followHandler = vi.fn().mockRejectedValueOnce(new Error('retry')).mockResolvedValue('ok');
 	const dependencies = {
 		inboxRuleService: service,
-		inboxRuleRepository: { find: vi.fn().mockResolvedValue([{
-			id: 'rate', action: { type: 'reject' },
-			condFormula: { id: 'count', type: 'userFollowRequestsLastHourMoreThanOrEq', value: 2 },
-		}]) },
+		inboxRuleRepository: service._mocks.inboxRuleRepository,
 		moderationLogService: { log: vi.fn() },
 		follow: followHandler,
 	};
@@ -205,4 +307,70 @@ test('queue retries do not add Follow receipts or extend their one-hour window',
 		await redis.del(...keys);
 		await redis.quit();
 	}
+});
+
+describe('InboxRuleService caching and lazy instance lookup', () => {
+	test('does not fetch federated instance for non-instance conditions', async () => {
+		const service = createService();
+		const formula: InboxRuleCondFormulaValue = {
+			id: 'and', type: 'and', values: [
+				condition,
+				{ id: 'host', type: 'serverHost', value: sender.host },
+			],
+		};
+		expect(await service.evalCond(follow, sender, formula)).toBe(true);
+		expect(service._mocks.federatedInstanceService.fetch).not.toHaveBeenCalled();
+	});
+
+	test('fetches federated instance at most once across nested server conditions and short-circuits', async () => {
+		const service = createService({
+			instance: { host: sender.host, softwareName: 'mastodon', followersCount: 5, followingCount: 2 },
+		});
+		const formula: InboxRuleCondFormulaValue = {
+			id: 'and', type: 'and', values: [
+				{ id: 'sw', type: 'serverSoftware', value: 'mastodon' },
+				{ id: 'pub', type: 'serverPubMoreThanOrEq', value: 3 },
+				{ id: 'sub', type: 'serverSubLessThanOrEq', value: 10 },
+			],
+		};
+		expect(await service.evalCond(follow, sender, formula)).toBe(true);
+		expect(service._mocks.federatedInstanceService.fetch).toHaveBeenCalledTimes(1);
+
+		const shortCircuitService = createService({
+			instance: { host: sender.host, softwareName: 'mastodon', followersCount: 5, followingCount: 2 },
+		});
+		const shortCircuitFormula: InboxRuleCondFormulaValue = {
+			id: 'and', type: 'and', values: [
+				condition,
+				{ id: 'sw', type: 'serverSoftware', value: 'mastodon' },
+			],
+		};
+		expect(await shortCircuitService.evalCond({ type: 'Create', object: { type: 'Note' } } as IObject, sender, shortCircuitFormula)).toBe(false);
+		expect(shortCircuitService._mocks.federatedInstanceService.fetch).not.toHaveBeenCalled();
+	});
+
+	test('evaluates serverIsSilenced directly from meta without fetching instance', async () => {
+		const service = createService({ silencedHosts: [sender.host] });
+		expect(await service.evalCond(follow, sender, { id: 'silenced', type: 'serverIsSilenced' })).toBe(true);
+		expect(service._mocks.federatedInstanceService.fetch).not.toHaveBeenCalled();
+	});
+
+	test('caches getRules() in memory and invalidates on inboxRulesUpdated internal event', async () => {
+		const ruleA = { id: 'a' };
+		const ruleB = { id: 'b' };
+		const service = createService({ rules: [ruleA] });
+
+		expect(await service.getRules()).toEqual([ruleA]);
+		expect(await service.getRules()).toEqual([ruleA]);
+		expect(service._mocks.inboxRuleRepository.find).toHaveBeenCalledTimes(1);
+
+		service._mocks.inboxRuleRepository.find.mockResolvedValue([ruleB]);
+		service._mocks.redisForSub.emit('message', 'host', JSON.stringify({
+			channel: 'internal',
+			message: { type: 'inboxRulesUpdated', body: null },
+		}));
+
+		expect(await service.getRules()).toEqual([ruleB]);
+		expect(service._mocks.inboxRuleRepository.find).toHaveBeenCalledTimes(2);
+	});
 });

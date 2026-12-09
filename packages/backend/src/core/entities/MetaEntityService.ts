@@ -13,6 +13,7 @@ import { MAX_NOTE_TEXT_LENGTH } from '@/const.js';
 import { bindThis } from '@/decorators.js';
 import { SystemAccountService } from '@/core/SystemAccountService.js';
 import type { Config } from '@/config.js';
+import { resolveObjectStorage } from '@/misc/resolve-object-storage.js';
 import { DI } from '@/di-symbols.js';
 import { DEFAULT_POLICIES } from '@/core/RoleService.js';
 import { MemorySingleCache } from '@/misc/cache.js';
@@ -200,7 +201,7 @@ export class MetaEntityService implements OnApplicationShutdown {
 				hcaptcha: instance.enableHcaptcha,
 				recaptcha: instance.enableRecaptcha,
 				turnstile: instance.enableTurnstile,
-				objectStorage: instance.useObjectStorage,
+				objectStorage: Boolean(resolveObjectStorage(this.config, instance).useObjectStorage),
 				serviceWorker: instance.enableServiceWorker,
 				miauth: true,
 			},

@@ -14,7 +14,7 @@ import { DeleteObjectCommandInput, PutObjectCommandInput, NoSuchKey } from '@aws
 import { DI } from '@/di-symbols.js';
 import type { DriveFilesRepository, UsersRepository, DriveFoldersRepository, UserProfilesRepository, MiMeta } from '@/models/_.js';
 import type { Config } from '@/config.js';
-import { envOption } from '@/env.js';
+import { resolveObjectStorage } from '@/misc/resolve-object-storage.js';
 import Logger from '@/logger.js';
 import type { MiRemoteUser, MiUser } from '@/models/User.js';
 import { MiDriveFile } from '@/models/DriveFile.js';
@@ -97,7 +97,7 @@ export class DriveService {
 	private deleteLogger: Logger;
 
 	private getStorageConfig() {
-		return (envOption.managed && this.config.objectStorage?.useObjectStorage) ? this.config.objectStorage : this.meta;
+		return resolveObjectStorage(this.config, this.meta);
 	}
 
 	constructor(

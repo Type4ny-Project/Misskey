@@ -12,7 +12,7 @@ import { Upload } from '@aws-sdk/lib-storage';
 import { NodeHttpHandler, NodeHttpHandlerOptions } from '@smithy/node-http-handler';
 import type { MiMeta } from '@/models/Meta.js';
 import { HttpRequestService } from '@/core/HttpRequestService.js';
-import { envOption } from '@/env.js';
+import { resolveObjectStorage } from '@/misc/resolve-object-storage.js';
 import { DI } from '@/di-symbols.js';
 import type { Config } from '@/config.js';
 import { bindThis } from '@/decorators.js';
@@ -28,8 +28,7 @@ export class S3Service {
 
 	@bindThis
 	public getS3Client(meta: MiMeta): S3Client {
-		const isManaged = envOption.managed && this.config.objectStorage?.useObjectStorage;
-		const storage = isManaged ? this.config.objectStorage! : meta;
+		const storage = resolveObjectStorage(this.config, meta);
 		const u = storage.objectStorageEndpoint
 			? `${storage.objectStorageUseSSL ? 'https' : 'http'}://${storage.objectStorageEndpoint}`
 			: `${storage.objectStorageUseSSL ? 'https' : 'http'}://example.net`; // dummy url to select http(s) agent

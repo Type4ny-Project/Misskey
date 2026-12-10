@@ -11,6 +11,7 @@ import { DI } from '@/di-symbols.js';
 import { bindThis } from '@/decorators.js';
 import { htmlSafeJsonStringify } from '@/misc/json-stringify-html-safe.js';
 import { MetaEntityService } from '@/core/entities/MetaEntityService.js';
+import { resolveObjectStorage } from '@/misc/resolve-object-storage.js';
 import type { FastifyReply } from 'fastify';
 import type { Manifest } from 'vite';
 import type { Config } from '@/config.js';
@@ -159,9 +160,10 @@ export class HtmlTemplateService {
 			// Ignore malformed config.url
 		}
 
+		const storage = resolveObjectStorage(this.config, this.meta);
 		const candidates = [
 			this.config.mediaProxy,
-			this.meta.useObjectStorage ? this.meta.objectStorageBaseUrl : null,
+			storage.useObjectStorage ? storage.objectStorageBaseUrl : null,
 		];
 		for (const candidate of candidates) {
 			if (!candidate) continue;

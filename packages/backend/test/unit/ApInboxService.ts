@@ -24,7 +24,7 @@ test('stale actor refreshes coalesce while pending and retry after either outcom
 		apResolverService: { createResolver: () => resolver },
 		apPersonService: { updatePerson },
 		// Type4ny の受信ルールは、ルールが無い状態で評価させる
-		inboxRuleRepository: { find: vi.fn().mockResolvedValue([]) },
+		inboxRuleService: { getRules: vi.fn().mockResolvedValue([]) },
 		logger: { error, debug: vi.fn() },
 	});
 	const actor = { uri: actorUri, lastFetchedAt: null } as MiRemoteUser;

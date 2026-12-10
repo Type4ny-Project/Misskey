@@ -21,7 +21,6 @@ import type Logger from '@/logger.js';
 import { IdService } from '@/core/IdService.js';
 import { InboxRuleService } from '@/core/InboxRuleService.js';
 import { ModerationLogService } from '@/core/ModerationLogService.js';
-import type { InboxRuleRepository } from '@/models/_.js';
 import { StatusError } from '@/misc/status-error.js';
 import { UtilityService } from '@/core/UtilityService.js';
 import { NoteEntityService } from '@/core/entities/NoteEntityService.js';
@@ -75,7 +74,6 @@ export class ApInboxService {
 		private idService: IdService,
 		private inboxRuleService: InboxRuleService,
 		private moderationLogService: ModerationLogService,
-		@Inject(DI.inboxRuleRepository) private inboxRuleRepository: InboxRuleRepository,
 		private abuseReportService: AbuseReportService,
 		private userFollowingService: UserFollowingService,
 		private apAudienceService: ApAudienceService,
@@ -159,9 +157,7 @@ export class ApInboxService {
 		if (actor.isSuspended) return;
 
 		const followRequestCounts = isFollow(activity) ? await this.inboxRuleService.recordFollowRequest(actor, receipt?.id, receipt?.timestamp) : undefined;
-		const rules = typeof this.inboxRuleService?.getRules === 'function'
-			? await this.inboxRuleService.getRules()
-			: await this.inboxRuleRepository.find();
+		const rules = await this.inboxRuleService.getRules();
 		// Share the resolved object between condition evaluation and import.
 		let resolvedObject: Promise<IObject> | undefined;
 		const resolveObject = (object: string | IObject) => resolvedObject ??= (async () => {

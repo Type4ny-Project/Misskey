@@ -141,7 +141,6 @@ test('hourly counters include each receipt, share server counts, isolate account
 		service.invalidateRulesCache();
 		const inboxDependencies = {
 			inboxRuleService: service,
-			inboxRuleRepository: service._mocks.inboxRuleRepository,
 			moderationLogService: { log: vi.fn() },
 			follow: vi.fn().mockResolvedValue('accepted'),
 			create: vi.fn().mockResolvedValue('created'),
@@ -184,7 +183,6 @@ test.each([
 	const inboxRuleService = createService({ rules: [replyRule] });
 	const dependencies = {
 		inboxRuleService,
-		inboxRuleRepository: inboxRuleService._mocks.inboxRuleRepository,
 		moderationLogService: { log: vi.fn() },
 		apResolverService: { createResolver: vi.fn().mockResolvedValue(resolver) },
 		createNote,
@@ -218,7 +216,6 @@ test('queue retries do not add Follow receipts or extend their one-hour window',
 	const followHandler = vi.fn().mockRejectedValueOnce(new Error('retry')).mockResolvedValue('ok');
 	const dependencies = {
 		inboxRuleService: service,
-		inboxRuleRepository: service._mocks.inboxRuleRepository,
 		moderationLogService: { log: vi.fn() },
 		follow: followHandler,
 	};

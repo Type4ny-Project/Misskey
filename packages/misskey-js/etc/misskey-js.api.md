@@ -1264,6 +1264,7 @@ export type Channels = {
             mute: (payload: CallsRoomEventBase & {
                 participantId: string;
                 isMuted: boolean;
+                forced?: boolean;
             }) => void;
             speaking: (payload: CallsRoomEventBase & {
                 participantIds: string[];

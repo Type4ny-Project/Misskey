@@ -120,7 +120,7 @@ describe('User', () => {
 			});
 		});
 
-		describe('isCat is federated', () => {
+		describe('Profile settings are federated', () => {
 			let alice: LoginUser, bob: LoginUser;
 			let bobInA: Misskey.entities.UserDetailedNotMe, aliceInB: Misskey.entities.UserDetailedNotMe;
 
@@ -136,8 +136,11 @@ describe('User', () => {
 				]);
 			});
 
-			test('Not isCat for default', () => {
+			test('Default profile has no content restrictions', () => {
 				strictEqual(aliceInB.isCat, false);
+				strictEqual(aliceInB.requireSigninToViewContents, undefined);
+				strictEqual(aliceInB.makeNotesFollowersOnlyBefore, undefined);
+				strictEqual(aliceInB.makeNotesHiddenBefore, undefined);
 			});
 
 			test('Becoming a cat is sent to their followers', async () => {
@@ -146,11 +149,20 @@ describe('User', () => {
 				// フォローが a.test 側に反映されてから i/update する
 				await waitForFollowRelation(bob, alice, 1);
 
-				await alice.client.request('i/update', { isCat: true });
+				// Type4ny では公開制限の解除だけが可能なので、isCat の変更で配送を確認する。
+				await alice.client.request('i/update', {
+					isCat: true,
+					requireSigninToViewContents: false,
+					makeNotesFollowersOnlyBefore: null,
+					makeNotesHiddenBefore: null,
+				});
 
 				await vi.waitFor(async () => {
 					const res = await bob.client.request('users/show', { userId: aliceInB.id });
 					strictEqual(res.isCat, true);
+					strictEqual(res.requireSigninToViewContents, undefined);
+					strictEqual(res.makeNotesFollowersOnlyBefore, undefined);
+					strictEqual(res.makeNotesHiddenBefore, undefined);
 				}, WAIT_FOR_FEDERATION);
 			});
 		});

@@ -7,6 +7,8 @@
 - Enhance: Callsはホストのheartbeatが90秒途絶えるとルームを自動終了し、参加者に終了理由を通知
 - Enhance: ChatRoomに紐づくCallsの新規作成とチャット画面の通話導線を一時的に無効化
 - Feat: チャンネルの非掲載・フォロー承認制・フォロワー管理に対応
+- Enhance: 依存関係の更新
+- Enhance: 翻訳の更新
 
 ### Client
 - Feat: フォロー中の人が開催・参加している通話をコンパクトに一覧表示する通話ウィジェットを追加
@@ -43,18 +45,33 @@
 - Enhance: アバターの通話アイコンを音声の波形に変更
 - Fix: Misskey Callsを同じアカウントの別端末へ引き継いだ際、接続が競合したり古い端末から通話を終了できたりする問題を修正
 - Enhance: タッチ操作時のライトボックスの操作性を改善
+- Enhance: 画像編集にビネットエフェクトを追加
+- Enhance: 画像編集にブルームエフェクトを追加
+- Enhance: 画像編集「白黒」エフェクトで強さを調整できるように
 - Enhance: 集中線エフェクトの品質の向上
+- Enhance: 画像のフレームで角丸を調整可能に
+- Enhance: リアクション時のピッカー表示のパフォーマンスを向上
+- Enhance: アニメーションを減らすオプションの効果を一部の点滅するインジケーターにも適用するように
 - Fix: ドライブで選択したファイルを移動したり、別のフォルダーを開いたりしても選択が残る問題を修正
 - Fix: ドライブの設定で「常にセンシティブとしてマーク」が有効な場合、アップロード前の画面でもセンシティブがオンとして表示されるように
 - Fix: リストの管理ページでユーザーアイコンを押すと遷移が二重に発生する問題を修正
+- Fix: アニメーションを減らす設定のときの画像ビューアーの挙動を改善
+- Fix: 「デバイスのダークモードと同期する」がオンのときに「D」キーを連打すると確認ダイアログが重なって表示される問題を修正
+- Fix: 画像エフェクトの編集画面で、Before を表示中にパラメーターを変更すると加工後の画像がプレビューされる問題を修正
 - Fix: メディアプロキシが別ドメインのとき、ウォーターマークの画像レイヤーが表示されない問題を修正  
   (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1543)
-- Fix: アニメーションを減らす設定のときの画像ビューアーの挙動を改善
 - Fix: 予約投稿を保存したあと投稿ダイアログが閉じない問題を修正  
   (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1508)
 - Fix: ページネーションで無限に再読み込みが行われることがある問題を修正  
   (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1571)
-- Fix: 「デバイスのダークモードと同期する」がオンのときに「D」キーを連打すると確認ダイアログが重なって表示される問題を修正
+- Fix: 埋め込みプレイヤーが正常に動作しないことがある問題を修正  
+  (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1654)
+- Fix: ドロワーメニューの背後のタッチ操作により意図しない動作が発生する問題を修正  
+  (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1691)
+- Fix: ドライブのファイルを複数一括で移動できない問題を修正  
+  (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1692)
+- Fix: 投稿フォームのリセットボタンでハッシュタグの入力内容がリセットされない問題を修正  
+  (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1683)
 
 ### Server
 - Fix: Callsのメディア終了処理、通話履歴があるチャットの削除、オープン通話の人数制限、プロバイダーエラーの判定を修正
@@ -69,11 +86,15 @@
 ### Server
 - Enhance: ActivityPub の featured 応答・JSON-LD エラー処理・フェデレーション集計の負荷を軽減
 - Enhance: パフォーマンス向上
+- Fix: 「もうすぐ誕生日のユーザー」の表示が年をまたぐ場合にソートがおかしくなる問題を修正
+- Fix: リレーとして追加したURLとリレーが提示するURLでホスト名の大文字小文字が異なる場合に承認を受け付けられない問題を修正
+- Fix: リモートユーザーの「コンテンツの表示にログインを必須にする」などの設定が連合先で反映されない問題を修正
+- Fix: フロントエンドの初回読み込み時に、まれにアセットが正しく読み込まれないことがある問題を修正
+- Fix: セキュリティに関する修正
 - Fix: フォロワー限定ノートへのリアクション等の更新が、メンション先・返信先のユーザーにリアルタイムで届かない問題を修正  
   (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1520)
 - Fix: DBレプリケーションを利用している環境で一部の操作が失敗することがある問題を修正  
   (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1565)
-
 
 ## 2026.11.1
 

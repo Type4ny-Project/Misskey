@@ -12,6 +12,7 @@ import { DI } from '@/di-symbols.js';
 import { RoleService } from '@/core/RoleService.js';
 import { ChannelService } from '@/core/ChannelService.js';
 import { ChannelFollowingService } from '@/core/ChannelFollowingService.js';
+import { MAX_CHANNEL_PINNED_NOTES } from '@/const.js';
 import { ApiError } from '../../error.js';
 
 export const meta = {
@@ -58,6 +59,8 @@ export const paramDef = {
 		isArchived: { type: 'boolean', nullable: true },
 		pinnedNoteIds: {
 			type: 'array',
+			maxItems: MAX_CHANNEL_PINNED_NOTES,
+			uniqueItems: true,
 			items: {
 				type: 'string', format: 'misskey:id',
 			},

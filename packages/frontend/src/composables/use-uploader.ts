@@ -591,7 +591,6 @@ export function useUploader(options: {
 
 		await filePromise.then((file) => {
 			item.uploaded = file;
-			item.abort = null;
 			events.emit('itemUploaded', { item });
 		}).catch(err => {
 			item.uploadFailed = true;
@@ -600,6 +599,7 @@ export function useUploader(options: {
 				throw err;
 			}
 		}).finally(() => {
+			item.abort = null;
 			item.uploading = false;
 		});
 	}
@@ -865,4 +865,3 @@ export function useUploader(options: {
 		events,
 	};
 }
-

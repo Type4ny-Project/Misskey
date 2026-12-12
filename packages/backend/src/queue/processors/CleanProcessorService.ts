@@ -10,6 +10,7 @@ import type { AntennasRepository, RoleAssignmentsRepository, UserIpsRepository }
 import type Logger from '@/logger.js';
 import { bindThis } from '@/decorators.js';
 import { IdService } from '@/core/IdService.js';
+import { DriveUploadService } from '@/core/DriveUploadService.js';
 import type { Config } from '@/config.js';
 import { ReversiService } from '@/core/ReversiService.js';
 import { QueueLoggerService } from '../QueueLoggerService.js';
@@ -35,6 +36,7 @@ export class CleanProcessorService {
 		private queueLoggerService: QueueLoggerService,
 		private reversiService: ReversiService,
 		private idService: IdService,
+		private driveUploadService: DriveUploadService,
 	) {
 		this.logger = this.queueLoggerService.logger.createSubLogger('clean');
 	}
@@ -68,6 +70,7 @@ export class CleanProcessorService {
 		}
 
 		this.reversiService.cleanOutdatedGames();
+		await this.driveUploadService.cleanExpired();
 
 		this.logger.succ('Cleaned.');
 	}

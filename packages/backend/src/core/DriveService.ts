@@ -47,6 +47,8 @@ import { ModerationLogService } from '@/core/ModerationLogService.js';
 import { UtilityService } from '@/core/UtilityService.js';
 
 type AddFileArgs = {
+	/** 分割アップロードのコミットを再試行するときも同じIDで登録する。 */
+	reservedId?: MiDriveFile['id'];
 	/** User who wish to add file */
 	user: { id: MiUser['id']; host: MiUser['host'] } | null;
 	/** File path */
@@ -450,6 +452,7 @@ export class DriveService {
 	 */
 	@bindThis
 	public async addFile({
+		reservedId,
 		user,
 		path,
 		name = null,
@@ -592,7 +595,7 @@ export class DriveService {
 		const profile = user ? await this.userProfilesRepository.findOneBy({ userId: user.id }) : null;
 
 		let file = new MiDriveFile();
-		file.id = this.idService.gen();
+		file.id = reservedId ?? this.idService.gen();
 		file.userId = user ? user.id : null;
 		file.userHost = user ? user.host : null;
 		file.folderId = folder !== null ? folder.id : null;

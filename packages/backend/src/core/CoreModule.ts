@@ -30,6 +30,7 @@ import { EmojiRequestService } from './EmojiRequestService.js';
 import { DeleteAccountService } from './DeleteAccountService.js';
 import { DownloadService } from './DownloadService.js';
 import { DriveService } from './DriveService.js';
+import { DriveUploadService } from './DriveUploadService.js';
 import { EmailService } from './EmailService.js';
 import { FederatedInstanceService } from './FederatedInstanceService.js';
 import { FetchInstanceMetadataService } from './FetchInstanceMetadataService.js';
@@ -199,6 +200,7 @@ const $EmojiSuggestionService: Provider = { provide: 'EmojiSuggestionService', u
 const $DeleteAccountService: Provider = { provide: 'DeleteAccountService', useExisting: DeleteAccountService };
 const $DownloadService: Provider = { provide: 'DownloadService', useExisting: DownloadService };
 const $DriveService: Provider = { provide: 'DriveService', useExisting: DriveService };
+const $DriveUploadService: Provider = { provide: 'DriveUploadService', useExisting: DriveUploadService };
 const $EmailService: Provider = { provide: 'EmailService', useExisting: EmailService };
 const $FederatedInstanceService: Provider = { provide: 'FederatedInstanceService', useExisting: FederatedInstanceService };
 const $FetchInstanceMetadataService: Provider = { provide: 'FetchInstanceMetadataService', useExisting: FetchInstanceMetadataService };
@@ -362,6 +364,7 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		DeleteAccountService,
 		DownloadService,
 		DriveService,
+		DriveUploadService,
 		EmailService,
 		FederatedInstanceService,
 		FetchInstanceMetadataService,
@@ -536,6 +539,7 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		$DeleteAccountService,
 		$DownloadService,
 		$DriveService,
+		$DriveUploadService,
 		$EmailService,
 		$FederatedInstanceService,
 		$FetchInstanceMetadataService,
@@ -696,6 +700,7 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		DeleteAccountService,
 		DownloadService,
 		DriveService,
+		DriveUploadService,
 		EmailService,
 		FederatedInstanceService,
 		FetchInstanceMetadataService,
@@ -869,6 +874,7 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		$DeleteAccountService,
 		$DownloadService,
 		$DriveService,
+		$DriveUploadService,
 		$EmailService,
 		$FederatedInstanceService,
 		$FetchInstanceMetadataService,

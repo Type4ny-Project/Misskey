@@ -16,7 +16,7 @@ export const callsErrors = {
 	roomFull: { message: 'The Calls room participant limit has been reached.', code: 'CALLS_ROOM_FULL', id: '0b5e0eea-8c21-433c-94f9-e2359c57096e' },
 	roomNotFound: { message: 'The Calls room does not exist.', code: 'CALLS_ROOM_NOT_FOUND', id: '09fd2742-0fc7-4222-ad41-1c395427a7d1' },
 	staleRevision: { message: 'The Calls room revision is stale.', code: 'CALLS_STALE_REVISION', id: 'fde2c128-2b65-4784-a0de-59f20eb901c1' },
-	featureDisabled: { message: 'Misskey Calls is disabled on this instance.', code: 'CALLS_FEATURE_DISABLED', id: 'bc70cfca-3247-4cd5-a9b7-a88b381195af' },
+	featureDisabled: { message: 'Calls is disabled on this instance.', code: 'CALLS_FEATURE_DISABLED', id: 'bc70cfca-3247-4cd5-a9b7-a88b381195af' },
 } as const;
 
 export function callsApiError(error: unknown): never {

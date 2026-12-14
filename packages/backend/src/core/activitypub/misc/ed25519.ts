@@ -13,7 +13,7 @@ import type { IActivity, IObject } from '../type.js';
 const pkcs8Prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
 const ed25519Pub = Buffer.from([0xed, 0x01]);
 
-function signingKey(actor: string, privateKey: string) {
+export function signingKey(actor: string, privateKey: string) {
 	// Reuse the account's secret entropy, independent of PEM formatting or PKCS#1 migration.
 	const { d } = createPrivateKey(privateKey).export({ format: 'jwk' });
 	if (!d) throw new Error('Missing private exponent');
@@ -79,6 +79,16 @@ export function assertionKeys(actor: IObject) {
 	return keys;
 }
 
+export function ed25519PublicKey(multikey: string) {
+	if (!multikey.startsWith('z') || multikey.length !== 48) return null;
+	const bytes = Buffer.from(base58.decode(multikey.slice(1)));
+	if (bytes.length !== 34 || !bytes.subarray(0, 2).equals(ed25519Pub)) return null;
+	return createPublicKey({
+		format: 'jwk',
+		key: { kty: 'OKP', crv: 'Ed25519', x: bytes.subarray(2).toString('base64url') },
+	});
+}
+
 // null means that the proof cannot be used and another authentication method may be tried.
 export function verifyActivity<T extends IObject & Pick<IActivity, 'signature'>>(activity: T, keys: Map<string, string>): T | false | null {
 	const proof = getEd25519Proof(activity);
@@ -89,16 +99,12 @@ export function verifyActivity<T extends IObject & Pick<IActivity, 'signature'>>
 	if (options.expires != null && !(typeof options.expires === 'string' && Date.parse(options.expires) > Date.now())) return null;
 	if (options.created != null && (typeof options.created !== 'string' || !Number.isFinite(Date.parse(options.created)))) return false;
 	const multikey = keys.get(options.verificationMethod);
-	if (!multikey?.startsWith('z') || multikey.length !== 48) return null;
+	if (!multikey) return null;
 	if (typeof proofValue !== 'string' || !proofValue.startsWith('z') || proofValue.length > 89) return false;
 
 	try {
-		const bytes = Buffer.from(base58.decode(multikey.slice(1)));
-		if (bytes.length !== 34 || !bytes.subarray(0, 2).equals(ed25519Pub)) return null;
-		const publicKey = createPublicKey({
-			format: 'jwk',
-			key: { kty: 'OKP', crv: 'Ed25519', x: bytes.subarray(2).toString('base64url') },
-		});
+		const publicKey = ed25519PublicKey(multikey);
+		if (!publicKey) return null;
 		// FEP-8b32: a legacy LD signature is added after the integrity proof.
 		const document = { ...activity };
 		delete document.proof;

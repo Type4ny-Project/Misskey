@@ -6,7 +6,7 @@
 import * as crypto from 'node:crypto';
 import { URL } from 'node:url';
 import { promisify } from 'node:util';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, OnApplicationShutdown } from '@nestjs/common';
 import { RsaKeyPair } from 'slacc';
 import { DI } from '@/di-symbols.js';
 import type { Config } from '@/config.js';
@@ -20,6 +20,9 @@ import type Logger from '@/logger.js';
 import { validateContentTypeSetAsActivityPub } from '@/core/activitypub/misc/validator.js';
 import { assertActivityMatchesUrl, FetchAllowSoftFailMask as FetchAllowSoftFailMask } from '@/core/activitypub/misc/check-against-url.js';
 import { parseUntrustedHtml } from '@/misc/parse-untrusted-html.js';
+import { MemoryKVCache } from '@/misc/cache.js';
+import { StatusError } from '@/misc/status-error.js';
+import { parseChallenge, signMessage, type MessageAlgorithm } from './misc/http-message-signatures.js';
 import type { IObject } from './type.js';
 
 type Request = {
@@ -41,11 +44,11 @@ type PrivateKey = {
 };
 
 export class ApRequestCreator {
-	static async createSignedPost(args: { key: PrivateKey, url: string, body: string, digest?: string, additionalHeaders: Record<string, string> }): Promise<Signed> {
+	static createPost(args: { url: string, body: string, digest?: string, additionalHeaders: Record<string, string> }): Request {
 		const u = new URL(args.url);
 		const digestHeader = args.digest ?? this.createDigest(args.body);
 
-		const request: Request = {
+		return {
 			url: u.href,
 			method: 'POST',
 			headers: this.#objectAssignWithLcKey({
@@ -55,45 +58,38 @@ export class ApRequestCreator {
 				'Digest': digestHeader,
 			}, args.additionalHeaders),
 		};
+	}
 
-		const result = await this.#signToRequest(request, args.key, ['(request-target)', 'date', 'host', 'digest']);
-
-		return {
-			request,
-			signingString: result.signingString,
-			signature: result.signature,
-			signatureHeader: result.signatureHeader,
-		};
+	static async createSignedPost(args: { key: PrivateKey, url: string, body: string, digest?: string, additionalHeaders: Record<string, string> }): Promise<Signed> {
+		return this.signLegacy(this.createPost(args), args.key);
 	}
 
 	static createDigest(body: string) {
 		return `SHA-256=${crypto.createHash('sha256').update(body).digest('base64')}`;
 	}
 
-	static async createSignedGet(args: { key: PrivateKey, url: string, additionalHeaders: Record<string, string> }): Promise<Signed> {
+	static createGet(args: { url: string, additionalHeaders: Record<string, string> }): Request {
 		const u = new URL(args.url);
 
-		const request: Request = {
+		return {
 			url: u.href,
 			method: 'GET',
 			headers: this.#objectAssignWithLcKey({
 				'Accept': 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
 				'Date': new Date().toUTCString(),
-				'Host': new URL(args.url).host,
+				'Host': u.host,
 			}, args.additionalHeaders),
-		};
-
-		const result = await this.#signToRequest(request, args.key, ['(request-target)', 'date', 'host']);
-
-		return {
-			request,
-			signingString: result.signingString,
-			signature: result.signature,
-			signatureHeader: result.signatureHeader,
 		};
 	}
 
-	static async #signToRequest(request: Request, key: PrivateKey, includeHeaders: string[]): Promise<Signed> {
+	static async createSignedGet(args: { key: PrivateKey, url: string, additionalHeaders: Record<string, string> }): Promise<Signed> {
+		return this.signLegacy(this.createGet(args), args.key);
+	}
+
+	static async signLegacy(original: Request, key: PrivateKey): Promise<Signed> {
+		const request = { ...original, headers: { ...original.headers } };
+		const includeHeaders = ['(request-target)', 'date', 'host'];
+		if (request.method === 'POST') includeHeaders.push('digest');
 		const signingString = this.#genSigningString(request, includeHeaders);
 		const sign = promisify(RsaKeyPair.prototype.sign).bind(RsaKeyPair.fromPem(key.privateKeyPem));
 		const signature = (await sign(Buffer.from(signingString))).toString('base64');
@@ -143,8 +139,14 @@ export class ApRequestCreator {
 }
 
 @Injectable()
-export class ApRequestService {
+export class ApRequestService implements OnApplicationShutdown {
 	private logger: Logger;
+	private readonly algorithms = new MemoryKVCache<MessageAlgorithm>(60 * 60 * 1000, 4096);
+
+	@bindThis
+	public onApplicationShutdown() {
+		this.algorithms.dispose();
+	}
 
 	constructor(
 		@Inject(DI.config)
@@ -170,11 +172,43 @@ export class ApRequestService {
 	}
 
 	@bindThis
+	private async sendSigned(request: Request, key: PrivateKey, body?: string) {
+		const { method, url } = request;
+		const actor = key.keyId.split('#')[0];
+		const cacheKey = `${method} ${new URL(url).origin}`;
+		const preferred = this.algorithms.get(cacheKey);
+		const send = async (choice?: MessageAlgorithm | NonNullable<ReturnType<typeof parseChallenge>>) => {
+			const headers = choice
+				? signMessage(request, actor, key.privateKeyPem, choice, body)
+				: (await ApRequestCreator.signLegacy(request, key)).request.headers;
+			return this.httpRequestService.send(url, { method, headers, body }, { throwErrorWhenResponseNotOk: false });
+		};
+
+		let res = await send(preferred);
+		const challenge = res.redirected ? null : parseChallenge(res.headers.get('accept-signature'), method, actor);
+		if (!res.redirected && (res.status === 400 || res.status === 401)) {
+			// Retry only a rejected request, never a timeout or an accepted delivery.
+			discardResponseBody(res);
+			this.algorithms.delete(cacheKey);
+			const retry = challenge ?? (preferred ? undefined : 'rsa-v1_5-sha256');
+			res = await send(retry);
+			if (res.ok && !res.redirected && retry) {
+				this.algorithms.set(cacheKey, typeof retry === 'string' ? retry : retry.algorithm);
+			}
+		} else if (res.ok && challenge && !challenge.input[1].has('nonce') && !challenge.input[1].has('keyid')) {
+			this.algorithms.set(cacheKey, challenge.algorithm);
+		}
+		if (!res.ok) {
+			discardResponseBody(res);
+			throw new StatusError(`${res.status} ${res.statusText}`, res.status, res.statusText);
+		}
+		return res;
+	}
+
+	@bindThis
 	public async signedPost(user: { id: MiUser['id'] }, url: string, body: string, digest?: string): Promise<void> {
 		const key = await this.getPrivateKey(user);
-
-		const req = await ApRequestCreator.createSignedPost({
-			key,
+		const request = ApRequestCreator.createPost({
 			url,
 			body,
 			digest,
@@ -183,11 +217,7 @@ export class ApRequestService {
 			},
 		});
 
-		const res = await this.httpRequestService.send(url, {
-			method: req.request.method,
-			headers: req.request.headers,
-			body,
-		});
+		const res = await this.sendSigned(request, key, body);
 		discardResponseBody(res);
 	}
 
@@ -201,19 +231,8 @@ export class ApRequestService {
 		const _followAlternate = followAlternate ?? true;
 		const key = await this.getPrivateKey(user);
 
-		const req = await ApRequestCreator.createSignedGet({
-			key,
-			url,
-			additionalHeaders: {
-			},
-		});
-
-		const res = await this.httpRequestService.send(url, {
-			method: req.request.method,
-			headers: req.request.headers,
-		}, {
-			throwErrorWhenResponseNotOk: true,
-		});
+		const request = ApRequestCreator.createGet({ url, additionalHeaders: {} });
+		const res = await this.sendSigned(request, key);
 
 		//#region リクエスト先がhtmlかつactivity+jsonへのalternate linkタグがあるとき
 		const contentType = res.headers.get('content-type');

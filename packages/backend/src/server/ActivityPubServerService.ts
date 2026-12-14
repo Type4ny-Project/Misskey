@@ -17,6 +17,7 @@ import type { FollowingsRepository, NotesRepository, EmojisRepository, NoteReact
 import * as url from '@/misc/prelude/url.js';
 import type { Config } from '@/config.js';
 import { ApRendererService } from '@/core/activitypub/ApRendererService.js';
+import { acceptSignature, parseMessageSignature } from '@/core/activitypub/misc/http-message-signatures.js';
 import { QueueService } from '@/core/QueueService.js';
 import type { MiLocalUser, MiRemoteUser, MiUser } from '@/models/User.js';
 import { UserKeypairService } from '@/core/UserKeypairService.js';
@@ -114,66 +115,32 @@ export class ActivityPubServerService {
 			return;
 		}
 
+		if (request.headers.host !== this.config.host) {
+			reply.code(401);
+			return;
+		}
+		if (request.rawBody == null) {
+			reply.code(400);
+			return;
+		}
+
 		let signature;
-
+		reply.header('Accept-Signature', acceptSignature);
 		try {
-			signature = httpSignature.parseRequest(request.raw, { 'headers': ['(request-target)', 'host', 'date'], authorizationHeaderName: 'signature' });
-		} catch (_) {
+			if (request.headers['signature-input'] !== undefined) {
+				signature = parseMessageSignature('POST', this.config.url + request.url, request.headers, request.rawBody);
+			} else {
+				signature = httpSignature.parseRequest(request.raw, { headers: ['(request-target)', 'host', 'date', 'digest'], authorizationHeaderName: 'signature' });
+				const digest = request.headers.digest;
+				const hash = crypto.createHash('sha256').update(request.rawBody).digest('base64');
+				if (typeof digest !== 'string' || !/^sha-256=/i.test(digest) || digest.slice(8) !== hash) {
+					reply.code(401);
+					return;
+				}
+			}
+		} catch {
 			reply.code(401);
 			return;
-		}
-
-		if (signature.params.headers.indexOf('host') === -1
-			|| request.headers.host !== this.config.host) {
-			// Host not specified or not match.
-			reply.code(401);
-			return;
-		}
-
-		if (signature.params.headers.indexOf('digest') === -1) {
-			// Digest not found.
-			reply.code(401);
-			return;
-		} else {
-			const digest = request.headers.digest;
-
-			if (typeof digest !== 'string') {
-				// Huh?
-				reply.code(401);
-				return;
-			}
-
-			const re = /^([a-zA-Z0-9\-]+)=(.+)$/;
-			const match = digest.match(re);
-
-			if (match == null) {
-				// Invalid digest
-				reply.code(401);
-				return;
-			}
-
-			const algo = match[1].toUpperCase();
-			const digestValue = match[2];
-
-			if (algo !== 'SHA-256') {
-				// Unsupported digest algorithm
-				reply.code(401);
-				return;
-			}
-
-			if (request.rawBody == null) {
-				// Bad request
-				reply.code(400);
-				return;
-			}
-
-			const hash = crypto.createHash('sha256').update(request.rawBody).digest('base64');
-
-			if (hash !== digestValue) {
-				// Invalid digest
-				reply.code(401);
-				return;
-			}
 		}
 
 		const body = request.body;

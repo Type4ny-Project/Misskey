@@ -88,6 +88,7 @@ describe('Inbox LD signature verification', () => {
 					return { user: { uri, host: new URL(uri).hostname }, key: { keyPem: publicKey } };
 				},
 			},
+			{ createResolver: vi.fn() },
 			{},
 			{ inbox: vi.fn() },
 			{ inbox: vi.fn() },

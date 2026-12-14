@@ -533,6 +533,16 @@ const context_iris = [
 
 const extension_context_definition = {
 	Key: 'sec:Key',
+	Multikey: 'sec:Multikey',
+	controller: { '@id': 'sec:controller', '@type': '@id' },
+	publicKeyMultibase: { '@id': 'sec:publicKeyMultibase', '@type': 'sec:multibase' },
+	assertionMethod: { '@id': 'sec:assertionMethod', '@type': '@id', '@container': '@set' },
+	verificationMethod: { '@id': 'sec:verificationMethod', '@type': '@id' },
+	proof: { '@id': 'sec:proof', '@type': '@id', '@container': '@graph' },
+	DataIntegrityProof: 'sec:DataIntegrityProof',
+	cryptosuite: { '@id': 'sec:cryptosuite', '@type': 'sec:cryptosuiteString' },
+	proofPurpose: { '@id': 'sec:proofPurpose', '@type': '@vocab' },
+	proofValue: { '@id': 'sec:proofValue', '@type': 'sec:multibase' },
 	// as non-standards
 	manuallyApprovesFollowers: 'as:manuallyApprovesFollowers',
 	sensitive: 'as:sensitive',

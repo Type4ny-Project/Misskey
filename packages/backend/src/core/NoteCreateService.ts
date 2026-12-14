@@ -446,7 +446,7 @@ export class NoteCreateService implements OnApplicationShutdown {
 		host: MiUser['host'];
 		isBot: MiUser['isBot'];
 		isCat: MiUser['isCat'];
-	}, data: Option, silent = false): Promise<MiNote> {
+	}, data: Option, silent: boolean | 'backfill' = false): Promise<MiNote> {
 		// チャンネル外にリプライしたら対象のスコープに合わせる
 		// (クライアントサイドでやっても良い処理だと思うけどとりあえずサーバーサイドで)
 		if (data.reply && data.channel && data.reply.channelId !== data.channel.id) {
@@ -752,7 +752,22 @@ export class NoteCreateService implements OnApplicationShutdown {
 		username: MiUser['username'];
 		host: MiUser['host'];
 		isBot: MiUser['isBot'];
-	}, data: Option, silent: boolean, tags: string[], mentionedUsers: MinimumUser[]) {
+	}, data: Option, silent: boolean | 'backfill', tags: string[], mentionedUsers: MinimumUser[]) {
+		// 過去の投稿は新着として配信せず、投稿者のプロフィールにだけ反映する。
+		if (silent === 'backfill') {
+			this.incNotesCountOfUser(user);
+			if (this.meta.enableFanoutTimeline) {
+				const pipeline = this.redisForTimelines.pipeline();
+				const limit = this.meta.perRemoteUserUserTimelineCacheMax;
+				this.fanoutTimelineService.push(`userTimeline:${user.id}`, note.id, limit, pipeline);
+				if (note.fileIds.length > 0) {
+					this.fanoutTimelineService.push(`userTimelineWithFiles:${user.id}`, note.id, limit / 2, pipeline);
+				}
+				await pipeline.exec();
+			}
+			return;
+		}
+
 		this.notesChart.update(note, true);
 		if (note.visibility !== 'specified' && (this.meta.enableChartsForRemoteUser || (user.host == null))) {
 			this.perUserNotesChart.update(user, note, true);

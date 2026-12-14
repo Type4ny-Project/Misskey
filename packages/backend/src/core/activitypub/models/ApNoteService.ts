@@ -26,7 +26,7 @@ import { UtilityService } from '@/core/UtilityService.js';
 import { bindThis } from '@/decorators.js';
 import { checkHttps } from '@/misc/check-https.js';
 import { IdentifiableError } from '@/misc/identifiable-error.js';
-import { getOneApId, getApId, getOneApHrefNullable, validPost, isEmoji, getApType } from '../type.js';
+import { getOneApId, getApId, getApIds, getOneApHrefNullable, validPost, isEmoji, getApType, isActor, isCreate, isPost, isOrderedCollection } from '../type.js';
 import { ApLoggerService } from '../ApLoggerService.js';
 import { ApMfmService } from '../ApMfmService.js';
 import { ApDbResolverService } from '../ApDbResolverService.js';
@@ -39,7 +39,7 @@ import { ApQuestionService } from './ApQuestionService.js';
 import { ApImageService } from './ApImageService.js';
 import { NoteUpdateService } from '@/core/NoteUpdateService.js';
 import type { Resolver } from '../ApResolverService.js';
-import type { IObject, IPost } from '../type.js';
+import type { IObject, IPost, ApObject } from '../type.js';
 
 @Injectable()
 export class ApNoteService {
@@ -130,11 +130,65 @@ export class ApNoteService {
 		return await this.apDbResolverService.getNoteFromApId(object);
 	}
 
+	// プロフィール表示とフォロー成立時で同じ取得枠を使う。
+	@bindThis
+	public async backfillOutbox(user: MiRemoteUser): Promise<void> {
+		try {
+			if (user.isDeleted || user.isSuspended || user.movedToUri || !user.uri) return;
+			if (!this.utilityService.isFederationAllowedUri(user.uri) || this.utilityService.isUriLocal(user.uri)) return;
+			if (!await this.redisClient.set(`outboxBackfill:${user.id}`, '1', 'EX', 3600, 'NX')) return;
+
+			const resolver = await this.apResolverService.createResolver();
+			const actorUrl = new URL(user.uri);
+			const resolve = async (value: string | IObject) => {
+				if (typeof value === 'string' && new URL(value).origin !== actorUrl.origin) {
+					throw new Error('Outbox reference has a different origin');
+				}
+				return await resolver.resolve(value);
+			};
+
+			const actor = await resolve(user.uri);
+			if (!isActor(actor) || actor.id !== user.uri || !actor.outbox) return;
+			const outbox = await resolve(actor.outbox);
+			if (!isOrderedCollection(outbox)) return;
+
+			let items = outbox.orderedItems;
+			if (outbox.first) {
+				const page = await resolve(outbox.first);
+				if (getApType(page) !== 'OrderedCollectionPage') return;
+				items = (page as IObject & { orderedItems?: ApObject }).orderedItems;
+			}
+
+			for (const item of toArray(items).slice(0, 20)) {
+				try {
+					const activity = await resolve(item);
+					if (!isCreate(activity) || getApId(activity.actor) !== user.uri) continue;
+					const uri = getApId(activity.object);
+					if (new URL(uri).origin !== actorUrl.origin) continue;
+					if (typeof activity.object === 'string' && await this.fetchNote(uri)) continue;
+
+					const post = await resolve(activity.object);
+					if (!isPost(post) || post.id !== uri || !post.published || !post.attributedTo) continue;
+					if (!(Date.parse(post.published) <= Date.now())) continue;
+					if (getOneApId(post.attributedTo) !== user.uri || !getApIds(post.to).some(this.apAudienceService.isPublic)) continue;
+					// 返信先・引用先を通常の resolveNote で再帰取得しない。
+					if (post.inReplyTo || post._misskey_quote || post.quoteUrl) continue;
+
+					await this.resolveNote(post, { sentFrom: actorUrl, backfill: user });
+				} catch (err) {
+					this.logger.debug(`Skipping outbox item for ${user.id}: ${err}`);
+				}
+			}
+		} catch (err) {
+			this.logger.debug(`Failed to backfill outbox for ${user.id}: ${err}`);
+		}
+	}
+
 	/**
 	 * Noteを作成します。
 	 */
 	@bindThis
-	public async createNote(value: string | IObject, actor?: MiRemoteUser, resolver?: Resolver, silent = false): Promise<MiNote | null> {
+	public async createNote(value: string | IObject, actor?: MiRemoteUser, resolver?: Resolver, silent: boolean | 'backfill' = false): Promise<MiNote | null> {
 		// eslint-disable-next-line no-param-reassign
 		if (resolver == null) resolver = await this.apResolverService.createResolver();
 
@@ -454,7 +508,7 @@ export class ApNoteService {
 	 * リモートサーバーからフェッチしてMisskeyに登録しそれを返します。
 	 */
 	@bindThis
-	public async resolveNote(value: string | IObject, options: { sentFrom?: URL, resolver?: Resolver } = {}): Promise<MiNote | null> {
+	public async resolveNote(value: string | IObject, options: { sentFrom?: URL, resolver?: Resolver, backfill?: MiRemoteUser } = {}): Promise<MiNote | null> {
 		const uri = getApId(value);
 
 		if (!this.utilityService.isFederationAllowedUri(uri)) {
@@ -477,7 +531,7 @@ export class ApNoteService {
 			// ここでuriの代わりに添付されてきたNote Objectが指定されていると、サーバーフェッチを経ずにノートが生成されるが
 			// 添付されてきたNote Objectは偽装されている可能性があるため、常にuriを指定してサーバーフェッチを行う。
 			const createFrom = options.sentFrom?.origin === new URL(uri).origin ? value : uri;
-			return await this.createNote(createFrom, undefined, options.resolver, true);
+			return await this.createNote(createFrom, options.backfill, options.resolver, options.backfill ? 'backfill' : true);
 		} finally {
 			unlock();
 		}

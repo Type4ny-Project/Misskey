@@ -18,6 +18,9 @@ import type { MiRemoteUser } from '@/models/User.js';
 import type { MiDriveFile } from '@/models/DriveFile.js';
 import { ApImageService } from '@/core/activitypub/models/ApImageService.js';
 import { ApNoteService } from '@/core/activitypub/models/ApNoteService.js';
+import { ApResolverService } from '@/core/activitypub/ApResolverService.js';
+import { FanoutTimelineService } from '@/core/FanoutTimelineService.js';
+import { AntennaService } from '@/core/AntennaService.js';
 import { ApPersonService } from '@/core/activitypub/models/ApPersonService.js';
 import { ApRendererService } from '@/core/activitypub/ApRendererService.js';
 import { JsonLdService } from '@/core/activitypub/JsonLdService.js';
@@ -96,6 +99,9 @@ describe('ActivityPub', () => {
 	let userProfilesRepository: UserProfilesRepository;
 	let imageService: ApImageService;
 	let noteService: ApNoteService;
+	let resolverService: ApResolverService;
+	let fanoutService: FanoutTimelineService;
+	let antennaService: AntennaService;
 	let personService: ApPersonService;
 	let rendererService: ApRendererService;
 	let jsonLdService: JsonLdService;
@@ -148,6 +154,9 @@ describe('ActivityPub', () => {
 		userProfilesRepository = app.get(DI.userProfilesRepository);
 
 		noteService = app.get<ApNoteService>(ApNoteService);
+		resolverService = app.get(ApResolverService);
+		fanoutService = app.get(FanoutTimelineService);
+		antennaService = app.get(AntennaService);
 		personService = app.get<ApPersonService>(ApPersonService);
 		rendererService = app.get<ApRendererService>(ApRendererService);
 		imageService = app.get<ApImageService>(ApImageService);
@@ -194,6 +203,74 @@ describe('ActivityPub', () => {
 			assert.deepStrictEqual(note?.uri, post.id);
 			assert.deepStrictEqual(note.visibility, 'public');
 			assert.deepStrictEqual(note.text, post.content);
+		});
+	});
+
+	describe('Outbox backfill', () => {
+		test('imports only public posts by the actor from the first page, without new-note fanout', async () => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+			const user = await personService.createPerson(actor.id, resolver);
+			const first = `${actor.outbox}?page=true`;
+			resolver.register(actor.outbox as string, { type: 'OrderedCollection', first });
+
+			const post = { ...createRandomNote(actor), published: new Date(Date.now() - 86400000).toISOString(), to: 'as:Public' };
+			const hidden = { ...post, id: `${post.id}/hidden`, to: `${actor.id}/followers`, cc: 'as:Public' };
+			const other = { ...post, id: `${post.id}/other`, attributedTo: `${actor.id}2` };
+			const extra = { ...post, id: `${post.id}/extra` };
+			const create = (object: IObject) => ({ type: 'Create', actor: actor.id, object });
+			resolver.register(first, {
+				type: 'OrderedCollectionPage',
+				orderedItems: [
+					'https://other.test/activity', create(hidden), create(other), create(post), create(post),
+					...Array(15).fill({ type: 'Announce' }), create(extra),
+				],
+				next: `${first}&next=1`,
+			});
+
+			const factory = vi.spyOn(resolverService, 'createResolver').mockResolvedValue(resolver);
+			const push = vi.spyOn(fanoutService, 'push');
+			const antennas = vi.spyOn(antennaService, 'addNoteToAntennas');
+			try {
+				await Promise.all([noteService.backfillOutbox(user), noteService.backfillOutbox(user)]);
+				await new Promise<void>(resolve => setImmediate(resolve));
+				const note = await noteService.fetchNote(post.id);
+				assert.strictEqual(note?.userId, user.id);
+				assert.strictEqual(note.visibility, 'public');
+				assert.strictEqual(await noteService.fetchNote(hidden.id), null);
+				assert.strictEqual(await noteService.fetchNote(other.id), null);
+				assert.strictEqual(await noteService.fetchNote(extra.id), null);
+				assert.deepStrictEqual(resolver.remoteGetTrials().slice(1), [actor.id, actor.outbox, first]);
+				assert.deepStrictEqual(push.mock.calls.filter(call => call[1] === note.id).map(call => call[0]), [`userTimeline:${user.id}`]);
+				assert.ok(!antennas.mock.calls.some(call => call[0].id === note.id));
+			} finally {
+				factory.mockRestore();
+				push.mockRestore();
+				antennas.mockRestore();
+			}
+		});
+
+		test('resolves linked posts once and ignores a foreign first page', async () => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+			const user = await personService.createPerson(actor.id, resolver);
+			const post = { ...createRandomNote(actor), published: new Date().toISOString(), to: 'Public' };
+			const create = { type: 'Create', actor: actor.id, object: post.id };
+			resolver.register(post.id, post);
+			resolver.register(actor.outbox as string, { type: 'OrderedCollection', orderedItems: [create, create] });
+			const other = await createRandomRemoteUser(resolver, personService);
+			resolver.register(`${other.uri}/outbox`, { type: 'OrderedCollection', first: 'https://other.test/page' });
+
+			const factory = vi.spyOn(resolverService, 'createResolver').mockResolvedValue(resolver);
+			try {
+				await noteService.backfillOutbox(user);
+				await noteService.backfillOutbox(other);
+				assert.strictEqual((await noteService.fetchNote(post.id))?.userId, user.id);
+				assert.strictEqual(resolver.remoteGetTrials().filter(uri => uri === post.id).length, 1);
+				assert.ok(!resolver.remoteGetTrials().includes('https://other.test/page'));
+			} finally {
+				factory.mockRestore();
+			}
 		});
 	});
 

@@ -21,6 +21,8 @@ import { ApNoteService } from '@/core/activitypub/models/ApNoteService.js';
 import { ApResolverService } from '@/core/activitypub/ApResolverService.js';
 import { FanoutTimelineService } from '@/core/FanoutTimelineService.js';
 import { AntennaService } from '@/core/AntennaService.js';
+import { SearchService } from '@/core/SearchService.js';
+import InstanceChart from '@/core/chart/charts/instance.js';
 import { ApPersonService } from '@/core/activitypub/models/ApPersonService.js';
 import { ApRendererService } from '@/core/activitypub/ApRendererService.js';
 import { JsonLdService } from '@/core/activitypub/JsonLdService.js';
@@ -29,7 +31,7 @@ import { GlobalModule } from '@/GlobalModule.js';
 import { CoreModule } from '@/core/CoreModule.js';
 import { FederatedInstanceService } from '@/core/FederatedInstanceService.js';
 import { LoggerService } from '@/core/LoggerService.js';
-import { MiMeta, MiNote, UserProfilesRepository } from '@/models/_.js';
+import { MiMeta, MiNote, UserProfilesRepository, type InstancesRepository } from '@/models/_.js';
 import { DI } from '@/di-symbols.js';
 import { secureRndstr } from '@/misc/secure-rndstr.js';
 import { DownloadService } from '@/core/DownloadService.js';
@@ -102,6 +104,9 @@ describe('ActivityPub', () => {
 	let resolverService: ApResolverService;
 	let fanoutService: FanoutTimelineService;
 	let antennaService: AntennaService;
+	let searchService: SearchService;
+	let instancesRepository: InstancesRepository;
+	let instanceChart: InstanceChart;
 	let personService: ApPersonService;
 	let rendererService: ApRendererService;
 	let jsonLdService: JsonLdService;
@@ -157,6 +162,9 @@ describe('ActivityPub', () => {
 		resolverService = app.get(ApResolverService);
 		fanoutService = app.get(FanoutTimelineService);
 		antennaService = app.get(AntennaService);
+		searchService = app.get(SearchService);
+		instancesRepository = app.get(DI.instancesRepository);
+		instanceChart = app.get(InstanceChart);
 		personService = app.get<ApPersonService>(ApPersonService);
 		rendererService = app.get<ApRendererService>(ApRendererService);
 		imageService = app.get<ApImageService>(ApImageService);
@@ -229,6 +237,35 @@ describe('ActivityPub', () => {
 				factory.mockRestore();
 			}
 		}
+
+		test('indexes and counts a backfilled note once without recording new instance activity', async () => {
+			const actor = createRandomActor({ actorHost: `https://${secureRndstr(8).toLowerCase()}.test` });
+			resolver.register(actor.id, actor);
+			const user = await personService.createPerson(actor.id, resolver);
+			const post = publicPost(actor);
+			const create = { type: 'Create', actor: actor.id, object: post };
+			resolver.register(actor.outbox as string, { type: 'OrderedCollection', orderedItems: [create, create] });
+
+			const factory = vi.spyOn(resolverService, 'createResolver').mockResolvedValue(resolver);
+			const index = vi.spyOn(searchService, 'indexNote');
+			const chart = vi.spyOn(instanceChart, 'updateNote');
+			const previous = { ...meta };
+			try {
+				updateMeta({ ...meta, enableStatsForFederatedInstances: true, enableChartsForFederatedInstances: true });
+				await noteService.backfillOutbox(user);
+				await vi.waitFor(async () => {
+					const instance = await instancesRepository.findOneBy({ host: user.host });
+					assert.strictEqual(instance?.notesCount, 1);
+				});
+				assert.strictEqual(index.mock.calls.filter(([note]) => note.uri === post.id).length, 1);
+				assert.ok(!chart.mock.calls.some(([host]) => host === user.host));
+			} finally {
+				updateMeta(previous);
+				factory.mockRestore();
+				index.mockRestore();
+				chart.mockRestore();
+			}
+		});
 
 		test('imports a public thread across origins silently and reuses its target for quotes', async () => {
 			const actor = createRandomActor();

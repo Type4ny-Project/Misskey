@@ -753,9 +753,19 @@ export class NoteCreateService implements OnApplicationShutdown {
 		host: MiUser['host'];
 		isBot: MiUser['isBot'];
 	}, data: Option, silent: boolean | 'backfill', tags: string[], mentionedUsers: MinimumUser[]) {
-		// 過去の投稿は新着として配信せず、投稿者のプロフィールにだけ反映する。
+		// 過去の投稿も保存件数に含めるが、取得時点のチャートには加算しない。
+		this.incNotesCountOfUser(user);
+		if (this.meta.enableStatsForFederatedInstances && this.userEntityService.isRemoteUser(user)) {
+			this.federatedInstanceService.fetchOrRegister(user.host).then(i => {
+				this.updateNotesCountQueue.enqueue(i.id, 1);
+				if (silent !== 'backfill' && this.meta.enableChartsForFederatedInstances) {
+					this.instanceChart.updateNote(i.host, note, true);
+				}
+			});
+		}
+
 		if (silent === 'backfill') {
-			this.incNotesCountOfUser(user);
+			this.index(note);
 			if (this.meta.enableFanoutTimeline) {
 				const pipeline = this.redisForTimelines.pipeline();
 				const limit = this.meta.perRemoteUserUserTimelineCacheMax;
@@ -773,25 +783,10 @@ export class NoteCreateService implements OnApplicationShutdown {
 			this.perUserNotesChart.update(user, note, true);
 		}
 
-		// Register host
-		if (this.meta.enableStatsForFederatedInstances) {
-			if (this.userEntityService.isRemoteUser(user)) {
-				this.federatedInstanceService.fetchOrRegister(user.host).then(async i => {
-					this.updateNotesCountQueue.enqueue(i.id, 1);
-					if (this.meta.enableChartsForFederatedInstances) {
-						this.instanceChart.updateNote(i.host, note, true);
-					}
-				});
-			}
-		}
-
 		// ハッシュタグ更新
 		if (data.visibility === 'public' || data.visibility === 'home') {
 			this.hashtagService.updateHashtags(user, tags);
 		}
-
-		// Increment notes count (user)
-		this.incNotesCountOfUser(user);
 
 		this.pushToTl(note, user);
 

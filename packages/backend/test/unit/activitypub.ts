@@ -170,6 +170,7 @@ describe('ActivityPub', () => {
 
 	beforeEach(() => {
 		resolver.clear();
+		resolver.skipFeatured = false;
 	});
 
 	describe('Parse minimum object', () => {
@@ -207,6 +208,98 @@ describe('ActivityPub', () => {
 	});
 
 	describe('Outbox backfill', () => {
+		const publicPost = (actor: NonTransientIActor): NonTransientIPost => ({
+			...createRandomNote(actor),
+			published: new Date(Date.now() - 86400000).toISOString(),
+			to: 'as:Public',
+		});
+
+		async function backfill(actor: NonTransientIActor, posts: IPost[]) {
+			resolver.register(actor.id, actor);
+			const user = await personService.createPerson(actor.id, resolver);
+			resolver.register(actor.outbox as string, {
+				type: 'OrderedCollection',
+				orderedItems: posts.map(object => ({ type: 'Create', actor: actor.id, object })),
+			});
+			const factory = vi.spyOn(resolverService, 'createResolver').mockResolvedValue(resolver);
+			try {
+				await noteService.backfillOutbox(user);
+				await new Promise<void>(resolve => setImmediate(resolve));
+			} finally {
+				factory.mockRestore();
+			}
+		}
+
+		test('imports a public thread across origins silently and reuses its target for quotes', async () => {
+			const actor = createRandomActor();
+			const other = createRandomActor({ actorHost: 'https://host2.test' });
+			other.featured = `${other.id}/featured`;
+			resolver.register(other.id, other);
+			const root = publicPost(other);
+			const parent = { ...publicPost(other), inReplyTo: root.id };
+			const reply = { ...publicPost(actor), inReplyTo: { ...parent, content: 'untrusted embedded content' } };
+			const quote = { ...publicPost(actor), _misskey_quote: parent.id, quoteUrl: parent.id };
+			resolver.register(root.id, root);
+			resolver.register(parent.id, parent);
+			const push = vi.spyOn(fanoutService, 'push');
+			const antennas = vi.spyOn(antennaService, 'addNoteToAntennas');
+			try {
+				await backfill(actor, [reply, quote]);
+				const notes = await Promise.all([root, parent, reply, quote].map(post => noteService.fetchNote(post.id)));
+				for (const note of notes) {
+					assert.ok(note);
+					assert.deepStrictEqual(push.mock.calls.filter(call => call[1] === note.id).map(call => call[0]), [`userTimeline:${note.userId}`]);
+					assert.ok(!antennas.mock.calls.some(call => call[0].id === note.id));
+				}
+				assert.strictEqual(notes[1]!.text, parent.content);
+				assert.strictEqual(notes[1]!.replyId, notes[0]!.id);
+				assert.strictEqual(notes[2]!.replyId, notes[1]!.id);
+				assert.strictEqual(notes[3]!.renoteId, notes[1]!.id);
+				assert.notStrictEqual(notes[2]!.userId, notes[1]!.userId);
+				assert.strictEqual(resolver.remoteGetTrials().filter(uri => uri === parent.id).length, 1);
+				assert.ok(!resolver.remoteGetTrials().includes(other.featured));
+			} finally {
+				push.mockRestore();
+				antennas.mockRestore();
+			}
+		});
+
+		test('skips private targets, cycles and chains beyond two hops without creating detached posts', async () => {
+			const actor = createRandomActor();
+			const hidden = { ...publicPost(actor), to: `${actor.id}/followers`, cc: 'as:Public' };
+			const quote = { ...publicPost(actor), quoteUrl: hidden.id };
+			const cycle = publicPost(actor);
+			const parent = { ...publicPost(actor), inReplyTo: cycle.id };
+			cycle.inReplyTo = parent.id;
+			const third = publicPost(actor);
+			const second = { ...publicPost(actor), inReplyTo: third.id };
+			const first = { ...publicPost(actor), quoteUrl: second.id };
+			const reply = { ...publicPost(actor), inReplyTo: first.id };
+			for (const post of [hidden, parent, first, second, third]) resolver.register(post.id, post);
+			const plain = publicPost(actor);
+			await backfill(actor, [quote, cycle, reply, plain]);
+			for (const post of [hidden, quote, cycle, parent, first, second, third, reply]) {
+				assert.strictEqual(await noteService.fetchNote(post.id), null);
+			}
+			assert.ok(!resolver.remoteGetTrials().includes(third.id));
+			assert.ok(!resolver.remoteGetTrials().includes(cycle.id));
+			assert.ok(await noteService.fetchNote(plain.id));
+		});
+
+		test('shares ten reference attempts across replies and quotes, including failed fetches', async () => {
+			const actor = createRandomActor();
+			const targets = Array.from({ length: 11 }, () => publicPost(actor));
+			const posts = targets.map((target, index) => ({
+				...publicPost(actor),
+				...(index % 2 ? { inReplyTo: target.id } : { quoteUrl: target.id }),
+			}));
+			const plain = publicPost(actor);
+			await backfill(actor, [...posts, plain]);
+			const trials = resolver.remoteGetTrials().filter(uri => targets.some(target => target.id === uri));
+			assert.deepStrictEqual(trials, targets.slice(0, 10).map(target => target.id));
+			assert.ok(await noteService.fetchNote(plain.id));
+		});
+
 		test('imports only public posts by the actor from the first page, without new-note fanout', async () => {
 			const actor = createRandomActor();
 			resolver.register(actor.id, actor);

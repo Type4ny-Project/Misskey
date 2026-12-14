@@ -476,7 +476,8 @@ export class ApPersonService implements OnModuleInit {
 		}
 		//#endregion
 
-		await this.updateFeatured(user.id, resolver).catch(err => this.logger.error(err));
+		// Backfillで参照先の投稿者を登録する時に、固定ノートを通常取得しない。
+		if (!resolver.skipFeatured) await this.updateFeatured(user.id, resolver).catch(err => this.logger.error(err));
 
 		return user;
 	}

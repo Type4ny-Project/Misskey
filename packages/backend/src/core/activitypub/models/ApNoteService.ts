@@ -41,6 +41,14 @@ import { NoteUpdateService } from '@/core/NoteUpdateService.js';
 import type { Resolver } from '../ApResolverService.js';
 import type { IObject, IPost, ApObject } from '../type.js';
 
+const backfillReferenceLimit = 10;
+const backfillDepthLimit = 2;
+
+type BackfillContext = {
+	resolver: Resolver;
+	attempted: Set<string>;
+};
+
 @Injectable()
 export class ApNoteService {
 	private logger: Logger;
@@ -130,6 +138,35 @@ export class ApNoteService {
 		return await this.apDbResolverService.getNoteFromApId(object);
 	}
 
+	// 参照先を先に保存し、親子のノートのロックを同時に保持しない。
+	@bindThis
+	private async backfillPost(post: IObject, uri: string, context: BackfillContext, ancestors: string[], actor?: MiRemoteUser): Promise<MiNote | null> {
+		if (!isPost(post) || post.id !== uri || !post.published || !post.attributedTo) return null;
+		if (!(Date.parse(post.published) <= Date.now()) || !getApIds(post.to).some(this.apAudienceService.isPublic)) return null;
+		if (this.validateNote(post, uri, actor) || !checkHttps(uri)) return null;
+		const author = getOneApId(post.attributedTo);
+		if (this.utilityService.isUriLocal(author) || !this.utilityService.isFederationAllowedUri(author)) return null;
+
+		const references = unique([post.inReplyTo ? getApId(post.inReplyTo) : undefined, post._misskey_quote, post.quoteUrl].filter(x => x != null));
+		for (const target of references) {
+			if (!checkHttps(target) || !this.utilityService.isFederationAllowedUri(target)) return null;
+			const existing = await this.fetchNote(target);
+			if (existing) {
+				if (existing.localOnly || existing.visibility !== 'public') return null;
+				continue;
+			}
+			if (this.utilityService.isUriLocal(target) || target === uri || ancestors.includes(target) || ancestors.length >= backfillDepthLimit) return null;
+			if (context.attempted.has(target) || context.attempted.size >= backfillReferenceLimit) return null;
+			context.attempted.add(target);
+
+			// 埋め込まれた別サーバーの投稿は信用せず、必ず参照先のURIから取得する。
+			const referenced = await context.resolver.resolve(target);
+			if (!await this.backfillPost(referenced, target, context, [...ancestors, uri])) return null;
+		}
+
+		return this.resolveNote(post, { sentFrom: new URL(uri), resolver: context.resolver, backfill: { actor } });
+	}
+
 	// プロフィール表示とフォロー成立時で同じ取得枠を使う。
 	@bindThis
 	public async backfillOutbox(user: MiRemoteUser): Promise<void> {
@@ -139,6 +176,8 @@ export class ApNoteService {
 			if (!await this.redisClient.set(`outboxBackfill:${user.id}`, '1', 'EX', 3600, 'NX')) return;
 
 			const resolver = await this.apResolverService.createResolver();
+			resolver.skipFeatured = true;
+			const context: BackfillContext = { resolver, attempted: new Set() };
 			const actorUrl = new URL(user.uri);
 			const resolve = async (value: string | IObject) => {
 				if (typeof value === 'string' && new URL(value).origin !== actorUrl.origin) {
@@ -165,16 +204,10 @@ export class ApNoteService {
 					if (!isCreate(activity) || getApId(activity.actor) !== user.uri) continue;
 					const uri = getApId(activity.object);
 					if (new URL(uri).origin !== actorUrl.origin) continue;
-					if (typeof activity.object === 'string' && await this.fetchNote(uri)) continue;
+					if (await this.fetchNote(uri)) continue;
 
 					const post = await resolve(activity.object);
-					if (!isPost(post) || post.id !== uri || !post.published || !post.attributedTo) continue;
-					if (!(Date.parse(post.published) <= Date.now())) continue;
-					if (getOneApId(post.attributedTo) !== user.uri || !getApIds(post.to).some(this.apAudienceService.isPublic)) continue;
-					// 返信先・引用先を通常の resolveNote で再帰取得しない。
-					if (post.inReplyTo || post._misskey_quote || post.quoteUrl) continue;
-
-					await this.resolveNote(post, { sentFrom: actorUrl, backfill: user });
+					await this.backfillPost(post, uri, context, [], user);
 				} catch (err) {
 					this.logger.debug(`Skipping outbox item for ${user.id}: ${err}`);
 				}
@@ -270,6 +303,7 @@ export class ApNoteService {
 
 		// eslint-disable-next-line no-param-reassign
 		actor ??= await this.apPersonService.resolvePerson(uri, resolver) as MiRemoteUser;
+		if (silent === 'backfill' && (actor.uri !== uri || actor.isDeleted || actor.movedToUri)) return null;
 
 		// 解決した投稿者が凍結されていたらスキップ
 		if (actor.isSuspended) {
@@ -297,9 +331,16 @@ export class ApNoteService {
 			if (file) files.push(file);
 		}
 
+		// Backfillの参照先は取得済み。削除・公開範囲変更があっても通常の取得に戻さない。
+		const resolveReference = async (target: string | IObject, sharedResolver?: Resolver) => {
+			if (silent !== 'backfill') return this.resolveNote(target, { resolver: sharedResolver });
+			const existing = await this.fetchNote(getApId(target));
+			return existing?.visibility === 'public' && !existing.localOnly ? existing : null;
+		};
+
 		// リプライ
 		const reply: MiNote | null = note.inReplyTo
-			? await this.resolveNote(note.inReplyTo, { resolver })
+			? await resolveReference(note.inReplyTo, resolver)
 				.then(async x => {
 					if (x == null) {
 						this.logger.warn('Specified inReplyTo, but not found');
@@ -332,7 +373,7 @@ export class ApNoteService {
 			> => {
 				if (!/^https?:/.test(uri)) return { status: 'permerror' };
 				try {
-					const res = await this.resolveNote(uri);
+					const res = await resolveReference(uri);
 					if (res == null) return { status: 'permerror' };
 					if (res.userHost === null && res.localOnly) return { status: 'permerror' };
 					return { status: 'ok', res };
@@ -348,6 +389,7 @@ export class ApNoteService {
 
 			quote = results.filter((x): x is { status: 'ok', res: MiNote } => x.status === 'ok').map(x => x.res).at(0);
 			if (!quote) {
+				if (silent === 'backfill') return null;
 				if (results.some(x => x.status === 'temperror')) {
 					throw new Error('quote resolve failed');
 				}
@@ -356,6 +398,7 @@ export class ApNoteService {
 
 		// vote
 		if (reply && reply.hasPoll) {
+			if (silent === 'backfill' && note.name) return null;
 			const poll = await this.pollsRepository.findOneByOrFail({ noteId: reply.id });
 
 			const tryCreateVote = async (name: string, index: number): Promise<null> => {
@@ -508,7 +551,7 @@ export class ApNoteService {
 	 * リモートサーバーからフェッチしてMisskeyに登録しそれを返します。
 	 */
 	@bindThis
-	public async resolveNote(value: string | IObject, options: { sentFrom?: URL, resolver?: Resolver, backfill?: MiRemoteUser } = {}): Promise<MiNote | null> {
+	public async resolveNote(value: string | IObject, options: { sentFrom?: URL, resolver?: Resolver, backfill?: { actor?: MiRemoteUser } } = {}): Promise<MiNote | null> {
 		const uri = getApId(value);
 
 		if (!this.utilityService.isFederationAllowedUri(uri)) {
@@ -531,7 +574,7 @@ export class ApNoteService {
 			// ここでuriの代わりに添付されてきたNote Objectが指定されていると、サーバーフェッチを経ずにノートが生成されるが
 			// 添付されてきたNote Objectは偽装されている可能性があるため、常にuriを指定してサーバーフェッチを行う。
 			const createFrom = options.sentFrom?.origin === new URL(uri).origin ? value : uri;
-			return await this.createNote(createFrom, options.backfill, options.resolver, options.backfill ? 'backfill' : true);
+			return await this.createNote(createFrom, options.backfill?.actor, options.resolver, options.backfill ? 'backfill' : true);
 		} finally {
 			unlock();
 		}

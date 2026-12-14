@@ -33,6 +33,7 @@ import { ModuleRef } from '@nestjs/core';
 
 @Injectable({ scope: Scope.TRANSIENT })
 export class Resolver {
+	public skipFeatured = false;
 	private history: Set<string>;
 	private user?: MiLocalUser;
 	private logger: Logger;

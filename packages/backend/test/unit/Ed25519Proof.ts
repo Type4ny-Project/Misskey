@@ -10,6 +10,7 @@ import { InboxProcessorService } from '@/queue/processors/InboxProcessorService.
 import { JsonLd } from '@/core/activitypub/JsonLdService.js';
 import { CONTEXT } from '@/core/activitypub/misc/contexts.js';
 import { assertionKeys, renderMultikey, signActivity, verifyActivity } from '@/core/activitypub/misc/ed25519.js';
+import { parseMessageSignature, signMessage } from '@/core/activitypub/misc/http-message-signatures.js';
 import type { IActivity } from '@/core/activitypub/type.js';
 import type { HttpRequestService } from '@/core/HttpRequestService.js';
 
@@ -117,7 +118,7 @@ describe('Ed25519 integrity proofs', () => {
 		expect(activity.proof).toBeUndefined();
 	});
 
-	test('authenticates the original actor through a relay and rejects tampering before HTTP fallback', async () => {
+	function createProcessor() {
 		const user = { uri: actor, host: 'example.org' };
 		const resolve = vi.fn(async () => ({ id: actor, type: 'Person', assertionMethod: [key] }));
 		const performActivity = vi.fn();
@@ -139,6 +140,24 @@ describe('Ed25519 integrity proofs', () => {
 			meta: { enableStatsForFederatedInstances: false },
 			federatedInstanceService: { fetch: async () => null },
 		});
+		return { processor, user, resolve, performActivity, getAuthUserFromKeyId };
+	}
+
+	test('accepts an Ed25519 HTTP signature without a proof or RSA key only for an authorized key', async () => {
+		const { processor, performActivity } = createProcessor();
+		const url = 'https://remote.example/inbox';
+		const body = JSON.stringify(activity);
+		const headers = signMessage({ method: 'POST', url, headers: {} }, actor, privateKey, 'ed25519', body);
+		const signature = parseMessageSignature('POST', url, headers, body);
+		const job = { data: { activity, signature } } as Parameters<InboxProcessorService['process']>[0];
+		await expect(processor.process(job)).resolves.toBe('ok');
+		signature.keyId = `${actor}#other`;
+		await expect(processor.process(job)).rejects.toThrow('http-signature verification failed');
+		expect(performActivity).toHaveBeenCalledTimes(1);
+	});
+
+	test('authenticates the original actor through a relay and rejects tampering before HTTP fallback', async () => {
+		const { processor, user, resolve, performActivity, getAuthUserFromKeyId } = createProcessor();
 		const signed = signActivity(activity, actor, privateKey);
 		const job = {
 			data: { activity: signed, signature: { keyId: 'https://relay.example/actor#main-key' } },

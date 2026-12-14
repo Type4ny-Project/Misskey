@@ -20,6 +20,7 @@ import type { MiUserPublickey } from '@/models/UserPublickey.js';
 import { ApDbResolverService } from '@/core/activitypub/ApDbResolverService.js';
 import { ApResolverService } from '@/core/activitypub/ApResolverService.js';
 import { assertionKeys, getEd25519Proof, verifyActivity } from '@/core/activitypub/misc/ed25519.js';
+import { verifyMessageSignature } from '@/core/activitypub/misc/http-message-signatures.js';
 import { MemoryKVCache } from '@/misc/cache.js';
 import { StatusError } from '@/misc/status-error.js';
 import { UtilityService } from '@/core/UtilityService.js';
@@ -83,25 +84,45 @@ export class InboxProcessorService implements OnApplicationShutdown {
 	}
 
 	@bindThis
-	private async verifyProof(activity: IActivity): Promise<IActivity | null> {
-		if (!getEd25519Proof(activity)) return null;
-		const actor = getApId(activity.actor);
+	private async getActorKeys(actor: string) {
 		const host = this.utilityService.extractDbHost(actor);
 		if (this.utilityService.isSelfHost(host) || !this.utilityService.isFederationAllowedHost(host)) {
 			throw new Bull.UnrecoverableError(`Blocked proof actor: ${host}`);
 		}
 
-		// Resolve the actor, never a URL supplied by the proof itself.
-		const keys = await this.proofKeys.fetch(actor, async () => {
+		// Resolve the actor, never a URL supplied by the signature itself.
+		return this.proofKeys.fetch(actor, async () => {
 			const resolver = await this.apResolverService.createResolver();
 			const person = await resolver.resolve(actor);
 			if (!isActor(person) || person.id !== actor) return new Map<string, string>();
 			return assertionKeys(person);
-		}).catch(() => null);
+		});
+	}
+
+	@bindThis
+	private async verifyProof(activity: IActivity): Promise<IActivity | null> {
+		if (!getEd25519Proof(activity)) return null;
+		const keys = await this.getActorKeys(getApId(activity.actor)).catch(error => {
+			if (error instanceof Bull.UnrecoverableError) throw error;
+			return null;
+		});
 		if (keys == null) return null;
 		const verified = verifyActivity(activity, keys);
 		if (verified === false) throw new Bull.UnrecoverableError('skip: invalid Ed25519 proof');
 		return verified;
+	}
+
+	@bindThis
+	private async verifyHttpSignature(signature: InboxJobData['signature'], actor: string, key: MiUserPublickey | null) {
+		if (!('rfc9421' in signature)) {
+			return key != null && httpSignature.verifySignature(signature, key.keyPem);
+		}
+		if (signature.algorithm !== 'ed25519' && key?.keyId === signature.keyId) {
+			return verifyMessageSignature(signature, 'rsa-v1_5-sha256', key.keyPem);
+		}
+		if (signature.algorithm === 'rsa-v1_5-sha256') return false;
+		const multikey = (await this.getActorKeys(actor)).get(signature.keyId);
+		return multikey != null && verifyMessageSignature(signature, 'ed25519', multikey);
 	}
 
 	@bindThis
@@ -149,7 +170,7 @@ export class InboxProcessorService implements OnApplicationShutdown {
 		let authUser: {
 			user: MiRemoteUser;
 			key: MiUserPublickey | null;
-		} | null = proofVerified ? null : await this.apDbResolverService.getAuthUserFromKeyId(signature.keyId);
+		} | null = proofVerified || 'rfc9421' in signature ? null : await this.apDbResolverService.getAuthUserFromKeyId(signature.keyId);
 
 		// keyIdでわからなければ、activity.actorを元にDBから取得 || activity.actorを元にリモートから取得
 		if (authUser == null) {
@@ -171,16 +192,16 @@ export class InboxProcessorService implements OnApplicationShutdown {
 			throw new Bull.UnrecoverableError(`skip: failed to resolve user ${getApId(activity.actor)}`);
 		}
 
-		if (proofVerified && (authUser.user.host == null || authUser.user.uri !== getApId(activity.actor))) {
-			throw new Bull.UnrecoverableError('skip: Ed25519 proof actor mismatch');
+		if ((proofVerified || 'rfc9421' in signature) && (authUser.user.host == null || authUser.user.uri !== getApId(activity.actor))) {
+			throw new Bull.UnrecoverableError('skip: signature actor mismatch');
 		}
 
-		if (!proofVerified && authUser.key == null) {
+		if (!proofVerified && !('rfc9421' in signature) && authUser.key == null) {
 			throw new Bull.UnrecoverableError(`skip: failed to resolve user publicKey ${getApId(activity.actor)}`);
 		}
 
 		// HTTP-Signatureの検証
-		const httpSignatureValidated = !proofVerified && authUser.key != null && httpSignature.verifySignature(signature, authUser.key.keyPem);
+		const httpSignatureValidated = !proofVerified && await this.verifyHttpSignature(signature, getApId(activity.actor), authUser.key);
 
 		// また、signatureのsignerは、activity.actorと一致する必要がある
 		if (!proofVerified && (!httpSignatureValidated || authUser.user.uri !== getApId(activity.actor))) {

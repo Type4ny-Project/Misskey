@@ -135,6 +135,7 @@
 		"slacc": "0.1.5",
 		"strict-event-emitter-types": "2.0.0",
 		"stringz": "2.1.0",
+		"structured-headers": "2.1.1",
 		"systeminformation": "5.33.28",
 		"tinycolor2": "1.6.0",
 		"tmp": "0.2.7",

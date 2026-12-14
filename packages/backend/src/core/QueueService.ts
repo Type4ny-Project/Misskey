@@ -25,6 +25,7 @@ import type {
 	DbJobData,
 	ArchiveAnnouncementJobData,
 	DeliverJobData,
+	InboxJobData,
 	RelationshipJobData,
 	SystemWebhookDeliverJobData,
 	ThinUser,
@@ -42,7 +43,6 @@ import type {
 	SystemWebhookDeliverQueue,
 	UserWebhookDeliverQueue,
 } from './QueueModule.js';
-import type httpSignature from '@peertube/http-signature';
 import type * as Bull from 'bullmq';
 
 export const QUEUE_TYPES = [
@@ -239,7 +239,7 @@ export class QueueService {
 	}
 
 	@bindThis
-	public inbox(activity: IActivity, signature: httpSignature.IParsedSignature) {
+	public inbox(activity: IActivity, signature: InboxJobData['signature']) {
 		const data = {
 			activity: activity,
 			signature,

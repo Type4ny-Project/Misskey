@@ -77,7 +77,7 @@ export class RateLimiterService {
 			const info = await this.checkLimiter({
 				id: `${actor}:${limitation.key}`,
 				duration: limitation.duration,
-				max: limitation.max / factor,
+				max: Math.ceil(limitation.max / factor),
 				db: this.redisClient,
 			});
 

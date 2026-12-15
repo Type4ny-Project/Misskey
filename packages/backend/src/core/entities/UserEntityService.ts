@@ -337,6 +337,9 @@ export class UserEntityService implements OnModuleInit {
 		const isDetailed = opts.schema !== 'UserLite';
 		const meId = me ? me.id : null;
 		const isMe = meId === user.id;
+		const showBadgeRoles = this.meta.showRoleBadgesOfRemoteUsers || user.host == null;
+		// UserLite で閲覧者の権限が必要なのは非公開バッジの表示判定だけ。
+		const needsModeratorCheck = isDetailed || showBadgeRoles;
 
 		// 互いに依存しない取得は直列にせず並べて待つ (DBが遠いと往復数がそのまま応答時間になる)
 		const [
@@ -351,7 +354,7 @@ export class UserEntityService implements OnModuleInit {
 			hasUnreadChatMessages,
 			hasPendingReceivedFollowRequest,
 		] = await Promise.all([
-			me && !isMe ? this.roleService.isModerator(me as MiUser) : Promise.resolve(false),
+			needsModeratorCheck && me && !isMe ? this.roleService.isModerator(me as MiUser) : Promise.resolve(false),
 			isDetailed
 				? (opts.userProfile != null ? Promise.resolve(opts.userProfile) : this.userProfilesRepository.findOneByOrFail({ userId: user.id }))
 				: Promise.resolve(null),
@@ -382,7 +385,7 @@ export class UserEntityService implements OnModuleInit {
 			isMe && isDetailed ? this.getHasPendingReceivedFollowRequest(user.id) : Promise.resolve(undefined),
 		]);
 
-		const iAmModerator = isMe
+		const iAmModerator = isMe && needsModeratorCheck
 			? (userRoles != null
 				? await this.roleService.isModeratorWithRoles(user, userRoles)
 				: await this.roleService.isModerator(user))
@@ -455,7 +458,7 @@ export class UserEntityService implements OnModuleInit {
 			emojis: this.customEmojiService.populateEmojis(user.emojis, user.host),
 			onlineStatus: this.getOnlineStatus(user),
 			// パフォーマンス上の理由で、明示的に設定しない場合はローカルユーザーのみ取得
-			badgeRoles: (this.meta.showRoleBadgesOfRemoteUsers || user.host == null)
+			badgeRoles: showBadgeRoles
 				? (userRoles != null
 					? userRoles
 						.filter((r) => r.asBadge && (r.isPublic || iAmModerator))
@@ -636,12 +639,12 @@ export class UserEntityService implements OnModuleInit {
 		const isDetailed = schema !== 'UserLite';
 
 		const rolePrefetchIds: MiUser['id'][] = [];
-		if (meId) rolePrefetchIds.push(meId);
 		for (const u of _users) {
 			if (isDetailed || this.meta.showRoleBadgesOfRemoteUsers || u.host == null) {
 				rolePrefetchIds.push(u.id);
 			}
 		}
+		if (meId && rolePrefetchIds.length > 0) rolePrefetchIds.push(meId);
 
 		const [
 			profilesMap,

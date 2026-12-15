@@ -460,21 +460,21 @@ describe('FederationChart.tickMinor SQL optimization', () => {
 });
 
 describe('Grouped chart index definition', () => {
-	test('adds named (group, date) index only for grouped charts without colliding with (date, group) unique index', () => {
+	test('keeps uniqueness in constraints and only adds the reverse index for grouped charts', () => {
 		const grouped = Chart.schemaToEntity('perUserNotes', { total: {} }, true);
 		expect(grouped.hour.options.indices).toEqual([
-			{ columns: ['date', 'group'], unique: true },
 			{ name: 'IDX___chart__per_user_notes_group_date', columns: ['group', 'date'] },
 		]);
 		expect(grouped.day.options.indices).toEqual([
-			{ columns: ['date', 'group'], unique: true },
 			{ name: 'IDX___chart_day__per_user_notes_group_date', columns: ['group', 'date'] },
 		]);
 
 		const ungrouped = Chart.schemaToEntity('notes', { total: {} }, false);
-		expect(ungrouped.hour.options.indices).toEqual([
-			{ columns: ['date'], unique: true },
-		]);
+		for (const span of ['hour', 'day'] as const) {
+			expect(grouped[span].options.uniques).toEqual([{ columns: ['date', 'group'] }]);
+			expect(ungrouped[span].options.uniques).toEqual([{ columns: ['date'] }]);
+			expect(ungrouped[span].options.indices).toEqual([]);
+		}
 	});
 });
 

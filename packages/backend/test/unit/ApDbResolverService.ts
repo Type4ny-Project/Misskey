@@ -6,6 +6,19 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { ApDbResolverService } from '@/core/activitypub/ApDbResolverService.js';
 
+test('note existence checks normalize remote URIs and reject unrelated local objects', async () => {
+	const existsBy = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+	const service: ApDbResolverService = Object.assign(Object.create(ApDbResolverService.prototype), {
+		config: { host: 'local.example' },
+		utilityService: { toPuny: (host: string) => host },
+		notesRepository: { existsBy },
+	});
+	expect(await service.hasNoteFromApId('https://local.example/users/1')).toBe(false);
+	expect(await service.hasNoteFromApId('https://local.example/notes/1')).toBe(false);
+	expect(await service.hasNoteFromApId({ type: 'Note', id: 'https://REMOTE.example:443/notes/2' })).toBe(true);
+	expect(existsBy.mock.calls).toEqual([[{ id: '1' }], [{ uri: 'https://remote.example/notes/2' }]]);
+});
+
 describe('ApDbResolverService public key cache', () => {
 	const uri = 'https://remote.example/users/actor';
 	const user = { id: 'user-1', isDeleted: false };

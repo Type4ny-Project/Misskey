@@ -18,6 +18,9 @@ import type { IActivity } from '@/core/activitypub/type.js';
 import type { MiRemoteUser } from '@/models/User.js';
 import type { MiUserPublickey } from '@/models/UserPublickey.js';
 import { ApDbResolverService } from '@/core/activitypub/ApDbResolverService.js';
+import { ApResolverService } from '@/core/activitypub/ApResolverService.js';
+import { assertionKeys, getEd25519Proof, verifyActivity } from '@/core/activitypub/misc/ed25519.js';
+import { MemoryKVCache } from '@/misc/cache.js';
 import { StatusError } from '@/misc/status-error.js';
 import { UtilityService } from '@/core/UtilityService.js';
 import { ApPersonService } from '@/core/activitypub/models/ApPersonService.js';
@@ -54,6 +57,7 @@ export function createUnrecoverableJsonLdError(error: unknown): Bull.Unrecoverab
 
 @Injectable()
 export class InboxProcessorService implements OnApplicationShutdown {
+	private readonly proofKeys = new MemoryKVCache<Map<string, string>>(5 * 60 * 1000, 4096);
 	private logger: Logger;
 	private updateInstanceQueue: CollapsedQueue<MiNote['id'], UpdateInstanceJob>;
 
@@ -68,6 +72,7 @@ export class InboxProcessorService implements OnApplicationShutdown {
 		private jsonLdService: JsonLdService,
 		private apPersonService: ApPersonService,
 		private apDbResolverService: ApDbResolverService,
+		private apResolverService: ApResolverService,
 		private instanceChart: InstanceChart,
 		private apRequestChart: ApRequestChart,
 		private federationChart: FederationChart,
@@ -75,6 +80,28 @@ export class InboxProcessorService implements OnApplicationShutdown {
 	) {
 		this.logger = this.queueLoggerService.logger.createSubLogger('inbox');
 		this.updateInstanceQueue = new CollapsedQueue(process.env.NODE_ENV !== 'test' ? 60 * 1000 * 5 : 0, this.collapseUpdateInstanceJobs, this.performUpdateInstance);
+	}
+
+	@bindThis
+	private async verifyProof(activity: IActivity): Promise<IActivity | null> {
+		if (!getEd25519Proof(activity)) return null;
+		const actor = getApId(activity.actor);
+		const host = this.utilityService.extractDbHost(actor);
+		if (this.utilityService.isSelfHost(host) || !this.utilityService.isFederationAllowedHost(host)) {
+			throw new Bull.UnrecoverableError(`Blocked proof actor: ${host}`);
+		}
+
+		// Resolve the actor, never a URL supplied by the proof itself.
+		const keys = await this.proofKeys.fetch(actor, async () => {
+			const resolver = await this.apResolverService.createResolver();
+			const person = await resolver.resolve(actor);
+			if (!isActor(person) || person.id !== actor) return new Map<string, string>();
+			return assertionKeys(person);
+		}).catch(() => null);
+		if (keys == null) return null;
+		const verified = verifyActivity(activity, keys);
+		if (verified === false) throw new Bull.UnrecoverableError('skip: invalid Ed25519 proof');
+		return verified;
 	}
 
 	@bindThis
@@ -116,11 +143,13 @@ export class InboxProcessorService implements OnApplicationShutdown {
 			}
 		}
 
-		// HTTP-Signature keyIdを元にDBから取得
+		const verifiedActivity = await this.verifyProof(activity);
+		const proofVerified = verifiedActivity != null;
+		activity = verifiedActivity ?? activity;
 		let authUser: {
 			user: MiRemoteUser;
 			key: MiUserPublickey | null;
-		} | null = await this.apDbResolverService.getAuthUserFromKeyId(signature.keyId);
+		} | null = proofVerified ? null : await this.apDbResolverService.getAuthUserFromKeyId(signature.keyId);
 
 		// keyIdでわからなければ、activity.actorを元にDBから取得 || activity.actorを元にリモートから取得
 		if (authUser == null) {
@@ -142,16 +171,19 @@ export class InboxProcessorService implements OnApplicationShutdown {
 			throw new Bull.UnrecoverableError(`skip: failed to resolve user ${getApId(activity.actor)}`);
 		}
 
-		// publicKey がなくても終了
-		if (authUser.key == null) {
+		if (proofVerified && (authUser.user.host == null || authUser.user.uri !== getApId(activity.actor))) {
+			throw new Bull.UnrecoverableError('skip: Ed25519 proof actor mismatch');
+		}
+
+		if (!proofVerified && authUser.key == null) {
 			throw new Bull.UnrecoverableError(`skip: failed to resolve user publicKey ${getApId(activity.actor)}`);
 		}
 
 		// HTTP-Signatureの検証
-		const httpSignatureValidated = httpSignature.verifySignature(signature, authUser.key.keyPem);
+		const httpSignatureValidated = !proofVerified && authUser.key != null && httpSignature.verifySignature(signature, authUser.key.keyPem);
 
 		// また、signatureのsignerは、activity.actorと一致する必要がある
-		if (!httpSignatureValidated || authUser.user.uri !== getApId(activity.actor)) {
+		if (!proofVerified && (!httpSignatureValidated || authUser.user.uri !== getApId(activity.actor))) {
 			// 一致しなくても、でもLD-Signatureがありそうならそっちも見る
 			const ldSignature = activity.signature;
 			if (ldSignature) {
@@ -312,6 +344,7 @@ export class InboxProcessorService implements OnApplicationShutdown {
 
 	@bindThis
 	public async dispose(): Promise<void> {
+		this.proofKeys.dispose();
 		await this.updateInstanceQueue.performAllNow();
 	}
 

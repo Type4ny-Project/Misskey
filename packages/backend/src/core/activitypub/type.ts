@@ -7,6 +7,9 @@ export type Obj = { [x: string]: any };
 export type ApObject = IObject | string | (IObject | string)[];
 
 export interface IObject {
+	assertionMethod?: unknown;
+	verificationMethod?: unknown;
+	proof?: unknown;
 	'@context'?: string | string[] | Obj | Obj[];
 	type: string | string[];
 	id?: string;

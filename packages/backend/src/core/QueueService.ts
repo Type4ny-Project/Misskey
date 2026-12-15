@@ -7,6 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { MetricsTime, type JobType } from 'bullmq';
 import type { IActivity } from '@/core/activitypub/type.js';
+import { signActivity } from '@/core/activitypub/misc/ed25519.js';
+import { UserKeypairService } from '@/core/UserKeypairService.js';
 import type { MiDriveFile } from '@/models/DriveFile.js';
 import type { MiAnnouncement } from '@/models/Announcement.js';
 import type { MiWebhook, WebhookEventTypes } from '@/models/Webhook.js';
@@ -109,6 +111,7 @@ export class QueueService {
 	constructor(
 		@Inject(DI.config)
 		private config: Config,
+		private userKeypairService: UserKeypairService,
 
 		@Inject('queue:system') public systemQueue: SystemQueue,
 		@Inject('queue:endedPollNotification') public endedPollNotificationQueue: EndedPollNotificationQueue,
@@ -150,11 +153,18 @@ export class QueueService {
 	}
 
 	@bindThis
-	public deliver(user: ThinUser, content: IActivity | null, to: string | null, isSharedInbox: boolean) {
+	private async serializeActivity(user: ThinUser, content: IActivity): Promise<string> {
+		if (content.proof != null || content.signature != null) return JSON.stringify(content);
+		const { privateKey } = await this.userKeypairService.getUserKeypair(user.id);
+		return JSON.stringify(signActivity(content, `${this.config.url}/users/${user.id}`, privateKey));
+	}
+
+	@bindThis
+	public async deliver(user: ThinUser, content: IActivity | null, to: string | null, isSharedInbox: boolean) {
 		if (content == null) return null;
 		if (to == null) return null;
 
-		const contentBody = JSON.stringify(content);
+		const contentBody = await this.serializeActivity(user, content);
 		const digest = ApRequestCreator.createDigest(contentBody);
 
 		const data: DeliverJobData = {
@@ -195,7 +205,7 @@ export class QueueService {
 	@bindThis
 	public async deliverMany(user: ThinUser, content: IActivity | null, inboxes: Map<string, boolean>) {
 		if (content == null) return null;
-		const contentBody = JSON.stringify(content);
+		const contentBody = await this.serializeActivity(user, content);
 		const digest = ApRequestCreator.createDigest(contentBody);
 
 		const opts = {

@@ -418,6 +418,9 @@ importers:
       '@peertube/http-signature':
         specifier: 1.7.0
         version: 1.7.0
+      '@scure/base':
+        specifier: 2.0.0
+        version: 2.0.0
       '@sentry/node':
         specifier: 11.20.0
         version: 11.20.0(rollup@4.68.9)
@@ -451,6 +454,9 @@ importers:
       cacheable-lookup:
         specifier: 7.0.0
         version: 7.0.0
+      canonicalize:
+        specifier: 3.0.0
+        version: 3.0.0
       chalk:
         specifier: 6.0.1
         version: 6.0.1
@@ -3521,6 +3527,9 @@ packages:
     resolution: {integrity: sha512-rQVlvSLXvP3ljCY7BqKeJ07EjqtzJyaj1OTMVRVRBftmNmxupmmx1xNTnuLnaJIfGnrNEFLW7kyJofzH43wUPg==}
     engines: {node: '>=22'}
 
+  '@scure/base@2.0.0':
+    resolution: {integrity: sha512-3E1kpuZginKkek01ovG8krQ0Z44E3DHPjc5S2rjJw9lZn3KSQOs8S7wqikF/AH7iRanHypj85uGyxk0XAyC37w==}
+
   '@sec-ant/readable-stream@0.4.1':
     resolution: {integrity: sha512-831qok9r2t8AlxLko40y2ebgSDhenenCatLVeW/uBtnHPyhHOvG0C7TvfgecV+wHzIm5KUICgzmVpWS+IMEAeg==}
 
@@ -4900,6 +4909,11 @@ packages:
 
   canonicalize@2.1.0:
     resolution: {integrity: sha512-F705O3xrsUtgt98j7leetNhTWPe+5S72rlL5O4jA1pKqBVQ/dT1O1D6PFxmSXvc0SUOinWS57DKx0I3CHrXJHQ==}
+    hasBin: true
+
+  canonicalize@3.0.0:
+    resolution: {integrity: sha512-yYLfHyDMIXRyRqsKBRLX023riFLpXY2YOfdtqKXZRZy9qsfOJ9U+4F9YZL7MEzL5+ziN2x2nlBvY/Voi3EBljA==}
+    engines: {node: '>=18'}
     hasBin: true
 
   canvas-confetti@1.9.4:
@@ -10624,6 +10638,8 @@ snapshots:
 
   '@scalar/openapi-types@0.9.10': {}
 
+  '@scure/base@2.0.0': {}
+
   '@sec-ant/readable-stream@0.4.1': {}
 
   '@sentry/browser-utils@11.20.0':
@@ -12540,6 +12556,8 @@ snapshots:
   callsites@3.1.0: {}
 
   canonicalize@2.1.0: {}
+
+  canonicalize@3.0.0: {}
 
   canvas-confetti@1.9.4: {}
 

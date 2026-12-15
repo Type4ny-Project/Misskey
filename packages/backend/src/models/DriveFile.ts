@@ -9,7 +9,9 @@ import { MiUser } from './User.js';
 import { MiDriveFolder } from './DriveFolder.js';
 
 @Entity('drive_file')
+@Index('IDX_drive_file_userId_size_stored', ['userId', 'size'], { where: '"isLink" = FALSE' })
 @Index(['userId', 'folderId', 'id'])
+@Index('IDX_drive_file_md5_userId', ['md5', 'userId'])
 export class MiDriveFile {
 	@PrimaryColumn(id())
 	public id: string;
@@ -35,7 +37,6 @@ export class MiDriveFile {
 	})
 	public userHost: string | null;
 
-	@Index()
 	@Column('varchar', {
 		length: 32,
 		comment: 'The MD5 hash of the DriveFile.',

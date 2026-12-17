@@ -186,7 +186,7 @@ export class ActivityPubServerService {
 			return;
 		}
 
-		this.queueService.inbox(body as IActivity, signature);
+		this.queueService.inbox(body as IActivity, signature, request.raw.rawHeaders);
 
 		reply.code(202);
 	}

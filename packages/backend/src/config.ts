@@ -41,6 +41,7 @@ type Source = {
 	trustProxy?: FastifyServerOptions['trustProxy'];
 	chmodSocket?: string;
 	enableIpRateLimit?: boolean;
+	guestTimelinePagesPerMinute?: number;
 	disableHsts?: boolean;
 	db: {
 		host: string;
@@ -175,6 +176,7 @@ export type Config = {
 	trustProxy: NonNullable<FastifyServerOptions['trustProxy']>;
 	chmodSocket: string | undefined;
 	enableIpRateLimit: boolean;
+	guestTimelinePagesPerMinute: number;
 	disableHsts: boolean | undefined;
 	db: {
 		host: string;
@@ -340,6 +342,10 @@ export function loadConfig(): Config {
 	const frontendEmbedManifestExists = fs.existsSync(resolve(projectBuiltDir, '_frontend_embed_vite_/manifest.json'));
 
 	const config = loadYaml(fs.readFileSync(path, 'utf-8')) as Source;
+	const guestTimelinePagesPerMinute = config.guestTimelinePagesPerMinute ?? 5;
+	if (!Number.isSafeInteger(guestTimelinePagesPerMinute) || guestTimelinePagesPerMinute < 0) {
+		throw new Error('guestTimelinePagesPerMinute must be a non-negative integer');
+	}
 	if (config.cloudflareRealtime != null) {
 		if (config.cloudflareRealtime.appId.trim() === '' || config.cloudflareRealtime.appSecret.trim() === '') {
 			throw new Error('cloudflareRealtime.appId and appSecret must both be non-empty');
@@ -396,6 +402,7 @@ export function loadConfig(): Config {
 		chmodSocket: config.chmodSocket,
 		disableHsts: config.disableHsts,
 		enableIpRateLimit: config.enableIpRateLimit ?? true,
+		guestTimelinePagesPerMinute,
 		host,
 		hostname,
 		scheme,

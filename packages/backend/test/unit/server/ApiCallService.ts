@@ -29,7 +29,7 @@ function createReply() {
 }
 
 /** APIサービスの依存関係を最小限の仮実装へ差し替えます。 */
-function createService() {
+function createService(config = {}) {
 	const authenticateService = {
 		authenticate: vi.fn().mockResolvedValue([null, null]),
 	};
@@ -38,20 +38,78 @@ function createService() {
 		captureMessage: vi.fn(),
 	};
 	const apiLoggerService = { logger: new Logger('api') };
+	const rateLimiter = { limit: vi.fn().mockResolvedValue(null) };
 
 	const roleService = { getUserRoles: vi.fn().mockResolvedValue([]), getUserPolicies: vi.fn().mockResolvedValue({ ...DEFAULT_POLICIES }) };
 	const service = new ApiCallService(
 		{} as never,
-		{} as never,
+		config as never,
 		{} as never,
 		authenticateService as never,
-		{ limit: vi.fn().mockResolvedValue(null) } as never,
+		rateLimiter as never,
 		roleService as never,
 		apiLoggerService as never,
 		telemetryService as never,
 	);
-	return { service, telemetryService, authenticateService, roleService };
+	return { service, telemetryService, authenticateService, roleService, rateLimiter };
 }
+
+describe('Guest timeline pagination', () => {
+	const config = { enableIpRateLimit: true, guestTimelinePagesPerMinute: 3 };
+
+	async function call(service: ApiCallService, name: string, body: Record<string, unknown>, ip = '192.0.2.1') {
+		const reply = createReply();
+		const exec = vi.fn().mockResolvedValue([]);
+		const request = { method: 'POST', headers: {}, body, ip };
+		await service.handleRequest({ name, meta: {}, params: {}, exec } as never, request as never, reply as never);
+		return { reply, exec };
+	}
+
+	test('shares a per-IP budget across timelines and rejects before executing the endpoint', async () => {
+		const { service, rateLimiter } = createService(config);
+		try {
+			await call(service, 'notes/global-timeline', { untilId: 'cursor' });
+			rateLimiter.limit.mockResolvedValueOnce({ info: { resetMs: Date.now() + 30_000 } });
+			const { reply, exec } = await call(service, 'notes/local-timeline', { untilDate: 123 });
+			expect(exec).not.toHaveBeenCalled();
+			expect(reply.code).toHaveBeenCalledWith(429);
+			expect(reply.header).toHaveBeenCalledWith('Retry-After', expect.stringMatching(/^\d+$/));
+			expect(rateLimiter.limit.mock.calls[0]).toEqual([{ key: 'guest-timeline-pages', duration: 60_000, max: 3 }, expect.any(String), 1]);
+			expect(rateLimiter.limit.mock.calls[1]).toEqual(rateLimiter.limit.mock.calls[0]);
+			await call(service, 'notes/local-timeline', { untilId: 'cursor' }, '192.0.2.2');
+			expect(rateLimiter.limit.mock.calls[2][1]).not.toBe(rateLimiter.limit.mock.calls[0][1]);
+		} finally {
+			service.dispose();
+		}
+	});
+
+	test('leaves initial loads, newer pages, other endpoints and signed-in users alone', async () => {
+		const { service, rateLimiter, authenticateService } = createService(config);
+		try {
+			await call(service, 'notes/global-timeline', { limit: 100 });
+			await call(service, 'notes/local-timeline', { sinceId: 'cursor' });
+			await call(service, 'notes/global-timeline', { sinceDate: 123 });
+			await call(service, 'users/notes', { untilId: 'cursor' });
+			authenticateService.authenticate.mockResolvedValueOnce([{ id: 'user' }, null]);
+			const { exec } = await call(service, 'notes/global-timeline', { untilId: 'cursor' });
+			expect(exec).toHaveBeenCalledOnce();
+			expect(rateLimiter.limit).not.toHaveBeenCalled();
+		} finally {
+			service.dispose();
+		}
+	});
+
+	test.each([{ ...config, enableIpRateLimit: false }, { ...config, guestTimelinePagesPerMinute: 0 }])('respects disabled limits: %j', async settings => {
+		const { service, rateLimiter } = createService(settings);
+		try {
+			const { exec } = await call(service, 'notes/local-timeline', { untilId: 'cursor' });
+			expect(exec).toHaveBeenCalledOnce();
+			expect(rateLimiter.limit).not.toHaveBeenCalled();
+		} finally {
+			service.dispose();
+		}
+	});
+});
 
 describe('ApiCallService structured error logging', () => {
 	test('passes the Fastify request to endpoint executors', async () => {

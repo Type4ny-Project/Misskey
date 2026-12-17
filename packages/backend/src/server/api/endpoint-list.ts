@@ -486,6 +486,7 @@ export * as 'users/pages' from './endpoints/users/pages.js';
 export * as 'users/reactions' from './endpoints/users/reactions.js';
 export * as 'users/recommendation' from './endpoints/users/recommendation.js';
 export * as 'users/relation' from './endpoints/users/relation.js';
+export * as 'users/outbox-backfill-status' from './endpoints/users/outbox-backfill-status.js';
 export * as 'users/report-abuse' from './endpoints/users/report-abuse.js';
 export * as 'users/search' from './endpoints/users/search.js';
 export * as 'users/search-by-username-and-host' from './endpoints/users/search-by-username-and-host.js';

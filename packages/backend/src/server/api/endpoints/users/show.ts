@@ -188,7 +188,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 						this.perUserPvChart.commitByUser(user, me.id);
 					}
 				} else if (me && this.userEntityService.isRemoteUser(user)) {
-					void this.apNoteService.backfillOutbox(user);
+					// 画面が取得状態を問い合わせる前に、状態の記録まで済ませる。
+					await this.apNoteService.startOutboxBackfill(user);
 				}
 
 				return await this.userEntityService.pack(user, me, {

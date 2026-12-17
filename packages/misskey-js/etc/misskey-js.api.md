@@ -2772,6 +2772,8 @@ declare namespace entities {
         UsersListsUpdateMembershipRequest,
         UsersNotesRequest,
         UsersNotesResponse,
+        UsersOutboxBackfillStatusRequest,
+        UsersOutboxBackfillStatusResponse,
         UsersPagesRequest,
         UsersPagesResponse,
         UsersReactionsRequest,
@@ -4418,6 +4420,12 @@ type UsersNotesRequest = operations['users___notes']['requestBody']['content']['
 
 // @public (undocumented)
 type UsersNotesResponse = operations['users___notes']['responses']['200']['content']['application/json'];
+
+// @public (undocumented)
+type UsersOutboxBackfillStatusRequest = operations['users___outbox-backfill-status']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type UsersOutboxBackfillStatusResponse = operations['users___outbox-backfill-status']['responses']['200']['content']['application/json'];
 
 // @public (undocumented)
 type UsersPagesRequest = operations['users___pages']['requestBody']['content']['application/json'];

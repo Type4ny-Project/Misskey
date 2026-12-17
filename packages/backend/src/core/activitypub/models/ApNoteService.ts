@@ -10,7 +10,7 @@ import * as Redis from 'ioredis';
 import { DI } from '@/di-symbols.js';
 import type { PollsRepository, EmojisRepository, MiMeta, NotesRepository } from '@/models/_.js';
 import type { Config } from '@/config.js';
-import type { MiRemoteUser } from '@/models/User.js';
+import type { MiRemoteUser, MiUser } from '@/models/User.js';
 import type { MiNote } from '@/models/Note.js';
 import { acquireApObjectLock } from '@/misc/distributed-lock.js';
 import { toArray, toSingle, unique } from '@/misc/prelude/array.js';
@@ -43,6 +43,11 @@ import type { IObject, IPost, ApObject } from '../type.js';
 
 const backfillReferenceLimit = 10;
 const backfillDepthLimit = 2;
+const outboxBackfillInterval = 60 * 60;
+const outboxBackfillEmptyInterval = 60 * 5;
+const outboxBackfillRunningTimeout = 60 * 10;
+
+export type OutboxBackfillStatus = 'running' | 'done' | 'failed';
 
 type BackfillContext = {
 	resolver: Resolver;
@@ -170,51 +175,89 @@ export class ApNoteService {
 	// プロフィール表示とフォロー成立時で同じ取得枠を使う。
 	@bindThis
 	public async backfillOutbox(user: MiRemoteUser): Promise<void> {
+		if (await this.claimOutboxBackfill(user)) await this.runOutboxBackfill(user);
+	}
+
+	// 取得を始めるかの判定と状態の記録までを待ち、取得自体は待たない。
+	@bindThis
+	public async startOutboxBackfill(user: MiRemoteUser): Promise<void> {
+		if (await this.claimOutboxBackfill(user)) void this.runOutboxBackfill(user);
+	}
+
+	@bindThis
+	public async getOutboxBackfillStatus(userId: MiUser['id']): Promise<OutboxBackfillStatus | null> {
+		const status = await this.redisClient.get(`outboxBackfill:status:${userId}`);
+		return status === 'running' || status === 'done' || status === 'failed' ? status : null;
+	}
+
+	@bindThis
+	private async claimOutboxBackfill(user: MiRemoteUser): Promise<boolean> {
 		try {
-			if (user.isDeleted || user.isSuspended || user.movedToUri || !user.uri) return;
-			if (!this.utilityService.isFederationAllowedUri(user.uri) || this.utilityService.isUriLocal(user.uri)) return;
-			if (!await this.redisClient.set(`outboxBackfill:${user.id}`, '1', 'EX', 3600, 'NX')) return;
-
-			const resolver = await this.apResolverService.createResolver();
-			resolver.skipFeatured = true;
-			const context: BackfillContext = { resolver, attempted: new Set() };
-			const actorUrl = new URL(user.uri);
-			const resolve = async (value: string | IObject) => {
-				if (typeof value === 'string' && new URL(value).origin !== actorUrl.origin) {
-					throw new Error('Outbox reference has a different origin');
-				}
-				return await resolver.resolve(value);
-			};
-
-			const actor = await resolve(user.uri);
-			if (!isActor(actor) || actor.id !== user.uri || !actor.outbox) return;
-			const outbox = await resolve(actor.outbox);
-			if (!isOrderedCollection(outbox)) return;
-
-			let items = outbox.orderedItems;
-			if (outbox.first) {
-				const page = await resolve(outbox.first);
-				if (getApType(page) !== 'OrderedCollectionPage') return;
-				items = (page as IObject & { orderedItems?: ApObject }).orderedItems;
-			}
-
-			for (const item of toArray(items).slice(0, 20)) {
-				try {
-					const activity = await resolve(item);
-					if (!isCreate(activity) || getApId(activity.actor) !== user.uri) continue;
-					const uri = getApId(activity.object);
-					if (new URL(uri).origin !== actorUrl.origin) continue;
-					if (await this.fetchNote(uri)) continue;
-
-					const post = await resolve(activity.object);
-					await this.backfillPost(post, uri, context, [], user);
-				} catch (err) {
-					this.logger.debug(`Skipping outbox item for ${user.id}: ${err}`);
-				}
-			}
+			if (user.isDeleted || user.isSuspended || user.movedToUri || !user.uri) return false;
+			if (!this.utilityService.isFederationAllowedUri(user.uri) || this.utilityService.isUriLocal(user.uri)) return false;
+			// ノートが1件も無い間は、取得に失敗しても早めに取り直す。
+			const interval = user.notesCount === 0 ? outboxBackfillEmptyInterval : outboxBackfillInterval;
+			if (!await this.redisClient.set(`outboxBackfill:${user.id}`, '1', 'EX', interval, 'NX')) return false;
+			await this.redisClient.set(`outboxBackfill:status:${user.id}`, 'running', 'EX', outboxBackfillRunningTimeout);
+			return true;
 		} catch (err) {
-			this.logger.debug(`Failed to backfill outbox for ${user.id}: ${err}`);
+			this.logger.debug(`Failed to start outbox backfill for ${user.id}: ${err}`);
+			return false;
 		}
+	}
+
+	@bindThis
+	private async runOutboxBackfill(user: MiRemoteUser): Promise<void> {
+		const status = await this.fetchOutbox(user).catch(err => {
+			this.logger.debug(`Failed to backfill outbox for ${user.id}: ${err}`);
+			return 'failed' as const;
+		});
+		await this.redisClient.set(`outboxBackfill:status:${user.id}`, status, 'EX', outboxBackfillInterval)
+			.catch(err => this.logger.debug(`Failed to record outbox backfill status for ${user.id}: ${err}`));
+	}
+
+	@bindThis
+	private async fetchOutbox(user: MiRemoteUser): Promise<Exclude<OutboxBackfillStatus, 'running'>> {
+		if (!user.uri) return 'failed';
+		const resolver = await this.apResolverService.createResolver();
+		resolver.skipFeatured = true;
+		const context: BackfillContext = { resolver, attempted: new Set() };
+		const actorUrl = new URL(user.uri);
+		const resolve = async (value: string | IObject) => {
+			if (typeof value === 'string' && new URL(value).origin !== actorUrl.origin) {
+				throw new Error('Outbox reference has a different origin');
+			}
+			return await resolver.resolve(value);
+		};
+
+		const actor = await resolve(user.uri);
+		if (!isActor(actor) || actor.id !== user.uri || !actor.outbox) return 'failed';
+		const outbox = await resolve(actor.outbox);
+		if (!isOrderedCollection(outbox)) return 'failed';
+
+		let items = outbox.orderedItems;
+		if (outbox.first) {
+			const page = await resolve(outbox.first);
+			if (getApType(page) !== 'OrderedCollectionPage') return 'failed';
+			items = (page as IObject & { orderedItems?: ApObject }).orderedItems;
+		}
+
+		for (const item of toArray(items).slice(0, 20)) {
+			try {
+				const activity = await resolve(item);
+				if (!isCreate(activity) || getApId(activity.actor) !== user.uri) continue;
+				const uri = getApId(activity.object);
+				if (new URL(uri).origin !== actorUrl.origin) continue;
+				if (await this.fetchNote(uri)) continue;
+
+				const post = await resolve(activity.object);
+				await this.backfillPost(post, uri, context, [], user);
+			} catch (err) {
+				this.logger.debug(`Skipping outbox item for ${user.id}: ${err}`);
+			}
+		}
+
+		return 'done';
 	}
 
 	/**

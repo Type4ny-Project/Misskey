@@ -111,6 +111,7 @@ describe('Undo / Reject が元の Follow アクティビティの ID を参照�
 	const queue = mockDeep<QueueService>();
 	const cache = mockDeep<CacheService>();
 	const blocking = mockDeep<UserBlockingService>();
+	const backfillOutbox = vi.fn();
 
 	const localUser = {
 		id: 'local', host: null, uri: null, inbox: null, sharedInbox: null, movedToUri: null,
@@ -134,6 +135,7 @@ describe('Undo / Reject が元の Follow アクティビティの ID を参照�
 		mockReset(queue);
 		mockReset(cache);
 		mockReset(blocking);
+		backfillOutbox.mockReset();
 
 		const module = await Test.createTestingModule({
 			providers: [
@@ -149,6 +151,7 @@ describe('Undo / Reject が元の Follow アクティビティの ID を参照�
 				{ provide: QueueService, useValue: queue },
 				{ provide: CacheService, useValue: cache },
 				{ provide: 'UserBlockingService', useValue: blocking },
+				{ provide: 'ApNoteService', useValue: { backfillOutbox } },
 			],
 		}).useMocker(() => mockDeep()).compile();
 		service = module.get(UserFollowingService);
@@ -166,6 +169,17 @@ describe('Undo / Reject が元の Follow アクティビティの ID を参照�
 	});
 
 	describe('フォロー関係の成立', () => {
+		test('ローカルユーザーがリモートユーザーをフォローした場合のみOutboxを取得する', async () => {
+			requests.findOneBy.mockResolvedValue({ id: 'req1', requestId: null, withReplies: false } as MiFollowRequest);
+			users.findOneByOrFail.mockResolvedValueOnce(localUser).mockResolvedValueOnce(remoteUser);
+			await service.acceptFollowRequest(localUser, remoteUser);
+			expect(backfillOutbox).not.toHaveBeenCalled();
+
+			users.findOneByOrFail.mockResolvedValueOnce(remoteUser).mockResolvedValueOnce(localUser);
+			await service.acceptFollowRequest(remoteUser, localUser);
+			expect(backfillOutbox).toHaveBeenCalledExactlyOnceWith(remoteUser);
+		});
+
 		test('ローカル → リモートのフォローリクエストが承認されたとき、送信した Follow の ID を保存する', async () => {
 			requests.findOneBy.mockResolvedValue({ id: 'req1', requestId: null, withReplies: false } as MiFollowRequest);
 

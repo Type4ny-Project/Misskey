@@ -446,7 +446,7 @@ export class NoteCreateService implements OnApplicationShutdown {
 		host: MiUser['host'];
 		isBot: MiUser['isBot'];
 		isCat: MiUser['isCat'];
-	}, data: Option, silent = false): Promise<MiNote> {
+	}, data: Option, silent: boolean | 'backfill' = false): Promise<MiNote> {
 		// チャンネル外にリプライしたら対象のスコープに合わせる
 		// (クライアントサイドでやっても良い処理だと思うけどとりあえずサーバーサイドで)
 		if (data.reply && data.channel && data.reply.channelId !== data.channel.id) {
@@ -752,31 +752,41 @@ export class NoteCreateService implements OnApplicationShutdown {
 		username: MiUser['username'];
 		host: MiUser['host'];
 		isBot: MiUser['isBot'];
-	}, data: Option, silent: boolean, tags: string[], mentionedUsers: MinimumUser[]) {
+	}, data: Option, silent: boolean | 'backfill', tags: string[], mentionedUsers: MinimumUser[]) {
+		// 過去の投稿も保存件数に含めるが、取得時点のチャートには加算しない。
+		this.incNotesCountOfUser(user);
+		if (this.meta.enableStatsForFederatedInstances && this.userEntityService.isRemoteUser(user)) {
+			this.federatedInstanceService.fetchOrRegister(user.host).then(i => {
+				this.updateNotesCountQueue.enqueue(i.id, 1);
+				if (silent !== 'backfill' && this.meta.enableChartsForFederatedInstances) {
+					this.instanceChart.updateNote(i.host, note, true);
+				}
+			});
+		}
+
+		if (silent === 'backfill') {
+			this.index(note);
+			if (this.meta.enableFanoutTimeline) {
+				const pipeline = this.redisForTimelines.pipeline();
+				const limit = this.meta.perRemoteUserUserTimelineCacheMax;
+				this.fanoutTimelineService.push(`userTimeline:${user.id}`, note.id, limit, pipeline);
+				if (note.fileIds.length > 0) {
+					this.fanoutTimelineService.push(`userTimelineWithFiles:${user.id}`, note.id, limit / 2, pipeline);
+				}
+				await pipeline.exec();
+			}
+			return;
+		}
+
 		this.notesChart.update(note, true);
 		if (note.visibility !== 'specified' && (this.meta.enableChartsForRemoteUser || (user.host == null))) {
 			this.perUserNotesChart.update(user, note, true);
-		}
-
-		// Register host
-		if (this.meta.enableStatsForFederatedInstances) {
-			if (this.userEntityService.isRemoteUser(user)) {
-				this.federatedInstanceService.fetchOrRegister(user.host).then(async i => {
-					this.updateNotesCountQueue.enqueue(i.id, 1);
-					if (this.meta.enableChartsForFederatedInstances) {
-						this.instanceChart.updateNote(i.host, note, true);
-					}
-				});
-			}
 		}
 
 		// ハッシュタグ更新
 		if (data.visibility === 'public' || data.visibility === 'home') {
 			this.hashtagService.updateHashtags(user, tags);
 		}
-
-		// Increment notes count (user)
-		this.incNotesCountOfUser(user);
 
 		this.pushToTl(note, user);
 

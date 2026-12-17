@@ -9,6 +9,7 @@ import type { MiMeta, UsersRepository } from '@/models/_.js';
 import type { MiUser } from '@/models/User.js';
 import { Endpoint } from '@/server/api/endpoint-base.js';
 import { UserEntityService } from '@/core/entities/UserEntityService.js';
+import { ApNoteService } from '@/core/activitypub/models/ApNoteService.js';
 import { RemoteUserResolveService } from '@/core/RemoteUserResolveService.js';
 import { DI } from '@/di-symbols.js';
 import PerUserPvChart from '@/core/chart/charts/per-user-pv.js';
@@ -110,6 +111,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		private usersRepository: UsersRepository,
 
 		private userEntityService: UserEntityService,
+		private apNoteService: ApNoteService,
 		private remoteUserResolveService: RemoteUserResolveService,
 		private roleService: RoleService,
 		private perUserPvChart: PerUserPvChart,
@@ -185,6 +187,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 					} else if (me && me.id !== user.id) {
 						this.perUserPvChart.commitByUser(user, me.id);
 					}
+				} else if (me && this.userEntityService.isRemoteUser(user)) {
+					void this.apNoteService.backfillOutbox(user);
 				}
 
 				return await this.userEntityService.pack(user, me, {

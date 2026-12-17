@@ -67,6 +67,7 @@ describe('NoteEntityService performance optimizations', () => {
 			findOneBy: vi.fn().mockResolvedValue(null),
 		};
 		const pollsRepository = {
+			findBy: vi.fn().mockResolvedValue([]),
 			findOneByOrFail: vi.fn().mockResolvedValue({
 				multiple: false,
 				expiresAt: null,
@@ -229,6 +230,39 @@ describe('NoteEntityService performance optimizations', () => {
 		expect(channelsRepository.findOneBy).not.toHaveBeenCalled();
 		expect(packed[0].channel?.name).toBe('General');
 		expect(packed[1].channel?.name).toBe('General');
+	});
+
+	test('packMany batches polls and scopes votes to the viewer, including repeated renotes', async () => {
+		const { service, pollsRepository, pollVotesRepository } = createNoteEntityService(false);
+		const notes = Array.from({ length: 10 }, (_, i) => createNoteFixture({ id: `p${i}`, hasPoll: true }));
+		const polls = notes.map(n => ({
+			noteId: n.id, multiple: n.id === 'p1', expiresAt: null, choices: ['A', 'B'], votes: [1, 2],
+		}));
+		pollsRepository.findBy.mockResolvedValue(polls.reverse());
+		pollVotesRepository.findBy.mockResolvedValue([
+			{ noteId: 'p0', choice: 1 }, { noteId: 'p1', choice: 0 }, { noteId: 'p1', choice: 1 },
+		]);
+		const renote = createNoteFixture({ renoteId: 'p0', renote: notes[0] });
+		const packed = await service.packMany([...notes, renote], { id: 'me1' });
+		expect(pollsRepository.findBy).toHaveBeenCalledTimes(1);
+		expect(pollsRepository.findOneByOrFail).not.toHaveBeenCalled();
+		expect(pollVotesRepository.findBy.mock.calls).toEqual([[{ userId: 'me1', noteId: expect.anything() }]]);
+		expect(packed[0].poll?.choices.map(c => c.isVoted)).toEqual([false, true]);
+		expect(packed[1].poll?.choices.map(c => c.isVoted)).toEqual([true, true]);
+		expect(packed[2].poll?.choices.map(c => c.isVoted)).toEqual([false, false]);
+		expect(packed[10].renote?.poll).toEqual(packed[0].poll);
+
+		const guest = await service.packMany(notes, null);
+		expect(guest[0].poll?.choices.map(c => c.isVoted)).toEqual([false, false]);
+		expect(pollVotesRepository.findBy).toHaveBeenCalledTimes(1);
+	});
+
+	test('shallow replies do not trigger poll queries', async () => {
+		const { service, pollsRepository, pollVotesRepository } = createNoteEntityService(false);
+		const reply = createNoteFixture({ id: 'reply', hasPoll: true });
+		await service.packMany([createNoteFixture({ replyId: reply.id, reply })], { id: 'me1' });
+		expect(pollsRepository.findBy).not.toHaveBeenCalled();
+		expect(pollVotesRepository.findBy).not.toHaveBeenCalled();
 	});
 
 	test('pack resolves poll and pollVotes concurrently', async () => {

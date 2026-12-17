@@ -11,6 +11,8 @@ import type { Packed } from '@/misc/json-schema.js';
 import { awaitAll } from '@/misc/prelude/await-all.js';
 import type { MiUser } from '@/models/User.js';
 import type { MiNote } from '@/models/Note.js';
+import type { MiPoll } from '@/models/Poll.js';
+import type { MiPollVote } from '@/models/PollVote.js';
 import type { UsersRepository, NotesRepository, FollowingsRepository, PollsRepository, PollVotesRepository, NoteReactionsRepository, ChannelsRepository, MiChannel, MiMeta } from '@/models/_.js';
 import { bindThis } from '@/decorators.js';
 import { DebounceLoader } from '@/misc/loader.js';
@@ -208,13 +210,17 @@ export class NoteEntityService implements OnModuleInit {
 				noteId: note.id,
 			}) : Promise.resolve([]),
 		]);
+		return this.packPoll(poll, votes);
+	}
+
+	private packPoll(poll: MiPoll, votes: MiPollVote[]) {
 		const choices = poll.choices.map((c, index) => ({
 			text: c,
 			votes: poll.votes[index],
 			isVoted: false,
 		}));
 
-		if (meId && votes.length > 0) {
+		if (votes.length > 0) {
 			if (poll.multiple) {
 				for (const vote of votes) {
 					if (choices[vote.choice]) choices[vote.choice].isVoted = true;
@@ -229,6 +235,18 @@ export class NoteEntityService implements OnModuleInit {
 			expiresAt: poll.expiresAt?.toISOString() ?? null,
 			choices,
 		};
+	}
+
+	private async loadPolls(notes: MiNote[], meId: MiUser['id'] | null) {
+		const ids = notes.filter(note => note.hasPoll).map(note => note.id);
+		if (ids.length === 0) return;
+
+		const [polls, votes] = await Promise.all([
+			this.pollsRepository.findBy({ noteId: In(ids) }),
+			meId ? this.pollVotesRepository.findBy({ userId: meId, noteId: In(ids) }) : [],
+		]);
+		const byNote = Map.groupBy(votes, vote => vote.noteId);
+		return new Map(polls.map(poll => [poll.noteId, this.packPoll(poll, byNote.get(poll.noteId) ?? [])]));
 	}
 
 	@bindThis
@@ -511,6 +529,7 @@ export class NoteEntityService implements OnModuleInit {
 				bufferedReactions: Map<MiNote['id'], { deltas: Record<string, number>; pairs: ([MiUser['id'], string])[] }> | null;
 				myReactions: Map<MiNote['id'], string | null>;
 				myReactionsList?: Map<MiNote['id'], string[]>;
+				polls?: Map<MiNote['id'], NonNullable<Packed<'Note'>['poll']>>;
 				channels?: Map<MiChannel['id'], MiChannel | null>;
 				packedFiles: Map<MiNote['fileIds'][number], Packed<'DriveFile'> | null>;
 				packedUsers: Map<MiUser['id'], Packed<'UserLite'>>;
@@ -625,7 +644,7 @@ export class NoteEntityService implements OnModuleInit {
 					_hint_: options?._hint_,
 				})) : undefined,
 
-				poll: note.hasPoll ? this.populatePoll(note, meId) : undefined,
+				poll: note.hasPoll ? opts._hint_?.polls?.get(note.id) ?? this.populatePoll(note, meId) : undefined,
 
 				...(meId && Object.keys(reactions).length > 0 ? {
 					myReaction: options?._hint_?.myReactions?.has(note.id)
@@ -687,6 +706,7 @@ export class NoteEntityService implements OnModuleInit {
 			packedFiles,
 			packedUsers,
 			channels,
+			polls,
 		] = await Promise.all([
 			(async () => {
 				const bufferedReactions = this.meta.enableReactionsBuffering
@@ -768,6 +788,7 @@ export class NoteEntityService implements OnModuleInit {
 					return map;
 				})
 				: Promise.resolve(new Map<MiChannel['id'], MiChannel | null>()),
+			this.loadPolls(detailNotes, meId),
 		]);
 
 		return await Promise.all(notes.map(n => this.pack(n, me, {
@@ -777,6 +798,7 @@ export class NoteEntityService implements OnModuleInit {
 				myReactions: reactionsPhase.myReactionsMap,
 				myReactionsList: reactionsPhase.myReactionsListMap,
 				channels,
+				polls,
 				packedFiles,
 				packedUsers,
 				mutedReactionExclusion: reactionsPhase.mutedReactionExclusion,

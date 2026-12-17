@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { describe, beforeAll, beforeEach, test, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
+import type { Redis } from 'ioredis';
 
 import { MockResolver } from '../misc/mock-resolver.js';
 import type { IActor, IApDocument, ICollection, IObject, IPost } from '@/core/activitypub/type.js';
@@ -111,6 +112,7 @@ describe('ActivityPub', () => {
 	let rendererService: ApRendererService;
 	let jsonLdService: JsonLdService;
 	let resolver: MockResolver;
+	let redis: Redis;
 
 	const metaInitial = {
 		cacheRemoteFiles: true,
@@ -157,6 +159,7 @@ describe('ActivityPub', () => {
 		app.enableShutdownHooks();
 
 		userProfilesRepository = app.get(DI.userProfilesRepository);
+		redis = app.get(DI.redis);
 
 		noteService = app.get<ApNoteService>(ApNoteService);
 		resolverService = app.get(ApResolverService);
@@ -237,6 +240,50 @@ describe('ActivityPub', () => {
 				factory.mockRestore();
 			}
 		}
+
+		test('records the result and retries users without notes after five minutes', async () => {
+			const actor = createRandomActor();
+			const busy = createRandomActor();
+			for (const target of [actor, busy]) {
+				resolver.register(target.id, target);
+				resolver.register(target.outbox as string, { type: 'OrderedCollection', orderedItems: [] });
+			}
+			const user = await personService.createPerson(actor.id, resolver);
+			const busyUser = await personService.createPerson(busy.id, resolver);
+
+			const factory = vi.spyOn(resolverService, 'createResolver').mockResolvedValue(resolver);
+			try {
+				assert.strictEqual(await noteService.getOutboxBackfillStatus(user.id), null);
+				await noteService.backfillOutbox(user);
+				await noteService.backfillOutbox({ ...busyUser, notesCount: 1 });
+				assert.strictEqual(await noteService.getOutboxBackfillStatus(user.id), 'done');
+				const ttl = await redis.ttl(`outboxBackfill:${user.id}`);
+				assert.ok(ttl > 0 && ttl <= 60 * 5);
+				assert.ok(await redis.ttl(`outboxBackfill:${busyUser.id}`) > 60 * 5);
+			} finally {
+				factory.mockRestore();
+			}
+		});
+
+		test('records running before the fetch starts, then failed when the outbox is unavailable', async () => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+			const user = await personService.createPerson(actor.id, resolver);
+
+			let release = () => {};
+			const factory = vi.spyOn(resolverService, 'createResolver')
+				.mockReturnValue(new Promise(resolve => release = () => resolve(resolver)));
+			try {
+				await noteService.startOutboxBackfill(user);
+				assert.strictEqual(await noteService.getOutboxBackfillStatus(user.id), 'running');
+				release();
+				await vi.waitFor(async () => {
+					assert.strictEqual(await noteService.getOutboxBackfillStatus(user.id), 'failed');
+				});
+			} finally {
+				factory.mockRestore();
+			}
+		});
 
 		test('indexes and counts a backfilled note once without recording new instance activity', async () => {
 			const actor = createRandomActor({ actorHost: `https://${secureRndstr(8).toLowerCase()}.test` });

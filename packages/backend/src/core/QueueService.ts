@@ -13,6 +13,7 @@ import type { MiWebhook, WebhookEventTypes } from '@/models/Webhook.js';
 import type { MiSystemWebhook, SystemWebhookEventType } from '@/models/SystemWebhook.js';
 import type { Config } from '@/config.js';
 import { DI } from '@/di-symbols.js';
+import { defaultLogRedactor } from '@/logging/LogNormalizer.js';
 import { bindThis } from '@/decorators.js';
 import type { Antenna } from '@/server/api/endpoints/i/import-antennas.js';
 import { ApRequestCreator } from '@/core/activitypub/ApRequestService.js';
@@ -42,6 +43,10 @@ import type {
 } from './QueueModule.js';
 import type httpSignature from '@peertube/http-signature';
 import type * as Bull from 'bullmq';
+
+function formatInboxHeader(name: string, value: string): string {
+	return `${name}: ${defaultLogRedactor([], name) ? '(redacted)' : value}`;
+}
 
 export const QUEUE_TYPES = [
 	'system',
@@ -229,10 +234,17 @@ export class QueueService {
 	}
 
 	@bindThis
-	public inbox(activity: IActivity, signature: httpSignature.IParsedSignature) {
+	public inbox(activity: IActivity, signature: httpSignature.IParsedSignature, rawHeaders: readonly string[]) {
+		// 同名ヘッダーの重複、順序、大文字小文字を保つ。
+		const headers: string[] = [];
+		for (let i = 0; i < rawHeaders.length; i += 2) {
+			headers.push(formatInboxHeader(rawHeaders[i], rawHeaders[i + 1]));
+		}
+
 		const data = {
 			activity: activity,
 			signature,
+			headers,
 		};
 
 		const label = (activity.id ?? '').replace('https://', '').replace('/activity', '');
@@ -849,6 +861,18 @@ export class QueueService {
 
 	@bindThis
 	private redactJobData<T>(queueType: typeof QUEUE_TYPES[number], data: T): T {
+		// 署名検証用の原文は変更せず、管理画面と検索用のコピーだけを秘匿する。
+		if (queueType === 'inbox' && typeof data === 'object' && data != null && 'signature' in data) {
+			const signature = data.signature;
+			if (typeof signature === 'object' && signature != null && 'signingString' in signature && typeof signature.signingString === 'string') {
+				const signingString = signature.signingString.split('\n').map(line => {
+					const separator = line.indexOf(': ');
+					return separator < 0 ? line : formatInboxHeader(line.slice(0, separator), line.slice(separator + 2));
+				}).join('\n');
+				return { ...data, signature: { ...signature, signingString } };
+			}
+		}
+
 		// Webhookのsecret
 		if (queueType === 'userWebhookDeliver' || queueType === 'systemWebhookDeliver') {
 			if (typeof data === 'object' && data != null && 'secret' in data) {

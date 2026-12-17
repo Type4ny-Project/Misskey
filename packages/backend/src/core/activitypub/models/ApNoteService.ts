@@ -551,7 +551,7 @@ export class ApNoteService {
 	 * リモートサーバーからフェッチしてMisskeyに登録しそれを返します。
 	 */
 	@bindThis
-	public async resolveNote(value: string | IObject, options: { sentFrom?: URL, resolver?: Resolver, backfill?: { actor?: MiRemoteUser } } = {}): Promise<MiNote | null> {
+	public async resolveNote(value: string | IObject, options: { sentFrom?: URL, resolver?: Resolver, skipExisting?: boolean, backfill?: { actor?: MiRemoteUser } } = {}): Promise<MiNote | null> {
 		const uri = getApId(value);
 
 		if (!this.utilityService.isFederationAllowedUri(uri)) {
@@ -562,8 +562,12 @@ export class ApNoteService {
 
 		try {
 			//#region このサーバーに既に登録されていたらそれを返す
-			const exist = await this.fetchNote(uri);
-			if (exist) return exist;
+			if (options.skipExisting) {
+				if (await this.apDbResolverService.hasNoteFromApId(uri)) return null;
+			} else {
+				const exist = await this.fetchNote(uri);
+				if (exist) return exist;
+			}
 			//#endregion
 
 			if (this.utilityService.isUriLocal(uri)) {

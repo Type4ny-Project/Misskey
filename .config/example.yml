@@ -357,6 +357,11 @@ id: 'aidx'
 # To configure them in reverse proxy instead, set this to false.
 #enableIpRateLimit: true
 
+# Guest requests with untilId or untilDate share one limit across the global
+# and local timelines per IPv4 address or IPv6 /64. Requires enableIpRateLimit.
+# Set to 0 to disable this limit.
+#guestTimelinePagesPerMinute: 5
+
 # Number of worker processes
 #clusterLimit: 1
 

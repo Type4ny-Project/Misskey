@@ -278,19 +278,10 @@ export default abstract class Chart<T extends Schema> {
 					} : {}),
 					...Chart.convertSchemaToColumnDefinitions(schema),
 				},
-				indices: grouped ? [
-					{
-						columns: ['date', 'group'],
-						unique: true,
-					},
-					{
-						name: `IDX_${tableName}_group_date`,
-						columns: ['group', 'date'],
-					},
-				] : [{
-					columns: ['date'],
-					unique: true,
-				}],
+				indices: grouped ? [{
+					name: `IDX_${tableName}_group_date`,
+					columns: ['group', 'date'],
+				}] : [],
 				uniques: [{
 					columns: grouped ? ['date', 'group'] : ['date'],
 				}],

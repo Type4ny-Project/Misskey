@@ -172,25 +172,18 @@ export class ReactionService {
 			reaction,
 		};
 
-		// 同じリアクションがすでにされていたらエラー
-		const exists = await this.noteReactionsRepository.findOneBy({
-			noteId: note.id,
-			userId: user.id,
-			reaction,
+		// 同じ投稿への自分のリアクションだけを取得し、重複と上限を一度に確認する。
+		const existing = await this.noteReactionsRepository.find({
+			select: { reaction: true },
+			where: { noteId: note.id, userId: user.id },
 		});
 
-		if (exists) {
+		if (existing.some(r => r.reaction === reaction)) {
 			throw new IdentifiableError('51c42bb4-931a-456b-bff7-e5a8a70dd298');
 		}
 
-		// リアクション数の上限チェック
-		const reactionCount = await this.noteReactionsRepository.countBy({
-			noteId: note.id,
-			userId: user.id,
-		});
-
 		const policies = await this.roleService.getUserPolicies(user.id);
-		if (reactionCount >= policies.reactionLimit) {
+		if (existing.length >= policies.reactionLimit) {
 			throw new IdentifiableError('51c42bb4-931a-456b-bff7-e5a8a70dd298');
 		}
 

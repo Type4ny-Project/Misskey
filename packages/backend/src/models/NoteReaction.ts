@@ -9,13 +9,13 @@ import { MiUser } from './User.js';
 import { MiNote } from './Note.js';
 
 @Entity('note_reaction')
+@Index('IDX_note_reaction_userId_id', ['userId', 'id'])
 @Index('IDX_note_reaction_userId_noteId', ['userId', 'noteId'])
 @Index('IDX_note_reaction_userId_noteId_reaction', ['userId', 'noteId', 'reaction'], { unique: true })
 export class MiNoteReaction {
 	@PrimaryColumn(id())
 	public id: string;
 
-	@Index()
 	@Column(id())
 	public userId: MiUser['id'];
 

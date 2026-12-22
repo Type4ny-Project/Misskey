@@ -294,6 +294,8 @@ const headerActions = computed<PageHeaderItem[]>(() => {
 		icon: 'ti ti-dots',
 		text: i18n.ts.options,
 		handler: (ev) => {
+			cancelMenuRequest();
+
 			const menuItems: MenuItem[] = [];
 
 			menuItems.push({

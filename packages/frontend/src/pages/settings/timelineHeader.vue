@@ -29,7 +29,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, onDeactivated, onUnmounted, ref } from 'vue';
 import MkButton from '@/components/MkButton.vue';
 import FormSlot from '@/components/form/slot.vue';
 import MkContainer from '@/components/MkContainer.vue';
@@ -64,22 +64,29 @@ const menuItems = computed<TimelineHeaderItem[]>(() => {
 loadTimelineHeaderItems();
 
 const adding = ref(false);
-let isUnmounted = false;
+let lastAddRequest = 0;
 
-onUnmounted(() => {
-	isUnmounted = true;
-});
+// 待っている間に画面を離れたら、移動先で選択画面を開かない
+function cancelAddRequest() {
+	lastAddRequest++;
+	adding.value = false;
+}
+
+onDeactivated(cancelAddRequest);
+onUnmounted(cancelAddRequest);
 
 async function addItem() {
 	if (adding.value) return;
+	const request = ++lastAddRequest;
 	adding.value = true;
 	const isLoaded = await loadTimelineHeaderItems();
+	if (request !== lastAddRequest) return;
 	adding.value = false;
-	if (isUnmounted) return;
 
 	if (!isLoaded) {
 		// 取得できなかった種類があっても、残りの候補は選べるようにする
 		await os.alert({ type: 'warning', text: i18n.ts.somethingHappened });
+		if (request !== lastAddRequest) return;
 	}
 
 	const { canceled, result: item } = await os.select({

@@ -18,7 +18,7 @@ import * as sound from '@/utility/sound.js';
 import * as os from '@/os.js';
 import { reactionPicker } from '@/utility/reaction-picker.js';
 import { extractUrlFromMfm } from '@/utility/extract-url-from-mfm.js';
-import { getLocalUrlCard } from '@/utility/url-preview.js';
+import { getLocalContent, getLocalUrlCard } from '@/utility/url-preview.js';
 import { getNoteClipMenu, getNoteMenu, getRenoteMenu, getAbuseNoteMenu, getCopyNoteLinkMenu } from '@/utility/get-note-menu.js';
 import { noteEvents, useNoteCapture } from '@/composables/use-note-capture.js';
 import { deepClone } from '@/utility/clone.js';
@@ -159,7 +159,7 @@ export function useNote(
 	const isMyRenote = $i != null && ($i.id === note.userId);
 	const parsed = computed(() => appearNote.text ? mfm.parse(appearNote.text) : null);
 	const urls = computed(() => parsed.value ? extractUrlFromMfm(parsed.value).filter(url =>
-		getLocalUrlCard(url) == null && appearNote.renote?.url !== url && appearNote.renote?.uri !== url,
+		getLocalUrlCard(url) == null && getLocalContent(url) == null && appearNote.renote?.url !== url && appearNote.renote?.uri !== url,
 	) : null);
 	const isLong = computed(() => shouldCollapsed(appearNote, urls.value ?? []));
 	const collapsed = ref(appearNote.cw == null && isLong.value);

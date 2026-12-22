@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { computed, reactive, ref } from 'vue';
+import { computed, shallowReactive } from 'vue';
 import { i18n } from '@/i18n.js';
 import {
 	antennasCache,
@@ -38,77 +38,59 @@ type TimelineHeaderItemsDef = {
 	iconOnly?: boolean;
 };
 
-const lists = $i ? await userListsCache.fetch() : [];
-const userChannels = $i ? await userChannelsCache.fetch() : [];
-const userChannelFollowings = $i ? await userChannelFollowingsCache.fetch() : [];
-const userFavoriteLists = $i ? await userFavoriteListsCache.fetch() : [];
-const antenna = $i ? await antennasCache.fetch() : [];
-const followedHashtags = $i ? await followedHashtagsCache.fetch() : [];
+type TimelineHeaderItemDefs = Record<string, TimelineHeaderItemsDef>;
 
-const listItems = lists.reduce((acc, l) => {
-	acc['list:' + l.id] = {
-		title: i18n.ts.lists + ':' + l.name,
+type TimelineHeaderSource = {
+	kind: 'list' | 'channel' | 'antenna' | 'hashtag';
+	load: () => Promise<TimelineHeaderItemDefs>;
+};
+
+function starItem(title: string): TimelineHeaderItemsDef {
+	return {
+		title,
 		icon: 'ti ti-star',
 		iconOnly: true,
 	};
-	return acc;
-}, {} as Record<string, TimelineHeaderItemsDef>);
+}
 
-const channelItems = userChannels.reduce((acc, l) => {
-	acc['channel:' + l.id] = {
-		title: i18n.ts.channel + ':' + l.name,
-		icon: 'ti ti-star',
-		iconOnly: true,
-	};
-	return acc;
-}, {} as Record<string, TimelineHeaderItemsDef>);
-
-const channelFollowingItems = userChannelFollowings.reduce((acc, l) => {
-	acc['channel:' + l.id] = {
-		title: i18n.ts.channel + ':' + l.name,
-		icon: 'ti ti-star',
-		iconOnly: true,
-	};
-	return acc;
-}, {} as Record<string, TimelineHeaderItemsDef>);
-
-const favoriteListItems = userFavoriteLists.reduce((acc, l) => {
-	acc['channel:' + l.id] = {
-		title: i18n.ts.channel + ':' + l.name,
-		icon: 'ti ti-star',
-		iconOnly: true,
-	};
-	return acc;
-}, {} as Record<string, TimelineHeaderItemsDef>);
-
-const antennaItems = antenna.reduce((acc, l) => {
-	acc['antenna:' + l.id] = {
-		title: i18n.ts.antennas + ':' + l.name,
-		icon: 'ti ti-star',
-		iconOnly: true,
-	};
-	return acc;
-}, {} as Record<string, TimelineHeaderItemsDef>);
-
-const hashtagItems = followedHashtags.reduce((acc, l) => {
-	acc['hashtag:' + l.tag] = {
-		title: '#' + l.tag,
+function hashtagItem(tag: string): TimelineHeaderItemsDef {
+	return {
+		title: '#' + tag,
 		icon: 'ti ti-hash',
 		iconOnly: true,
 	};
-	return acc;
-}, {} as Record<string, TimelineHeaderItemsDef>);
+}
 
-const remoteLocalTimelineItems = store.r.remoteLocalTimeline.value.reduce((acc, t: { host: string; name: string; }) => {
-	acc['remoteLocalTimeline:' + t.host.replace('https://', '')] = {
-		title: t.name,
-		icon: 'ti ti-star',
-		iconOnly: true,
-	};
-	return acc;
-}, {} as Record<string, TimelineHeaderItemsDef>);
+function channelItems(channels: { id: string; name: string; }[]): TimelineHeaderItemDefs {
+	return Object.fromEntries(channels.map(x => ['channel:' + x.id, starItem(i18n.ts.channel + ':' + x.name)]));
+}
 
-export const timelineHeaderItemDef = reactive<Partial<Record<TimelineHeaderItem, TimelineHeaderItemsDef>>>({
+// 並び順は、設定画面の追加候補の並び順になる
+const sources: TimelineHeaderSource[] = [{
+	kind: 'list',
+	load: async () => Object.fromEntries((await userListsCache.fetch()).map(x => ['list:' + x.id, starItem(i18n.ts.lists + ':' + x.name)])),
+}, {
+	kind: 'channel',
+	load: async () => channelItems(await userChannelsCache.fetch()),
+}, {
+	kind: 'channel',
+	load: async () => channelItems(await userChannelFollowingsCache.fetch()),
+}, {
+	// お気に入りのリストは、以前から「channel:」のキーで保存されている
+	kind: 'channel',
+	load: async () => channelItems(await userFavoriteListsCache.fetch()),
+}, {
+	kind: 'antenna',
+	load: async () => Object.fromEntries((await antennasCache.fetch()).map(x => ['antenna:' + x.id, starItem(i18n.ts.antennas + ':' + x.name)])),
+}, {
+	kind: 'hashtag',
+	load: async () => Object.fromEntries((await followedHashtagsCache.fetch()).map(x => ['hashtag:' + x.tag, hashtagItem(x.tag)])),
+}];
+
+// 取得できた一覧だけが入る。まだ取得していない(または失敗した)ことと、空だったことを区別する
+const loadedItems = shallowReactive(new Map<TimelineHeaderSource, TimelineHeaderItemDefs>());
+
+const fixedItems: TimelineHeaderItemDefs = {
 	home: {
 		title: i18n.ts._timelines.home,
 		icon: 'ti ti-home',
@@ -150,23 +132,60 @@ export const timelineHeaderItemDef = reactive<Partial<Record<TimelineHeaderItem,
 		title: i18n.ts.channel,
 		iconOnly: true,
 	},
-	...listItems,
-	...channelItems,
-	...channelFollowingItems,
-	...favoriteListItems,
-	...antennaItems,
-	...hashtagItems,
-	...remoteLocalTimelineItems,
-});
+};
+
+const remoteLocalTimelineItems = computed<TimelineHeaderItemDefs>(() => Object.fromEntries(
+	store.r.remoteLocalTimeline.value.map((t: { host: string; name: string; }) => ['remoteLocalTimeline:' + t.host.replace('https://', ''), starItem(t.name)]),
+));
+
+const timelineHeaderItemDefs = computed<TimelineHeaderItemDefs>(() => Object.assign(
+	{},
+	fixedItems,
+	...sources.map(source => loadedItems.get(source)),
+	remoteLocalTimelineItems.value,
+));
+
+/**
+ * タブの名前や追加候補に使う一覧を取得します。
+ * itemsを渡すと、その表示に必要な種類だけを取得します。省略するとすべて取得します。
+ * 一部が失敗しても、取得できた分は反映します。
+ * @returns すべて取得できたかどうか
+ */
+export async function loadTimelineHeaderItems(items?: readonly TimelineHeaderItem[]): Promise<boolean> {
+	if ($i == null) return true;
+
+	const targets = items == null ? sources : sources.filter(source => (
+		// ハッシュタグの名前はキーから分かるので、表示するだけなら取得しない
+		source.kind !== 'hashtag' && items.some(item => item.startsWith(source.kind + ':'))
+	));
+
+	const results = await Promise.allSettled(targets.map(async source => {
+		loadedItems.set(source, await source.load());
+	}));
+
+	return results.every(result => result.status === 'fulfilled');
+}
+
+/** 現在分かっている、タブに追加できる項目を返します。 */
+export function getTimelineHeaderItems(): TimelineHeaderItem[] {
+	return Object.keys(timelineHeaderItemDefs.value) as TimelineHeaderItem[];
+}
 
 export function getTimelineHeaderItemDef(item: TimelineHeaderItem): TimelineHeaderItemsDef | undefined {
-	if (item.startsWith('hashtag:')) {
-		return timelineHeaderItemDef[item] ?? {
-			title: '#' + item.substring('hashtag:'.length),
-			icon: 'ti ti-hash',
-			iconOnly: true,
-		};
+	const def = timelineHeaderItemDefs.value[item];
+	if (def != null) return def;
+
+	if (item.startsWith('hashtag:')) return hashtagItem(item.substring('hashtag:'.length));
+
+	// 名前を取得できるまでは種類だけを示し、タブを先に使えるようにする
+	const kind = item.split(':')[0];
+	if (sources.some(source => source.kind === kind && !loadedItems.has(source))) {
+		switch (kind) {
+			case 'list': return starItem(i18n.ts.lists);
+			case 'channel': return starItem(i18n.ts.channel);
+			case 'antenna': return starItem(i18n.ts.antennas);
+		}
 	}
 
-	return timelineHeaderItemDef[item];
+	return undefined;
 }

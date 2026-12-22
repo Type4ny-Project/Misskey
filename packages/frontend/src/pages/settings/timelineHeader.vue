@@ -21,7 +21,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		</MkContainer>
 	</FormSlot>
 	<div class="_buttons">
-		<MkButton @click="addItem"><i class="ti ti-plus"></i> {{ i18n.ts.addItem }}</MkButton>
+		<MkButton :wait="adding" @click="addItem"><i class="ti ti-plus"></i> {{ i18n.ts.addItem }}</MkButton>
 		<MkButton danger @click="reset"><i class="ti ti-reload"></i> {{ i18n.ts.default }}</MkButton>
 		<MkButton primary class="save" @click="save"><i class="ti ti-device-floppy"></i> {{ i18n.ts.save }}</MkButton>
 	</div>
@@ -29,7 +29,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { computed, ref } from 'vue';
+import { computed, onUnmounted, ref } from 'vue';
 import MkButton from '@/components/MkButton.vue';
 import FormSlot from '@/components/form/slot.vue';
 import MkContainer from '@/components/MkContainer.vue';
@@ -37,7 +37,7 @@ import * as os from '@/os.js';
 import { store } from '@/store.js';
 import { unisonReload } from '@/utility/unison-reload.js';
 import { i18n } from '@/i18n.js';
-import { getTimelineHeaderItemDef, timelineHeaderItemDef } from '@/timeline-header.js';
+import { getTimelineHeaderItemDef, getTimelineHeaderItems, loadTimelineHeaderItems } from '@/timeline-header.js';
 import type { TimelineHeaderItem } from '@/timeline-header.js';
 import MkDraggable from '@/components/MkDraggable.vue';
 
@@ -57,13 +57,31 @@ async function reloadAsk() {
 
 const menuItems = computed<TimelineHeaderItem[]>(() => {
 	const used = new Set(items.value.map(x => x.type));
-	return (Object.keys(timelineHeaderItemDef) as TimelineHeaderItem[]).filter(k => !used.has(k));
+	return getTimelineHeaderItems().filter(k => !used.has(k));
 });
 
-console.log(timelineHeaderItemDef);
-console.log(menuItems.value);
+// 追加候補を先に取得しておく。失敗したときは、追加を押したときに取り直す
+loadTimelineHeaderItems();
+
+const adding = ref(false);
+let isUnmounted = false;
+
+onUnmounted(() => {
+	isUnmounted = true;
+});
 
 async function addItem() {
+	if (adding.value) return;
+	adding.value = true;
+	const isLoaded = await loadTimelineHeaderItems();
+	adding.value = false;
+	if (isUnmounted) return;
+
+	if (!isLoaded) {
+		// 取得できなかった種類があっても、残りの候補は選べるようにする
+		await os.alert({ type: 'warning', text: i18n.ts.somethingHappened });
+	}
+
 	const { canceled, result: item } = await os.select({
 		title: i18n.ts.addItem,
 		items: menuItems.value.map(k => ({

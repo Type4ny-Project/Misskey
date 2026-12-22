@@ -54,6 +54,18 @@ Following the conventions used by kmyblue and mkkey, NodeInfo 2.0/2.1 metadata i
 
 `features` is a free-form array in NodeInfo metadata, not a standardized vocabulary. `emoji_reaction` follows the name used by kmyblue (Pleroma/Akkoma use `pleroma_emoji_reactions` for the same capability).
 
+### Reading remote capabilities
+
+When instance metadata is fetched, the server reads `metadata.maxReactionsPerAccount` and `metadata.features` (`emoji_reaction`, `pleroma_emoji_reactions`) from remote NodeInfo and stores them on the instance.
+
+- If the target server is known not to support emoji reactions, reactions are sent as a plain `Like` (`❤️`) and notes from that server are presented as like-only. Software that does not advertise emoji reaction support is detected by a hardcoded list (`mastodon`, `hometown`) as a migration bridge; positive advertisements take precedence over the list.
+- Servers that neither advertise support nor are in the list are treated as **supporting** emoji reactions (unknown is allowed).
+- When a reaction is added to a note, the effective limit per account is `min(user's role limit, advertised limits of the target note's server and the reacting account's server)`. A smaller user limit is always respected.
+
+## Acknowledgements
+
+The NodeInfo capability conventions (`upstream`, `features: ["emoji_reaction"]` and `maxReactionsPerAccount`) are modeled on [kmyblue](https://github.com/kmyblue/kmyblue) and [mkkey (Cluckey)](https://github.com/emtkmkk/mkkey). Respect to mkkey for openly sharing its implementation.
+
 ## ActivityPub in Misskey
 
 Misskey uses several non-standard extensions (prefixed with `_misskey_`), which are documented in [the Misskey Hub](https://misskey-hub.net/).

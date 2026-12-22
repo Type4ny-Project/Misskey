@@ -102,6 +102,7 @@ export class NodeinfoServerService {
 				},
 				metadata: {
 					// フォークであることと追従元 (kmyblue 互換の慣習)
+					// 以下の広告形式は kmyblue と mkkey (Cluckey) を参考にしています: https://github.com/emtkmkk/mkkey
 					upstream: {
 						name: 'misskey',
 						version: this.config.version,

@@ -16,6 +16,7 @@ import { HttpRequestService } from '@/core/HttpRequestService.js';
 import { bindThis } from '@/decorators.js';
 import { FederatedInstanceService } from '@/core/FederatedInstanceService.js';
 import { parseUntrustedHtml } from '@/misc/parse-untrusted-html.js';
+import { parseNodeInfoEmojiReactionCapability } from '@/misc/emoji-reaction-capability.js';
 
 type NodeInfo = {
 	openRegistrations?: unknown;
@@ -33,6 +34,8 @@ type NodeInfo = {
 			email?: unknown;
 		};
 		themeColor?: unknown;
+		maxReactionsPerAccount?: unknown;
+		features?: unknown;
 	};
 };
 
@@ -118,6 +121,7 @@ export class FetchInstanceMetadataService {
 				updates.openRegistrations = info.openRegistrations;
 				updates.maintainerName = info.metadata ? info.metadata.maintainer ? (info.metadata.maintainer.name ?? null) : null : null;
 				updates.maintainerEmail = info.metadata ? info.metadata.maintainer ? (info.metadata.maintainer.email ?? null) : null : null;
+				Object.assign(updates, parseNodeInfoEmojiReactionCapability(info.metadata));
 			}
 
 			if (name) updates.name = name;

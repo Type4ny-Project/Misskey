@@ -1,0 +1,106 @@
+/*
+ * SPDX-FileCopyrightText: syuilo and misskey-project
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+import { describe, expect, test } from 'vitest';
+import {
+	getEffectiveReactionLimit,
+	getEmojiReactionCapability,
+	parseNodeInfoEmojiReactionCapability,
+} from '@/misc/emoji-reaction-capability.js';
+
+describe('parseNodeInfoEmojiReactionCapability', () => {
+	test('reads maxReactionsPerAccount', () => {
+		expect(parseNodeInfoEmojiReactionCapability({ maxReactionsPerAccount: 3 })).toEqual({
+			maxReactionsPerAccount: 3,
+			supportsEmojiReactions: true,
+		});
+	});
+
+	test('treats 0 as unsupported', () => {
+		expect(parseNodeInfoEmojiReactionCapability({ maxReactionsPerAccount: 0 })).toEqual({
+			maxReactionsPerAccount: 0,
+			supportsEmojiReactions: false,
+		});
+	});
+
+	test('reads features when max is absent', () => {
+		expect(parseNodeInfoEmojiReactionCapability({ features: ['emoji_reaction'] })).toEqual({
+			maxReactionsPerAccount: null,
+			supportsEmojiReactions: true,
+		});
+		expect(parseNodeInfoEmojiReactionCapability({ features: ['pleroma_emoji_reactions'] })).toEqual({
+			maxReactionsPerAccount: null,
+			supportsEmojiReactions: true,
+		});
+	});
+
+	test('returns unknown when nothing is advertised', () => {
+		expect(parseNodeInfoEmojiReactionCapability({})).toEqual({
+			maxReactionsPerAccount: null,
+			supportsEmojiReactions: null,
+		});
+		expect(parseNodeInfoEmojiReactionCapability(undefined)).toEqual({
+			maxReactionsPerAccount: null,
+			supportsEmojiReactions: null,
+		});
+	});
+
+	test('ignores invalid values', () => {
+		expect(parseNodeInfoEmojiReactionCapability({ maxReactionsPerAccount: '3' })).toEqual({
+			maxReactionsPerAccount: null,
+			supportsEmojiReactions: null,
+		});
+		expect(parseNodeInfoEmojiReactionCapability({ maxReactionsPerAccount: -1 })).toEqual({
+			maxReactionsPerAccount: null,
+			supportsEmojiReactions: null,
+		});
+	});
+});
+
+describe('getEmojiReactionCapability', () => {
+	test('allows unknown instances', () => {
+		expect(getEmojiReactionCapability(null)).toEqual({ supported: true, maxPerAccount: null });
+		expect(getEmojiReactionCapability({ softwareName: null, maxReactionsPerAccount: null, supportsEmojiReactions: null })).toEqual({
+			supported: true,
+			maxPerAccount: null,
+		});
+	});
+
+	test('treats known unsupported software as unsupported when not advertised', () => {
+		expect(getEmojiReactionCapability({ softwareName: 'mastodon', maxReactionsPerAccount: null, supportsEmojiReactions: null })).toEqual({
+			supported: false,
+			maxPerAccount: null,
+		});
+	});
+
+	test('positive advertisement overrides the hardcoded list', () => {
+		expect(getEmojiReactionCapability({ softwareName: 'mastodon', maxReactionsPerAccount: 3, supportsEmojiReactions: true })).toEqual({
+			supported: true,
+			maxPerAccount: 3,
+		});
+	});
+
+	test('returns advertised limit', () => {
+		expect(getEmojiReactionCapability({ softwareName: 'cluckey', maxReactionsPerAccount: 3, supportsEmojiReactions: true })).toEqual({
+			supported: true,
+			maxPerAccount: 3,
+		});
+	});
+});
+
+describe('getEffectiveReactionLimit', () => {
+	test('respects the smaller user limit', () => {
+		expect(getEffectiveReactionLimit(2, [3, 5])).toBe(2);
+	});
+
+	test('uses the smaller server limit', () => {
+		expect(getEffectiveReactionLimit(5, [3, null])).toBe(3);
+		expect(getEffectiveReactionLimit(5, [null, 2])).toBe(2);
+	});
+
+	test('ignores unknown and non-positive limits', () => {
+		expect(getEffectiveReactionLimit(3, [null, undefined, 0, -1])).toBe(3);
+	});
+});

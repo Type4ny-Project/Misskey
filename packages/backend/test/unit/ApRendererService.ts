@@ -50,8 +50,9 @@ describe('ApRendererService (FEP-c0e0)', () => {
 		const like = await renderer.renderLike(reaction(':blob:'), note);
 		expect(like.content).toBe(':blob:');
 		expect(like.tag).toHaveLength(1);
-		expect(like.tag![0].type).toBe('Emoji');
-		expect(like.tag![0].name).toBe(':blob:');
+		const tag = (Array.isArray(like.tag) ? like.tag[0] : like.tag) as any;
+		expect(tag.type).toBe('Emoji');
+		expect(tag.name).toBe(':blob:');
 	});
 
 	test('omits the tag for local-only emoji', async () => {
@@ -66,9 +67,10 @@ describe('ApRendererService (FEP-c0e0)', () => {
 		expect(emojisRepository.findOneBy).toHaveBeenCalledWith({ host: 'remote.example', name: 'cat' });
 		expect(like.content).toBe(':cat@remote.example:');
 		expect(like.tag).toHaveLength(1);
-		expect(like.tag![0].id).toBe('https://remote.example/emojis/cat');
-		expect(like.tag![0].name).toBe(':cat:');
-		expect(like.tag![0].icon.url).toBe('https://remote.example/files/cat.webp');
+		const tag = (Array.isArray(like.tag) ? like.tag[0] : like.tag) as any;
+		expect(tag.id).toBe('https://remote.example/emojis/cat');
+		expect(tag.name).toBe(':cat:');
+		expect(tag.icon.url).toBe('https://remote.example/files/cat.webp');
 	});
 });
 

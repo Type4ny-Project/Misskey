@@ -196,9 +196,10 @@ export class ReactionService {
 		const actorCapability = user.host != null
 			? getEmojiReactionCapability(await this.federatedInstanceService.fetch(user.host))
 			: { supported: true, maxPerAccount: null };
+		// リモートの相手で上限が不明な場合は単一リアクション扱い (mkkey と同じ)。
 		const reactionLimit = getEffectiveReactionLimit(policies.reactionLimit, [
-			targetCapability.maxPerAccount,
-			actorCapability.maxPerAccount,
+			note.userHost != null ? (targetCapability.maxPerAccount ?? 1) : null,
+			user.host != null ? (actorCapability.maxPerAccount ?? 1) : null,
 		]);
 		if (existing.length >= reactionLimit) {
 			// 複数リアクション不可 (実効上限が1) の場合は、既存のリアクションを置き換える。

@@ -75,11 +75,18 @@ describe('parseNodeInfoEmojiReactionCapability', () => {
 });
 
 describe('getEmojiReactionCapability', () => {
-	test('allows unknown instances', () => {
+	test('allows unknown instances as single reaction by default', () => {
 		expect(getEmojiReactionCapability(null)).toEqual({ supported: true, maxPerAccount: null });
 		expect(getEmojiReactionCapability({ softwareName: null, maxReactionsPerAccount: null, supportsEmojiReactions: null })).toEqual({
 			supported: true,
-			maxPerAccount: null,
+			maxPerAccount: 1,
+		});
+	});
+
+	test('treats supported instances without an advertised limit as single reaction', () => {
+		expect(getEmojiReactionCapability({ softwareName: 'fedibird', maxReactionsPerAccount: null, supportsEmojiReactions: true })).toEqual({
+			supported: true,
+			maxPerAccount: 1,
 		});
 	});
 

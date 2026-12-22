@@ -68,9 +68,10 @@ export function getEmojiReactionCapability(instance: InstanceCapabilityInfo | nu
 		return { supported: true, maxPerAccount: null };
 	}
 
+	// 上限が広告されていない相手は単一リアクション扱い (mkkey と同じ)。
 	const maxPerAccount = instance.maxReactionsPerAccount != null && instance.maxReactionsPerAccount > 0
 		? instance.maxReactionsPerAccount
-		: null;
+		: 1;
 
 	const supported = instance.supportsEmojiReactions
 		?? !(instance.softwareName != null && EMOJI_REACTION_UNSUPPORTED_SOFTWARE.has(instance.softwareName.toLowerCase()));

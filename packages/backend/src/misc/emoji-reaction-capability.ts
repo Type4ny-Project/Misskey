@@ -30,6 +30,8 @@ type InstanceCapabilityInfo = Pick<MiInstance, 'softwareName' | 'maxReactionsPer
 export function parseNodeInfoEmojiReactionCapability(metadata: {
 	maxReactionsPerAccount?: unknown;
 	features?: unknown;
+	fedibird?: { activitypub?: { supported?: unknown } } | unknown;
+	capabilities?: unknown;
 } | null | undefined): Pick<MiInstance, 'maxReactionsPerAccount' | 'supportsEmojiReactions'> {
 	const rawMax = metadata?.maxReactionsPerAccount;
 	const maxReactionsPerAccount = typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 0
@@ -37,7 +39,18 @@ export function parseNodeInfoEmojiReactionCapability(metadata: {
 		: null;
 
 	const features = Array.isArray(metadata?.features) ? metadata.features : [];
-	const advertisesReactions = features.includes('emoji_reaction') || features.includes('pleroma_emoji_reactions');
+	// Fedibird は metadata.fedibird.activitypub.supported に "emoji_react" を、
+	// PieFed は metadata.capabilities に "fep-c0e0" を載せる。
+	const fedibirdSupported = (metadata?.fedibird as { activitypub?: { supported?: unknown } } | undefined)?.activitypub?.supported;
+	const capabilities = Array.isArray(metadata?.capabilities) ? metadata.capabilities : [];
+	const advertisesReactions =
+		features.includes('emoji_reaction') ||
+		features.includes('pleroma_emoji_reactions') ||
+		features.includes('custom_emoji_reactions') ||
+		features.includes('pleroma_custom_emoji_reactions') ||
+		features.includes('enable_wide_emoji_reaction') ||
+		(Array.isArray(fedibirdSupported) && fedibirdSupported.includes('emoji_react')) ||
+		capabilities.includes('fep-c0e0');
 
 	const supportsEmojiReactions = maxReactionsPerAccount != null
 		? maxReactionsPerAccount > 0

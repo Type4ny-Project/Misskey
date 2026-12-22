@@ -201,7 +201,13 @@ export class ReactionService {
 			actorCapability.maxPerAccount,
 		]);
 		if (existing.length >= reactionLimit) {
-			throw new IdentifiableError('51c42bb4-931a-456b-bff7-e5a8a70dd298');
+			// 複数リアクション不可 (実効上限が1) の場合は、既存のリアクションを置き換える。
+			// 例: 相手サーバーが maxReactionsPerAccount: 1 を広告している、ユーザーのロール上限が1。
+			if (reactionLimit === 1 && existing.length === 1 && existing[0].reaction !== reaction) {
+				await this.delete(user, note, existing[0].reaction);
+			} else {
+				throw new IdentifiableError('51c42bb4-931a-456b-bff7-e5a8a70dd298');
+			}
 		}
 
 		await this.noteReactionsRepository.insert(record);

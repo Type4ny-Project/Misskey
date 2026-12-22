@@ -56,15 +56,26 @@ Following the conventions used by kmyblue and mkkey, NodeInfo 2.0/2.1 metadata i
 
 ### Reading remote capabilities
 
-When instance metadata is fetched, the server reads `metadata.maxReactionsPerAccount` and `metadata.features` (`emoji_reaction`, `pleroma_emoji_reactions`) from remote NodeInfo and stores them on the instance.
+When instance metadata is fetched, the server reads the following advertisement conventions from remote NodeInfo and stores the capability and limit on the instance:
+
+| Software | Advertisement |
+| --- | --- |
+| kmyblue, CherryPick, Cluckey (mkkey), this fork | `metadata.features` includes `emoji_reaction` |
+| Pleroma, Akkoma, Rebased | `metadata.features` includes `pleroma_emoji_reactions` (Akkoma also uses `custom_emoji_reactions`) |
+| Fedibird | `metadata.fedibird.activitypub.supported` includes `emoji_react` |
+| PieFed | `metadata.capabilities` includes `fep-c0e0` |
+| Cluckey (mkkey), this fork | `metadata.maxReactionsPerAccount` (number) |
 
 - If the target server is known not to support emoji reactions, reactions are sent as a plain `Like` (`❤️`) and notes from that server are presented as like-only. Software that does not advertise emoji reaction support is detected by a hardcoded list (`mastodon`, `hometown`) as a migration bridge; positive advertisements take precedence over the list.
 - Servers that neither advertise support nor are in the list are treated as **supporting** emoji reactions (unknown is allowed).
-- When a reaction is added to a note, the effective limit per account is `min(user's role limit, advertised limits of the target note's server and the reacting account's server)`. A smaller user limit is always respected.
+- When a reaction is added to a note, the effective limit per account is `min(user's role limit, advertised limits of the target note's server and the reacting account's server)`. A smaller user limit is always respected. If the effective limit is 1, adding a different reaction replaces the existing one.
 
 ## Acknowledgements
 
-The NodeInfo capability conventions (`upstream`, `features: ["emoji_reaction"]` and `maxReactionsPerAccount`) are modeled on [kmyblue](https://github.com/kmyblue/kmyblue) and [mkkey (Cluckey)](https://github.com/emtkmkk/mkkey). Respect to mkkey for openly sharing its implementation.
+- [kmyblue](https://github.com/kmyblue/kmyblue): NodeInfo `metadata.upstream` and `metadata.features` (`emoji_reaction`).
+- [mkkey / Cluckey](https://github.com/emtkmkk/mkkey): NodeInfo `metadata.maxReactionsPerAccount`, reading remote advertised limits to bound reactions, and the idea of replacing the existing reaction when only one is allowed.
+
+Respect to kmyblue and mkkey for openly sharing their implementations.
 
 ## ActivityPub in Misskey
 

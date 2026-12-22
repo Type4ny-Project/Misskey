@@ -36,6 +36,21 @@ describe('parseNodeInfoEmojiReactionCapability', () => {
 		});
 	});
 
+	test('reads Fedibird, PieFed and Pleroma/Akkoma conventions', () => {
+		expect(parseNodeInfoEmojiReactionCapability({
+			fedibird: { activitypub: { supported: ['emoji_react'] } },
+		})).toEqual({ maxReactionsPerAccount: null, supportsEmojiReactions: true });
+		expect(parseNodeInfoEmojiReactionCapability({
+			capabilities: ['fep-1b12', 'fep-c0e0'],
+		})).toEqual({ maxReactionsPerAccount: null, supportsEmojiReactions: true });
+		expect(parseNodeInfoEmojiReactionCapability({
+			features: ['custom_emoji_reactions'],
+		})).toEqual({ maxReactionsPerAccount: null, supportsEmojiReactions: true });
+		expect(parseNodeInfoEmojiReactionCapability({
+			features: ['pleroma_custom_emoji_reactions'],
+		})).toEqual({ maxReactionsPerAccount: null, supportsEmojiReactions: true });
+	});
+
 	test('returns unknown when nothing is advertised', () => {
 		expect(parseNodeInfoEmojiReactionCapability({})).toEqual({
 			maxReactionsPerAccount: null,

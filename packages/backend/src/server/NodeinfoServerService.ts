@@ -102,7 +102,8 @@ export class NodeinfoServerService {
 				},
 				metadata: {
 					// フォークであることと追従元 (kmyblue 互換の慣習)
-					// 以下の広告形式は kmyblue と mkkey (Cluckey) を参考にしています: https://github.com/emtkmkk/mkkey
+					// 広告形式の参考: kmyblue (upstream / features) と mkkey / Cluckey (maxReactionsPerAccount)
+					// https://github.com/kmyblue/kmyblue , https://github.com/emtkmkk/mkkey
 					upstream: {
 						name: 'misskey',
 						version: this.config.version,

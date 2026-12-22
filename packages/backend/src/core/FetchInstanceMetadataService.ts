@@ -36,6 +36,8 @@ type NodeInfo = {
 		themeColor?: unknown;
 		maxReactionsPerAccount?: unknown;
 		features?: unknown;
+		fedibird?: unknown;
+		capabilities?: unknown;
 	};
 };
 

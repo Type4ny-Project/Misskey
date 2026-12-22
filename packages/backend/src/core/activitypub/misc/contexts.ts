@@ -547,6 +547,12 @@ const extension_context_definition = {
 	schema: 'http://schema.org#',
 	PropertyValue: 'schema:PropertyValue',
 	value: 'schema:value',
+	// FEP-844e: Capability discovery
+	implements: {
+		'@id': 'https://w3id.org/fep/844e/implements',
+		'@type': '@id',
+		'@container': '@set',
+	},
 	// Misskey
 	misskey: 'https://misskey-hub.net/ns#',
 	'_misskey_content': 'misskey:_misskey_content',

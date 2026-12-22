@@ -334,11 +334,58 @@ watch(() => props.content.path, (_path, _, onCleanup) => {
 	}
 
 	.gallery {
-		height: 210px;
+		height: auto;
+		aspect-ratio: 3 / 2;
 	}
 
 	.body {
+		gap: 10px;
 		padding: 12px;
+	}
+
+	.head {
+		gap: 10px;
+	}
+
+	.icon {
+		width: 36px;
+		height: 36px;
+		border-radius: 8px;
+		font-size: 18px;
+	}
+
+	.iconImage {
+		width: 24px;
+		height: 24px;
+	}
+
+	.meta {
+		gap: 0 8px;
+		font-size: 0.75em;
+	}
+
+	.title {
+		font-size: 1em;
+	}
+
+	.description {
+		-webkit-line-clamp: 3;
+	}
+
+	.member {
+		width: 30px;
+		height: 30px;
+	}
+
+	.footer {
+		gap: 4px 12px;
+		padding-top: 10px;
+		font-size: 0.8em;
+	}
+
+	// 折り返したときに時刻だけが右端に離れないようにする
+	.updatedAt {
+		margin-left: 0;
 	}
 }
 </style>

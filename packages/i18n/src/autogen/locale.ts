@@ -15183,4 +15183,26 @@ export interface Locale extends ILocale {
      * Workersの /v1/suggest を指定します。現在のAI処理には数十秒かかるため、タイムアウトは120000msを目安に設定してください。
      */
     "emojiSuggestionsEndpointHelp": string;
+    "_urlContentCard": {
+        /**
+         * センシティブな内容を含みます
+         */
+        "sensitive": string;
+        /**
+         * センシティブな画像を含みます
+         */
+        "sensitiveImage": string;
+        /**
+         * あなただけが見られます
+         */
+        "onlyYou": string;
+        /**
+         * URLを知っている人だけが見られます
+         */
+        "unlisted": string;
+        /**
+         * 非公開か、削除されています
+         */
+        "privateOrDeleted": string;
+    };
 }

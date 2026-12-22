@@ -16,7 +16,7 @@ import { HttpRequestService } from '@/core/HttpRequestService.js';
 import { bindThis } from '@/decorators.js';
 import { FederatedInstanceService } from '@/core/FederatedInstanceService.js';
 import { parseUntrustedHtml } from '@/misc/parse-untrusted-html.js';
-import { parseNodeInfoEmojiReactionCapability } from '@/misc/emoji-reaction-capability.js';
+import { parseMastodonInstanceEmojiReactionCapability, parseNodeInfoEmojiReactionCapability } from '@/misc/emoji-reaction-capability.js';
 
 type NodeInfo = {
 	openRegistrations?: unknown;
@@ -38,6 +38,7 @@ type NodeInfo = {
 		features?: unknown;
 		fedibird?: unknown;
 		capabilities?: unknown;
+		upstream?: { name?: unknown };
 	};
 };
 
@@ -123,7 +124,25 @@ export class FetchInstanceMetadataService {
 				updates.openRegistrations = info.openRegistrations;
 				updates.maintainerName = info.metadata ? info.metadata.maintainer ? (info.metadata.maintainer.name ?? null) : null : null;
 				updates.maintainerEmail = info.metadata ? info.metadata.maintainer ? (info.metadata.maintainer.email ?? null) : null : null;
-				Object.assign(updates, parseNodeInfoEmojiReactionCapability(info.metadata));
+
+				const capability = parseNodeInfoEmojiReactionCapability(info.metadata);
+				// 上限が NodeInfo に無く、Mastodon 互換 API で上限や fedibird_capabilities が取れそうな相手には追加で問い合わせる。
+				const upstreamName = typeof info.metadata?.upstream?.name === 'string' ? info.metadata.upstream.name.toLowerCase() : null;
+				if (capability.maxReactionsPerAccount == null && (
+					updates.softwareName === 'mastodon' ||
+					updates.softwareName === 'fedibird' ||
+					updates.softwareName === 'kmyblue' ||
+					updates.softwareName === 'hollo' ||
+					upstreamName === 'mastodon'
+				)) {
+					const mastodonInfo = await this.fetchMastodonInstance(instance).catch(() => null);
+					if (mastodonInfo) {
+						const apiCapability = parseMastodonInstanceEmojiReactionCapability(mastodonInfo);
+						capability.maxReactionsPerAccount ??= apiCapability.maxReactionsPerAccount;
+						capability.supportsEmojiReactions ??= apiCapability.supportsEmojiReactions;
+					}
+				}
+				Object.assign(updates, capability);
 			}
 
 			if (name) updates.name = name;
@@ -184,6 +203,12 @@ export class FetchInstanceMetadataService {
 
 			throw err;
 		}
+	}
+
+	@bindThis
+	private async fetchMastodonInstance(instance: MiInstance): Promise<Record<string, unknown>> {
+		const url = 'https://' + instance.host;
+		return await this.httpRequestService.getJson(url + '/api/v1/instance') as Record<string, unknown>;
 	}
 
 	@bindThis

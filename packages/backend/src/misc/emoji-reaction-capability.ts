@@ -34,7 +34,7 @@ export function parseNodeInfoEmojiReactionCapability(metadata: {
 	capabilities?: unknown;
 } | null | undefined): Pick<MiInstance, 'maxReactionsPerAccount' | 'supportsEmojiReactions'> {
 	const rawMax = metadata?.maxReactionsPerAccount;
-	const maxReactionsPerAccount = typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 0
+	let maxReactionsPerAccount = typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 0
 		? Math.floor(rawMax)
 		: null;
 
@@ -43,14 +43,51 @@ export function parseNodeInfoEmojiReactionCapability(metadata: {
 	// PieFed は metadata.capabilities に "fep-c0e0" を載せる。
 	const fedibirdSupported = (metadata?.fedibird as { activitypub?: { supported?: unknown } } | undefined)?.activitypub?.supported;
 	const capabilities = Array.isArray(metadata?.capabilities) ? metadata.capabilities : [];
-	const advertisesReactions =
-		features.includes('emoji_reaction') ||
+	const advertisesPleromaReactions =
 		features.includes('pleroma_emoji_reactions') ||
 		features.includes('custom_emoji_reactions') ||
-		features.includes('pleroma_custom_emoji_reactions') ||
+		features.includes('pleroma_custom_emoji_reactions');
+	const advertisesReactions =
+		features.includes('emoji_reaction') ||
+		advertisesPleromaReactions ||
 		features.includes('enable_wide_emoji_reaction') ||
 		(Array.isArray(fedibirdSupported) && fedibirdSupported.includes('emoji_react')) ||
 		capabilities.includes('fep-c0e0');
+
+	// Pleroma/Akkoma は上限を広告しないが複数リアクション可能。mkkey と同じく 3 として扱う。
+	if (maxReactionsPerAccount == null && advertisesPleromaReactions) {
+		maxReactionsPerAccount = 3;
+	}
+
+	const supportsEmojiReactions = maxReactionsPerAccount != null
+		? maxReactionsPerAccount > 0
+		: (advertisesReactions ? true : null);
+
+	return { maxReactionsPerAccount, supportsEmojiReactions };
+}
+
+/**
+ * Mastodon 互換の /api/v1/instance から絵文字リアクションの対応と上限を読み取る。
+ * configuration.emoji_reactions.max_reactions_per_account や fedibird_capabilities は
+ * Mastodon 本体の仕様ではなく Fedibird / kmyblue / Hollo などが返す独自拡張。
+ */
+export function parseMastodonInstanceEmojiReactionCapability(instance: {
+	configuration?: {
+		emoji_reactions?: { max_reactions_per_account?: unknown; max_reactions?: unknown };
+		reactions?: { max_reactions?: unknown };
+	};
+	fedibird_capabilities?: unknown;
+} | null | undefined): Pick<MiInstance, 'maxReactionsPerAccount' | 'supportsEmojiReactions'> {
+	const rawPerAccount = instance?.configuration?.emoji_reactions?.max_reactions_per_account;
+	const rawReactions = instance?.configuration?.reactions?.max_reactions;
+	const raw = typeof rawPerAccount === 'number' && Number.isFinite(rawPerAccount) && rawPerAccount >= 0
+		? rawPerAccount
+		: (typeof rawReactions === 'number' && Number.isFinite(rawReactions) && rawReactions >= 0 ? rawReactions : null);
+	const maxReactionsPerAccount = raw != null ? Math.floor(raw) : null;
+
+	const capabilities = Array.isArray(instance?.fedibird_capabilities) ? instance.fedibird_capabilities : [];
+	const advertisesReactions = capabilities.includes('emoji_reaction') ||
+		instance?.configuration?.emoji_reactions != null;
 
 	const supportsEmojiReactions = maxReactionsPerAccount != null
 		? maxReactionsPerAccount > 0

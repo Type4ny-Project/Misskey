@@ -7,6 +7,7 @@ import { describe, expect, test } from 'vitest';
 import {
 	getEffectiveReactionLimit,
 	getEmojiReactionCapability,
+	parseMastodonInstanceEmojiReactionCapability,
 	parseNodeInfoEmojiReactionCapability,
 } from '@/misc/emoji-reaction-capability.js';
 
@@ -31,7 +32,7 @@ describe('parseNodeInfoEmojiReactionCapability', () => {
 			supportsEmojiReactions: true,
 		});
 		expect(parseNodeInfoEmojiReactionCapability({ features: ['pleroma_emoji_reactions'] })).toEqual({
-			maxReactionsPerAccount: null,
+			maxReactionsPerAccount: 3,
 			supportsEmojiReactions: true,
 		});
 	});
@@ -45,10 +46,10 @@ describe('parseNodeInfoEmojiReactionCapability', () => {
 		})).toEqual({ maxReactionsPerAccount: null, supportsEmojiReactions: true });
 		expect(parseNodeInfoEmojiReactionCapability({
 			features: ['custom_emoji_reactions'],
-		})).toEqual({ maxReactionsPerAccount: null, supportsEmojiReactions: true });
+		})).toEqual({ maxReactionsPerAccount: 3, supportsEmojiReactions: true });
 		expect(parseNodeInfoEmojiReactionCapability({
 			features: ['pleroma_custom_emoji_reactions'],
-		})).toEqual({ maxReactionsPerAccount: null, supportsEmojiReactions: true });
+		})).toEqual({ maxReactionsPerAccount: 3, supportsEmojiReactions: true });
 	});
 
 	test('returns unknown when nothing is advertised', () => {
@@ -68,6 +69,34 @@ describe('parseNodeInfoEmojiReactionCapability', () => {
 			supportsEmojiReactions: null,
 		});
 		expect(parseNodeInfoEmojiReactionCapability({ maxReactionsPerAccount: -1 })).toEqual({
+			maxReactionsPerAccount: null,
+			supportsEmojiReactions: null,
+		});
+	});
+});
+
+describe('parseMastodonInstanceEmojiReactionCapability', () => {
+	test('reads configuration.emoji_reactions.max_reactions_per_account', () => {
+		expect(parseMastodonInstanceEmojiReactionCapability({
+			configuration: { emoji_reactions: { max_reactions: 20, max_reactions_per_account: 3 } },
+			fedibird_capabilities: ['emoji_reaction'],
+		})).toEqual({ maxReactionsPerAccount: 3, supportsEmojiReactions: true });
+	});
+
+	test('falls back to configuration.reactions.max_reactions', () => {
+		expect(parseMastodonInstanceEmojiReactionCapability({
+			configuration: { reactions: { max_reactions: 3 } },
+		})).toEqual({ maxReactionsPerAccount: 3, supportsEmojiReactions: true });
+	});
+
+	test('reads fedibird_capabilities without a limit', () => {
+		expect(parseMastodonInstanceEmojiReactionCapability({
+			fedibird_capabilities: ['emoji_reaction', 'enable_wide_emoji'],
+		})).toEqual({ maxReactionsPerAccount: null, supportsEmojiReactions: true });
+	});
+
+	test('returns unknown when nothing is advertised', () => {
+		expect(parseMastodonInstanceEmojiReactionCapability({ configuration: {} })).toEqual({
 			maxReactionsPerAccount: null,
 			supportsEmojiReactions: null,
 		});

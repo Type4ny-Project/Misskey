@@ -22,7 +22,7 @@ import { isQuotePacked, isRenotePacked } from '@/misc/is-renote.js';
 import { ReactionsBufferingService } from '@/core/ReactionsBufferingService.js';
 import { CacheService } from '@/core/CacheService.js';
 import { hiddenReactionsFromPairs, reactionPairsCoverCounts, subtractUserReactions, type MutedReactionExclusion } from '@/misc/hide-muted-user-reactions.js';
-import { getEmojiReactionCapability, needsInstanceMetadataRefresh } from '@/misc/emoji-reaction-capability.js';
+import { getEffectiveReactionLimit, getEmojiReactionCapability, needsInstanceMetadataRefresh } from '@/misc/emoji-reaction-capability.js';
 import { trackPromise } from '@/misc/promise-tracker.js';
 import type { OnModuleInit } from '@nestjs/common';
 import type { CustomEmojiService } from '../CustomEmojiService.js';
@@ -31,6 +31,7 @@ import type { UserEntityService } from './UserEntityService.js';
 import type { DriveFileEntityService } from './DriveFileEntityService.js';
 import type { FederatedInstanceService } from '../FederatedInstanceService.js';
 import type { FetchInstanceMetadataService } from '../FetchInstanceMetadataService.js';
+import type { RoleService } from '../RoleService.js';
 
 function collectLoadedNotes(notes: readonly MiNote[]): MiNote[] {
 	const byId = new Map<MiNote['id'], MiNote>();
@@ -81,6 +82,7 @@ export class NoteEntityService implements OnModuleInit {
 	private cacheService: CacheService;
 	private federatedInstanceService: FederatedInstanceService;
 	private fetchInstanceMetadataService: FetchInstanceMetadataService;
+	private roleService: RoleService;
 	private noteLoader = new DebounceLoader(this.findNoteOrFail);
 
 	constructor(
@@ -130,6 +132,7 @@ export class NoteEntityService implements OnModuleInit {
 		this.cacheService = this.moduleRef.get('CacheService');
 		this.federatedInstanceService = this.moduleRef.get('FederatedInstanceService');
 		this.fetchInstanceMetadataService = this.moduleRef.get('FetchInstanceMetadataService');
+		this.roleService = this.moduleRef.get('RoleService');
 	}
 
 	@bindThis
@@ -595,14 +598,25 @@ export class NoteEntityService implements OnModuleInit {
 
 		// 相手サーバーが絵文字リアクション非対応と分かっている場合は likeOnly 相当として扱う
 		let reactionAcceptance = note.reactionAcceptance;
-		if (note.userHost != null && reactionAcceptance !== 'likeOnly' && this.federatedInstanceService != null) {
+		let targetCapability = getEmojiReactionCapability(null);
+		if (note.userHost != null && this.federatedInstanceService != null) {
 			const instance = await this.federatedInstanceService.fetch(note.userHost);
 			if (instance != null && this.fetchInstanceMetadataService != null && needsInstanceMetadataRefresh(instance)) {
 				trackPromise(this.fetchInstanceMetadataService.fetchInstanceMetadata(instance).catch(() => {}));
 			}
-			if (!getEmojiReactionCapability(instance).supported) {
+			targetCapability = getEmojiReactionCapability(instance);
+			if (reactionAcceptance !== 'likeOnly' && !targetCapability.supported) {
 				reactionAcceptance = 'likeOnly';
 			}
+		}
+
+		// この閲覧者がこのノートに付けられるリアクションの実効上限 (フロントの + / - ボタン切替用)
+		let reactionLimit: number | null = null;
+		if (meId != null && this.roleService != null) {
+			const policies = await this.roleService.getUserPolicies(meId);
+			reactionLimit = getEffectiveReactionLimit(policies.reactionLimit, [
+				note.userHost != null ? (targetCapability.maxPerAccount ?? 1) : null,
+			]);
 		}
 
 		const packed: Packed<'Note'> = await awaitAll({
@@ -618,6 +632,7 @@ export class NoteEntityService implements OnModuleInit {
 			visibility: note.visibility,
 			localOnly: note.localOnly,
 			reactionAcceptance,
+			reactionLimit,
 			visibleUserIds: note.visibility === 'specified' ? note.visibleUserIds : undefined,
 			renoteCount: note.renoteCount,
 			repliesCount: note.repliesCount,

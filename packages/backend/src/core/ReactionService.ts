@@ -193,8 +193,9 @@ export class ReactionService {
 
 		// 同じ投稿への自分のリアクションだけを取得し、重複と上限を一度に確認する。
 		const existing = await this.noteReactionsRepository.find({
-			select: { reaction: true },
+			select: { id: true, reaction: true },
 			where: { noteId: note.id, userId: user.id },
+			order: { id: 'ASC' },
 		});
 
 		if (existing.some(r => r.reaction === reaction)) {
@@ -212,12 +213,14 @@ export class ReactionService {
 			user.host != null ? (actorCapability.maxPerAccount ?? 1) : null,
 		]);
 		if (existing.length >= reactionLimit) {
-			// 複数リアクション不可 (実効上限が1) の場合は、既存のリアクションを置き換える。
-			// 例: 相手サーバーが maxReactionsPerAccount: 1 を広告している、ユーザーのロール上限が1。
-			if (reactionLimit === 1 && existing.length === 1 && existing[0].reaction !== reaction) {
-				await this.delete(user, note, existing[0].reaction);
-			} else {
+			// 上限に達している場合は、古いリアクションから削除して新しいリアクションに置き換える。
+			// 例: 上限1で別のリアクションを押した、上限3で4つ目のリアクションを押した。
+			if (reactionLimit < 1) {
 				throw new IdentifiableError('51c42bb4-931a-456b-bff7-e5a8a70dd298');
+			}
+			const deleteCount = existing.length - reactionLimit + 1;
+			for (const old of existing.slice(0, deleteCount)) {
+				await this.delete(user, note, old.reaction);
 			}
 		}
 

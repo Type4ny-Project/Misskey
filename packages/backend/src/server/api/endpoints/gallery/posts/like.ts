@@ -8,6 +8,7 @@ import { Endpoint } from '@/server/api/endpoint-base.js';
 import type { GalleryLikesRepository, GalleryPostsRepository } from '@/models/_.js';
 import { FeaturedService, GALLERY_POSTS_RANKING_WINDOW } from '@/core/FeaturedService.js';
 import { IdService } from '@/core/IdService.js';
+import { GalleryPostService } from '@/core/GalleryPostService.js';
 import { DI } from '@/di-symbols.js';
 import { ApiError } from '../../../error.js';
 
@@ -59,6 +60,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		private galleryLikesRepository: GalleryLikesRepository,
 
 		private featuredService: FeaturedService,
+		private galleryPostService: GalleryPostService,
 		private idService: IdService,
 	) {
 		super(meta, paramDef, async (ps, me) => {
@@ -84,11 +86,12 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			}
 
 			// Create like
-			await this.galleryLikesRepository.insert({
+			const like = {
 				id: this.idService.gen(),
 				postId: post.id,
 				userId: me.id,
-			});
+			};
+			await this.galleryLikesRepository.insert(like);
 
 			// ランキング更新
 			if (Date.now() - this.idService.parse(post.id).date.getTime() < GALLERY_POSTS_RANKING_WINDOW) {
@@ -96,6 +99,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			}
 
 			this.galleryPostsRepository.increment({ id: post.id }, 'likedCount', 1);
+
+			await this.galleryPostService.deliverLike(me, post, like);
 		});
 	}
 }

@@ -9,6 +9,7 @@ import { Endpoint } from '@/server/api/endpoint-base.js';
 import type { DriveFilesRepository, GalleryPostsRepository } from '@/models/_.js';
 import type { MiDriveFile } from '@/models/DriveFile.js';
 import { GalleryPostEntityService } from '@/core/entities/GalleryPostEntityService.js';
+import { GalleryPostService } from '@/core/GalleryPostService.js';
 import { DI } from '@/di-symbols.js';
 
 export const meta = {
@@ -60,6 +61,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		private driveFilesRepository: DriveFilesRepository,
 
 		private galleryPostEntityService: GalleryPostEntityService,
+		private galleryPostService: GalleryPostService,
 	) {
 		super(meta, paramDef, async (ps, me) => {
 			let files: Array<MiDriveFile> | undefined;
@@ -89,6 +91,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			});
 
 			const post = await this.galleryPostsRepository.findOneByOrFail({ id: ps.postId });
+
+			await this.galleryPostService.deliverUpdate(me, post);
 
 			return await this.galleryPostEntityService.pack(post, me);
 		});

@@ -15,6 +15,8 @@ import type { MiBlocking } from '@/models/Blocking.js';
 import type { MiFollowRequest } from '@/models/FollowRequest.js';
 import type { MiRelay } from '@/models/Relay.js';
 import type { MiDriveFile } from '@/models/DriveFile.js';
+import type { MiGalleryLike } from '@/models/GalleryLike.js';
+import type { MiGalleryPost } from '@/models/GalleryPost.js';
 import type { MiNoteReaction } from '@/models/NoteReaction.js';
 import type { MiEmoji } from '@/models/Emoji.js';
 import type { MiPoll } from '@/models/Poll.js';
@@ -316,6 +318,16 @@ export class ApRendererService {
 	}
 
 	@bindThis
+	public renderGalleryLike(like: Pick<MiGalleryLike, 'id' | 'userId'>, post: MiGalleryPost): ILike {
+		return {
+			type: 'Like',
+			id: `${this.config.url}/likes/${like.id}`,
+			actor: this.userEntityService.genLocalUserUri(like.userId),
+			object: post.uri ?? `${this.config.url}/gallery/posts/${post.id}`,
+		};
+	}
+
+	@bindThis
 	public async renderLike(noteReaction: MiNoteReaction, note: { uri: string | null }): Promise<ILike> {
 		const reaction = noteReaction.reaction;
 
@@ -514,6 +526,66 @@ export class ApRendererService {
 			tag,
 			...asPoll,
 		};
+	}
+
+	@bindThis
+	public async renderGalleryPost(post: MiGalleryPost): Promise<IPost> {
+		const files = post.fileIds.length === 0 ? [] : await this.driveFilesRepository.findBy({ id: In(post.fileIds) }).then(items => post.fileIds.map(id => items.find(item => item.id === id)).filter((x): x is MiDriveFile => x != null));
+
+		const attributedTo = this.userEntityService.genLocalUserUri(post.userId);
+		const to = ['https://www.w3.org/ns/activitystreams#Public'];
+		const cc = [`${attributedTo}/followers`];
+
+		let content: string | undefined;
+		let noMisskeyContent = true;
+		if (post.description != null) {
+			const html = this.apMfmService.getNoteHtml({ text: post.description, mentionedRemoteUsers: '[]' }, null);
+			content = html.content ?? undefined;
+			noMisskeyContent = html.noMisskeyContent;
+		}
+
+		return {
+			id: `${this.config.url}/gallery/posts/${post.id}`,
+			type: 'Note',
+			attributedTo,
+			name: post.title,
+			content,
+			...(post.description != null ? {
+				_misskey_content: post.description,
+				...(noMisskeyContent ? {} : {
+					source: {
+						content: post.description,
+						mediaType: 'text/x.misskeymarkdown',
+					},
+				}),
+			} : {}),
+			_misskey_gallery: true,
+			published: this.idService.parse(post.id).date.toISOString(),
+			updated: post.updatedAt.toISOString(),
+			to,
+			cc,
+			attachment: files.map(x => this.renderDocument(x)),
+			sensitive: post.isSensitive || files.some(file => file.isSensitive),
+			tag: post.tags.map(tag => this.renderHashtag(tag)),
+		};
+	}
+
+	@bindThis
+	public async renderGalleryCreate(post: MiGalleryPost): Promise<ICreate> {
+		const object = await this.renderGalleryPost(post);
+
+		const activity: ICreate = {
+			id: `${this.config.url}/gallery/posts/${post.id}/activity`,
+			actor: this.userEntityService.genLocalUserUri(post.userId),
+			type: 'Create',
+			published: this.idService.parse(post.id).date.toISOString(),
+			object,
+		};
+
+		if (object.to) activity.to = object.to;
+		if (object.cc) activity.cc = object.cc;
+
+		return activity;
 	}
 
 	@bindThis

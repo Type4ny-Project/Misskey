@@ -4,7 +4,7 @@
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
-import { describe, expect, beforeAll, afterAll, test } from 'vitest';
+import { describe, expect, beforeAll, afterAll, test, vi } from 'vitest';
 import type { MiUser } from '@/models/User.js';
 import { UserEntityService } from '@/core/entities/UserEntityService.js';
 import { GlobalModule } from '@/GlobalModule.js';
@@ -554,6 +554,57 @@ describe('UserEntityService', () => {
 						expect(actual.isMuted).toBe(false);
 						expect(actual.isRenoteMuted).toBe(true);
 					}
+				}
+			});
+		});
+
+		describe('canSendFollowRequest', () => {
+			test('設定がオンの鍵アカウントには、フォローされている人だけがリクエストを送れる', async () => {
+				const followee = await createUser({ isLocked: true, followRequestsOnlyFromFollowing: true });
+				const stranger = await createUser();
+				const followed = await createUser();
+				await follow(followee, followed);
+
+				expect((await service.pack(followee, stranger, { schema: 'UserDetailed' }) as any).canSendFollowRequest).toBe(false);
+				expect((await service.pack(followee, followed, { schema: 'UserDetailed' }) as any).canSendFollowRequest).toBe(true);
+				const [packed] = await service.packMany([followee], stranger, { schema: 'UserDetailed' }) as any[];
+				expect(packed.canSendFollowRequest).toBe(false);
+			});
+
+			test('鍵アカウントでなければ、設定がオンでもリクエストを送れる', async () => {
+				const followee = await createUser({ isLocked: false, followRequestsOnlyFromFollowing: true });
+				const stranger = await createUser();
+
+				expect((await service.pack(followee, stranger, { schema: 'UserDetailed' }) as any).canSendFollowRequest).toBe(true);
+			});
+
+			test('移行前のアカウントがフォローしていた場合、移行後のアカウントはリクエストを送れる', async () => {
+				const followee = await createUser({ isLocked: true, followRequestsOnlyFromFollowing: true });
+				const newAccount = await createUser();
+				const oldAccount = await createUser({ movedToUri: service.genLocalUserUri(newAccount.id) });
+				await usersRepository.update(newAccount.id, { alsoKnownAs: [service.genLocalUserUri(oldAccount.id)] });
+				await follow(oldAccount, followee);
+
+				expect((await service.pack(followee, newAccount, { schema: 'UserDetailed' }) as any).canSendFollowRequest).toBe(true);
+			});
+
+			test('packMany は複数ユーザー分をまとめて解決し、閲覧者の取得を繰り返さない', async () => {
+				const followed = await createUser({ isLocked: true, followRequestsOnlyFromFollowing: true });
+				const notFollowed = await createUser({ isLocked: true, followRequestsOnlyFromFollowing: true });
+				const newAccount = await createUser();
+				const oldAccount = await createUser({ movedToUri: service.genLocalUserUri(newAccount.id) });
+				await usersRepository.update(newAccount.id, { alsoKnownAs: [service.genLocalUserUri(oldAccount.id)] });
+				await follow(oldAccount, followed);
+
+				const findOneBySpy = vi.spyOn(usersRepository, 'findOneBy');
+				try {
+					const packed = await service.packMany([followed, notFollowed], newAccount, { schema: 'UserDetailed' }) as any[];
+					expect(packed.find(u => u.id === followed.id)?.canSendFollowRequest).toBe(true);
+					expect(packed.find(u => u.id === notFollowed.id)?.canSendFollowRequest).toBe(false);
+					const meLookups = findOneBySpy.mock.calls.filter(([options]) => (options as { id?: string } | undefined)?.id === newAccount.id);
+					expect(meLookups).toHaveLength(1);
+				} finally {
+					findOneBySpy.mockRestore();
 				}
 			});
 		});

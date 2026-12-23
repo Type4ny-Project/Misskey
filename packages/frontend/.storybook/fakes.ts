@@ -293,6 +293,7 @@ export function userDetailed(id = 'someuserid', username = 'miskist', host: enti
 		isFollowed: false,
 		isFollowing: false,
 		isLocked: false,
+		followRequestsOnlyFromFollowing: false,
 		isModerator: false,
 		isMuted: false,
 		isSilenced: false,

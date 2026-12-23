@@ -318,14 +318,20 @@ export function useNote(
 	}
 
 	function toggleReact(customMockCallback?: (reaction: string) => void) {
-		if (appearNote.reactionAcceptance !== 'likeOnly' || $appearNote.myReaction == null) {
-			react(customMockCallback);
-		} else {
-			if (props.mock && customMockCallback) {
+		const isAtReactionLimit = appearNote.reactionLimit != null
+			&& $appearNote.myReaction != null
+			&& $appearNote.myReactions.length >= appearNote.reactionLimit;
+
+		if (appearNote.reactionAcceptance === 'likeOnly' || isAtReactionLimit) {
+			if ($appearNote.myReaction == null) {
+				react(customMockCallback);
+			} else if (props.mock && customMockCallback) {
 				customMockCallback($appearNote.myReaction);
 			} else {
 				undoReact();
 			}
+		} else {
+			react(customMockCallback);
 		}
 	}
 

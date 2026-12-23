@@ -150,9 +150,8 @@ describe('ReactionService', () => {
 	describe('create', () => {
 		test.each([
 			{ existing: ['👍'], limit: 3 },
-			{ existing: ['🍅', '🍮'], limit: 2 },
 			{ existing: [], limit: 0 },
-		])('重複または上限到達時は挿入しない（$existing, 上限 $limit）', async ({ existing, limit }) => {
+		])('重複時や上限0では挿入しない（$existing, 上限 $limit）', async ({ existing, limit }) => {
 			const find = vi.fn().mockResolvedValue(existing.map(reaction => ({ reaction })));
 			const insert = vi.fn();
 			const service: ReactionService = Object.assign(Object.create(ReactionService.prototype), {
@@ -168,6 +167,66 @@ describe('ReactionService', () => {
 			), { id: '51c42bb4-931a-456b-bff7-e5a8a70dd298' });
 			assert.strictEqual(find.mock.calls.length, 1);
 			assert.strictEqual(insert.mock.calls.length, 0);
+		});
+
+		test('上限到達時は古いリアクションを削除して新しいリアクションに置き換える', async () => {
+			const inserted: Array<{ reaction: string }> = [];
+			const deleteReaction = vi.fn().mockResolvedValue(undefined);
+			const service: ReactionService = Object.assign(Object.create(ReactionService.prototype), {
+				meta: { enableReactionsBuffering: false, enableChartsForRemoteUser: false, mediaSilencedHosts: [] },
+				noteEntityService: { isVisibleForMe: () => true },
+				federatedInstanceService: { fetch: vi.fn().mockResolvedValue(null) },
+				idService: { gen: () => 'reaction-id', parse: () => ({ date: new Date() }) },
+				noteReactionsRepository: {
+					find: vi.fn().mockResolvedValue([{ id: 'a', reaction: '🍅' }, { id: 'b', reaction: '🍮' }]),
+					insert: vi.fn(async (record: { reaction: string }) => { inserted.push(record); }),
+				},
+				roleService: { getUserPolicies: () => ({ reactionLimit: 2 }) },
+				delete: deleteReaction,
+				notesRepository: {
+					createQueryBuilder: () => ({
+						update: () => ({
+							set: () => ({
+								where: () => ({
+									setParameters: () => ({
+										execute: vi.fn().mockResolvedValue(undefined),
+									}),
+								}),
+							}),
+						}),
+					}),
+				},
+				featuredService: { updateInChannelNotesRanking: vi.fn(), updateGlobalNotesRanking: vi.fn(), updatePerUserNotesRanking: vi.fn() },
+				perUserReactionsChart: { update: vi.fn() },
+				customEmojiService: { localEmojisCache: { fetch: vi.fn().mockResolvedValue(new Map()) } },
+				emojisRepository: { findOne: vi.fn() },
+				globalEventService: { publishNoteStream: vi.fn() },
+				notificationService: { createNotification: vi.fn() },
+				userEntityService: { isLocalUser: () => false },
+			});
+			const user = { id: 'user', host: null, isBot: false };
+			const note = {
+				id: 'note',
+				userId: 'user',
+				userHost: null,
+				renoteId: null,
+				renote: null,
+				renoteUserHost: null,
+				reactionAcceptance: null,
+				reactionAndUserPairCache: [],
+				localOnly: false,
+				visibility: 'public',
+				replyId: null,
+				channelId: null,
+				visibleUserIds: [],
+			} as never;
+
+			await service.create(user, note, '👍');
+
+			assert.strictEqual(deleteReaction.mock.calls.length, 1);
+			assert.strictEqual(deleteReaction.mock.calls[0][2], '🍅');
+			assert.strictEqual(inserted.length, 1);
+			assert.strictEqual(inserted[0].reaction, '👍');
 		});
 
 		test('ローカル限定カスタム絵文字はリモートノートへのリアクションではハートにフォールバックする', async () => {

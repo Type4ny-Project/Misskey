@@ -22,6 +22,21 @@ export type EmojiReactionCapability = {
 };
 
 type InstanceCapabilityInfo = Pick<MiInstance, 'softwareName' | 'maxReactionsPerAccount' | 'supportsEmojiReactions'>;
+type MaybeCachedInstanceCapabilityInfo = Pick<MiInstance, 'infoUpdatedAt'> & Partial<Pick<MiInstance, 'maxReactionsPerAccount' | 'supportsEmojiReactions'>>;
+
+/**
+ * 新しいフィールドが追加される前に Redis の federatedInstance キャッシュへ保存された
+ * 旧形式のインスタンス情報かどうか。プロパティ自体が無い場合は undefined になる。
+ */
+export function isLegacyInstanceCache(instance: MaybeCachedInstanceCapabilityInfo | null | undefined): boolean {
+	if (instance == null) return false;
+	return instance.maxReactionsPerAccount === undefined || instance.supportsEmojiReactions === undefined;
+}
+
+export function needsInstanceMetadataRefresh(instance: MaybeCachedInstanceCapabilityInfo | null | undefined): boolean {
+	if (instance == null) return false;
+	return instance.infoUpdatedAt == null || isLegacyInstanceCache(instance);
+}
 
 /**
  * NodeInfo の metadata から絵文字リアクションの対応状況と上限を読み取る。

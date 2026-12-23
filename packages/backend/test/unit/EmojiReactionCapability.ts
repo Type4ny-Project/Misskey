@@ -7,6 +7,8 @@ import { describe, expect, test } from 'vitest';
 import {
 	getEffectiveReactionLimit,
 	getEmojiReactionCapability,
+	isLegacyInstanceCache,
+	needsInstanceMetadataRefresh,
 	parseMastodonInstanceEmojiReactionCapability,
 	parseNodeInfoEmojiReactionCapability,
 } from '@/misc/emoji-reaction-capability.js';
@@ -138,6 +140,24 @@ describe('getEmojiReactionCapability', () => {
 			supported: true,
 			maxPerAccount: 3,
 		});
+	});
+});
+
+describe('legacy instance cache', () => {
+	test('detects cached instances without the capability fields', () => {
+		const legacy = { infoUpdatedAt: new Date() } as any;
+		expect(isLegacyInstanceCache(legacy)).toBe(true);
+		expect(needsInstanceMetadataRefresh(legacy)).toBe(true);
+	});
+
+	test('does not treat refreshed instances as legacy', () => {
+		const refreshed = { infoUpdatedAt: new Date(), maxReactionsPerAccount: null, supportsEmojiReactions: null };
+		expect(isLegacyInstanceCache(refreshed)).toBe(false);
+		expect(needsInstanceMetadataRefresh(refreshed)).toBe(false);
+	});
+
+	test('requests refresh when infoUpdatedAt is null', () => {
+		expect(needsInstanceMetadataRefresh({ infoUpdatedAt: null, maxReactionsPerAccount: 3, supportsEmojiReactions: true })).toBe(true);
 	});
 });
 

@@ -139,6 +139,9 @@ export const moderationLogTypes = [
 	'deletePage',
 	'deleteFlash',
 	'deleteGalleryPost',
+	'publishEvent',
+	'hideEvent',
+	'deleteEvent',
 	'deleteChatRoom',
 	'updateProxyAccountDescription',
 ] as const;
@@ -412,6 +415,24 @@ export type ModerationLogPayloads = {
 		postUserId: string;
 		postUserUsername: string;
 		post: any;
+	};
+	publishEvent: {
+		eventId: string;
+		eventTitle: string;
+		eventUserId: string;
+		event: any;
+	};
+	hideEvent: {
+		eventId: string;
+		eventTitle: string;
+		eventUserId: string;
+		event: any;
+	};
+	deleteEvent: {
+		eventId: string;
+		eventTitle: string;
+		eventUserId: string;
+		event: any;
 	};
 	deleteChatRoom: {
 		roomId: string;

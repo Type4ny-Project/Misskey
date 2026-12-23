@@ -205,7 +205,7 @@ async function createEvent(): Promise<void> {
 			tags: [],
 			channelId: selectedChannelId.value,
 		});
-		os.alert({ type: 'success', text: i18n.ts._events.eventSubmitted });
+		os.alert({ type: 'success', text: i18n.ts._events.eventPublished });
 		emit('created');
 		modal.value?.close();
 	} catch (error) {

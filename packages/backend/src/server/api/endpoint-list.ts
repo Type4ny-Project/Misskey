@@ -197,6 +197,7 @@ export * as 'events/my-submissions' from './endpoints/events/my-submissions.js';
 export * as 'events/pending' from './endpoints/events/pending.js';
 export * as 'events/relevant' from './endpoints/events/relevant.js';
 export * as 'events/reject' from './endpoints/events/reject.js';
+export * as 'events/report' from './endpoints/events/report.js';
 export * as 'events/show' from './endpoints/events/show.js';
 export * as 'events/update' from './endpoints/events/update.js';
 export * as 'drive' from './endpoints/drive.js';

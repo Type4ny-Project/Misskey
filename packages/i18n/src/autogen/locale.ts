@@ -13225,6 +13225,18 @@ export interface Locale extends ILocale {
          */
         "deleteGalleryPost": string;
         /**
+         * イベントを公開
+         */
+        "publishEvent": string;
+        /**
+         * イベントを非公開
+         */
+        "hideEvent": string;
+        /**
+         * イベントを削除
+         */
+        "deleteEvent": string;
+        /**
          * ダイレクトメッセージのグループを削除
          */
         "deleteChatRoom": string;
@@ -15017,9 +15029,9 @@ export interface Locale extends ILocale {
          */
         "mySubmissions": string;
         /**
-         * 承認待ち
+         * イベント管理
          */
-        "approvalQueue": string;
+        "eventManagement": string;
         /**
          * タイトル
          */
@@ -15061,21 +15073,37 @@ export interface Locale extends ILocale {
          */
         "pending": string;
         /**
-         * 承認済み
+         * 公開中
          */
-        "approved": string;
+        "published": string;
         /**
-         * 却下
+         * 非公開
          */
-        "rejected": string;
+        "hidden": string;
         /**
-         * 承認
+         * 公開する
          */
-        "approve": string;
+        "publish": string;
         /**
-         * 却下
+         * 非公開にする
          */
-        "reject": string;
+        "hide": string;
+        /**
+         * このイベントは管理者によって非公開にされています。ほかの人には表示されません。
+         */
+        "hiddenNotice": string;
+        /**
+         * このイベントを非公開にしますか？主催者と管理者以外には表示されなくなります。
+         */
+        "confirmHide": string;
+        /**
+         * イベントを通報
+         */
+        "reportEvent": string;
+        /**
+         * このイベントのどこに問題があるかを書いてください。モデレーターだけが読みます。
+         */
+        "reportEventCaption": string;
         /**
          * ノートする
          */
@@ -15093,17 +15121,13 @@ export interface Locale extends ILocale {
          */
         "submitEvent": string;
         /**
-         * イベントを投稿しました。承認をお待ちください。
+         * イベントを公開しました
          */
-        "eventSubmitted": string;
+        "eventPublished": string;
         /**
-         * イベントを承認しました
+         * イベントを非公開にしました
          */
-        "eventApproved": string;
-        /**
-         * イベントを却下しました
-         */
-        "eventRejected": string;
+        "eventHidden": string;
         /**
          * イベントを削除しました
          */

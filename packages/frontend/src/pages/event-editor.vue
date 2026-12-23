@@ -236,7 +236,7 @@ async function submit() {
 				tags,
 				channelId: selectedChannelId.value,
 			});
-			os.alert({ type: 'success', text: i18n.ts._events.eventSubmitted });
+			os.alert({ type: 'success', text: i18n.ts._events.eventPublished });
 			router.push('/events/:eventId', { params: { eventId: event.id } });
 		}
 	} catch (e: any) {

@@ -47,7 +47,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 						>
 						<div :class="$style.pendingDate">{{ formatDate(event.startAt) }}</div>
 						<div :class="$style.pendingEventTitle">{{ event.title }}</div>
-						<div v-if="event.status !== 'approved'" :class="$style.pendingStatus">{{ i18n.ts._events[event.status] }}</div>
+						<div v-if="event.status !== 'approved'" :class="$style.pendingStatus">{{ getEventStatusLabel(event.status) }}</div>
 						<div v-if="event.description" :class="$style.pendingDescription">{{ event.description }}</div>
 					</button>
 					</div>
@@ -75,7 +75,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 				>
 					<div :class="$style.pendingDate">{{ formatDate(event.startAt) }}</div>
 					<div :class="$style.pendingEventTitle">{{ event.title }}</div>
-					<div :class="$style.pendingStatus">{{ i18n.ts._events[event.status] }}</div>
+					<div :class="$style.pendingStatus">{{ getEventStatusLabel(event.status) }}</div>
 					<div v-if="event.description" :class="$style.pendingDescription">{{ event.description }}</div>
 				</button>
 			</div>
@@ -91,6 +91,7 @@ import MkEventCalendar from '@/components/MkEventCalendar.vue';
 import type { MkSelectItem, GetMkSelectValueTypesFromDef } from '@/components/MkSelect.vue';
 import MkSelect from '@/components/MkSelect.vue';
 import { misskeyApi } from '@/utility/misskey-api.js';
+import { getEventStatusLabel } from '@/utility/event-status.js';
 import { i18n } from '@/i18n.js';
 import { definePage } from '@/page.js';
 import { useRouter } from '@/router.js';

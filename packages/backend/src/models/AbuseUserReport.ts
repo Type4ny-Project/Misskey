@@ -6,6 +6,7 @@
 import { PrimaryColumn, Entity, Index, JoinColumn, Column, ManyToOne } from 'typeorm';
 import { id } from './util/id.js';
 import { MiUser } from './User.js';
+import { MiEvent } from './Event.js';
 
 export type AbuseReportResolveType = 'accept' | 'reject';
 
@@ -23,6 +24,20 @@ export class MiAbuseUserReport {
 	})
 	@JoinColumn()
 	public targetUser: MiUser | null;
+
+	/** イベントに対する通報の場合、そのイベント */
+	@Index()
+	@Column({
+		...id(),
+		nullable: true,
+	})
+	public targetEventId: MiEvent['id'] | null;
+
+	@ManyToOne(() => MiEvent, {
+		onDelete: 'SET NULL',
+	})
+	@JoinColumn()
+	public targetEvent: MiEvent | null;
 
 	@Index()
 	@Column(id())

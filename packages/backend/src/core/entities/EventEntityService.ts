@@ -40,6 +40,9 @@ export class EventEntityService {
 			}
 		}
 
+		// 非公開にした人が誰かは、本人以外には伝えない
+		const approvedById = event.status === 'rejected' && event.approvedById !== me?.id ? null : event.approvedById;
+
 		return await awaitAll({
 			id: event.id,
 			title: event.title,
@@ -52,9 +55,9 @@ export class EventEntityService {
 			createdById: event.createdById,
 			createdBy: this.userEntityService.pack(event.createdBy ?? event.createdById, me),
 			status: event.status,
-			approvedById: event.approvedById,
-			approvedBy: event.approvedById
-				? this.userEntityService.pack(event.approvedBy ?? event.approvedById, me)
+			approvedById,
+			approvedBy: approvedById
+				? this.userEntityService.pack(event.approvedBy ?? approvedById, me)
 				: null,
 			channelId: event.channelId,
 			channel: channel,

@@ -434,6 +434,7 @@ import type {
 	EventsRejectResponse,
 	EventsRelevantRequest,
 	EventsRelevantResponse,
+	EventsReportRequest,
 	EventsShowRequest,
 	EventsShowResponse,
 	EventsUpdateRequest,
@@ -1072,6 +1073,7 @@ export type Endpoints = {
 	'events/pending': { req: EventsPendingRequest; res: EventsPendingResponse };
 	'events/reject': { req: EventsRejectRequest; res: EventsRejectResponse };
 	'events/relevant': { req: EventsRelevantRequest; res: EventsRelevantResponse };
+	'events/report': { req: EventsReportRequest; res: EmptyResponse };
 	'events/show': { req: EventsShowRequest; res: EventsShowResponse };
 	'events/update': { req: EventsUpdateRequest; res: EventsUpdateResponse };
 	'export-custom-emojis': { req: EmptyRequest; res: EmptyResponse };

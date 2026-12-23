@@ -2493,6 +2493,15 @@ export type paths = {
          */
         post: operations['events___relevant'];
     };
+    '/events/report': {
+        /**
+         * events/report
+         * @description Report an event to the moderators.
+         *
+         *     **Credential required**: *Yes* / **Permission**: *write:report-abuse*
+         */
+        post: operations['events___report'];
+    };
     '/events/show': {
         /**
          * events/show
@@ -6955,6 +6964,9 @@ export interface operations {
                         reporterId: string;
                         /** Format: id */
                         targetUserId: string;
+                        /** Format: id */
+                        targetEventId: string | null;
+                        targetEvent: components['schemas']['Event'] | null;
                         /** Format: id */
                         assigneeId: string | null;
                         reporter: components['schemas']['UserDetailedNotMe'];
@@ -26625,6 +26637,70 @@ export interface operations {
                 };
                 content: {
                     'application/json': components['schemas']['Event'][];
+                };
+            };
+            /** @description Client error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    'application/json': components['schemas']['Error'];
+                };
+            };
+            /** @description Authentication error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    'application/json': components['schemas']['Error'];
+                };
+            };
+            /** @description Forbidden error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    'application/json': components['schemas']['Error'];
+                };
+            };
+            /** @description I'm Ai */
+            418: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    'application/json': components['schemas']['Error'];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    'application/json': components['schemas']['Error'];
+                };
+            };
+        };
+    };
+    events___report: {
+        requestBody: {
+            content: {
+                'application/json': {
+                    /** Format: misskey:id */
+                    eventId: string;
+                    comment: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK (without any results) */
+            204: {
+                headers: {
+                    [name: string]: unknown;
                 };
             };
             /** @description Client error */

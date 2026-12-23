@@ -3043,6 +3043,17 @@ declare module '../api.js' {
     ): Promise<SwitchCaseResponseType<E, P>>;
 
     /**
+     * Report an event to the moderators.
+     *
+     * **Credential required**: *Yes* / **Permission**: *write:report-abuse*
+     */
+    request<E extends 'events/report', P extends Endpoints[E]['req']>(
+      endpoint: E,
+      params: P,
+      credential?: string | null,
+    ): Promise<SwitchCaseResponseType<E, P>>;
+
+    /**
      * No description provided.
      *
      * **Credential required**: *No* / **Permission**: *read:account*

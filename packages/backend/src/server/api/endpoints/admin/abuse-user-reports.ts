@@ -54,6 +54,16 @@ export const meta = {
 					nullable: false, optional: false,
 					format: 'id',
 				},
+				targetEventId: {
+					type: 'string',
+					nullable: true, optional: false,
+					format: 'id',
+				},
+				targetEvent: {
+					type: 'object',
+					nullable: true, optional: false,
+					ref: 'Event',
+				},
 				assigneeId: {
 					type: 'string',
 					nullable: true, optional: false,

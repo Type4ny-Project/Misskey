@@ -12,6 +12,7 @@ import type { MiLocalUser, MiUser } from '@/models/User.js';
 import { bindThis } from '@/decorators.js';
 import { ChannelService } from '@/core/ChannelService.js';
 import { IdService } from '@/core/IdService.js';
+import { ModerationLogService } from '@/core/ModerationLogService.js';
 import { RoleService } from '@/core/RoleService.js';
 
 @Injectable()
@@ -32,6 +33,7 @@ export class EventService {
 		private channelService: ChannelService,
 		private idService: IdService,
 		private roleService: RoleService,
+		private moderationLogService: ModerationLogService,
 	) {
 	}
 
@@ -124,7 +126,7 @@ export class EventService {
 			color: params.color ?? null,
 			tags: params.tags ?? [],
 			createdById: params.user.id,
-			status: 'pending',
+			status: 'approved',
 			channelId: params.channelId ?? null,
 			createdAt: now,
 			updatedAt: now,
@@ -182,12 +184,6 @@ export class EventService {
 		if (params.tags !== undefined) set.tags = params.tags;
 		if (params.channelId !== undefined) set.channelId = params.channelId;
 
-		// If a non-moderator edits, reset status to pending
-		if (!isModerator) {
-			set.status = 'pending';
-			set.approvedById = null;
-		}
-
 		await this.eventsRepository.update(eventId, set);
 		return await this.eventsRepository.findOneByOrFail({ id: eventId });
 	}
@@ -205,8 +201,13 @@ export class EventService {
 		}
 
 		await this.eventsRepository.delete(eventId);
+		this.logModeration(me, 'deleteEvent', event, isModerator);
 	}
 
+	/**
+	 * イベントを公開する。
+	 * 非公開にされたイベントは、モデレーターか、非公開にした本人だけが公開に戻せる。
+	 */
 	@bindThis
 	public async approve(me: MiLocalUser, eventId: MiEvent['id']): Promise<MiEvent> {
 		const event = await this.eventsRepository.findOneBy({ id: eventId });
@@ -214,8 +215,14 @@ export class EventService {
 			throw new EventService.NoSuchEventError();
 		}
 
-		if (!(await this.canManageEvent(event, me))) {
-			throw new EventService.AccessDeniedError();
+		const isModerator = await this.roleService.isModerator(me);
+		if (!isModerator) {
+			if (!(await this.canManageEvent(event, me))) {
+				throw new EventService.AccessDeniedError();
+			}
+			if (event.status === 'rejected' && event.approvedById !== me.id) {
+				throw new EventService.AccessDeniedError();
+			}
 		}
 
 		await this.eventsRepository.update(eventId, {
@@ -223,10 +230,12 @@ export class EventService {
 			approvedById: me.id,
 			updatedAt: new Date(),
 		});
+		this.logModeration(me, 'publishEvent', event, isModerator);
 
 		return await this.eventsRepository.findOneByOrFail({ id: eventId });
 	}
 
+	/** イベントを非公開にする。以後は主催者と管理できる人だけが見られる。 */
 	@bindThis
 	public async reject(me: MiLocalUser, eventId: MiEvent['id']): Promise<MiEvent> {
 		const event = await this.eventsRepository.findOneBy({ id: eventId });
@@ -234,8 +243,15 @@ export class EventService {
 			throw new EventService.NoSuchEventError();
 		}
 
-		if (!(await this.canManageEvent(event, me))) {
-			throw new EventService.AccessDeniedError();
+		const isModerator = await this.roleService.isModerator(me);
+		if (!isModerator) {
+			if (!(await this.canManageEvent(event, me))) {
+				throw new EventService.AccessDeniedError();
+			}
+			// 非公開にした人を自分に書き換えて、モデレーターの措置を解除できてしまうのを防ぐ
+			if (event.status === 'rejected') {
+				return event;
+			}
 		}
 
 		await this.eventsRepository.update(eventId, {
@@ -243,7 +259,25 @@ export class EventService {
 			approvedById: me.id,
 			updatedAt: new Date(),
 		});
+		this.logModeration(me, 'hideEvent', event, isModerator);
 
 		return await this.eventsRepository.findOneByOrFail({ id: eventId });
+	}
+
+	@bindThis
+	private logModeration(
+		me: MiLocalUser,
+		type: 'publishEvent' | 'hideEvent' | 'deleteEvent',
+		event: MiEvent,
+		isModerator: boolean,
+	): void {
+		if (!isModerator || event.createdById === me.id) return;
+
+		this.moderationLogService.log(me, type, {
+			eventId: event.id,
+			eventTitle: event.title,
+			eventUserId: event.createdById,
+			event,
+		});
 	}
 }

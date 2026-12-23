@@ -107,7 +107,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 								</div>
 								<div :class="$style.eventTitle">{{ event.title }}</div>
 							</div>
-							<span :class="[$style.statusBadge, $style[`status_${event.status}`]]">{{ i18n.ts._events[event.status] }}</span>
+							<span :class="[$style.statusBadge, $style[`status_${event.status}`]]">{{ getEventStatusLabel(event.status) }}</span>
 						</div>
 
 						<div v-if="event.color" :class="$style.colorRow">
@@ -130,11 +130,11 @@ SPDX-License-Identifier: AGPL-3.0-only
 							<MkButton @click="openEvent(event.id)">
 								<i class="ti ti-external-link"></i> {{ i18n.ts.details }}
 							</MkButton>
-							<MkButton v-if="event.status !== 'approved'" primary @click="approveChannelEvent(event.id)">
-								<i class="ti ti-check"></i> {{ i18n.ts._events.approve }}
+							<MkButton v-if="event.status === 'pending' || (event.status === 'rejected' && (iAmModerator || event.approvedById === $i?.id))" primary @click="approveChannelEvent(event.id)">
+								<i class="ti ti-eye"></i> {{ i18n.ts._events.publish }}
 							</MkButton>
 							<MkButton v-if="event.status !== 'rejected'" danger @click="rejectChannelEvent(event.id)">
-								<i class="ti ti-x"></i> {{ i18n.ts._events.reject }}
+								<i class="ti ti-eye-off"></i> {{ i18n.ts._events.hide }}
 							</MkButton>
 						</div>
 					</div>
@@ -171,6 +171,7 @@ import MkStreamingNotesTimeline from '@/components/MkStreamingNotesTimeline.vue'
 import XChannelFollowButton from '@/components/MkChannelFollowButton.vue';
 import * as os from '@/os.js';
 import { misskeyApi } from '@/utility/misskey-api.js';
+import { getEventStatusLabel } from '@/utility/event-status.js';
 import { $i, iAmModerator } from '@/i.js';
 import { i18n } from '@/i18n.js';
 import { definePage } from '@/page.js';
@@ -205,10 +206,10 @@ const props = defineProps<{
 type EventManageStatusFilter = 'all' | 'pending' | 'approved' | 'rejected';
 
 const channelManageStatusItems = [
-	{ label: i18n.ts._events.pending, value: 'pending' },
-	{ label: i18n.ts._events.approved, value: 'approved' },
-	{ label: i18n.ts._events.rejected, value: 'rejected' },
 	{ label: i18n.ts.all, value: 'all' },
+	{ label: i18n.ts._events.published, value: 'approved' },
+	{ label: i18n.ts._events.hidden, value: 'rejected' },
+	{ label: i18n.ts._events.pending, value: 'pending' },
 ] as const satisfies MkSelectItem[];
 
 type ChannelManageStatus = GetMkSelectValueTypesFromDef<typeof channelManageStatusItems>;
@@ -440,7 +441,7 @@ const selectedEventDate = ref<string | null>(null);
 const channelEvents = ref<Misskey.entities.Event[]>([]);
 const managedChannelEvents = ref<Misskey.entities.Event[]>([]);
 const channelManageLoading = ref(false);
-const channelManageStatus = ref<ChannelManageStatus>('pending');
+const channelManageStatus = ref<ChannelManageStatus>('all');
 const channelRangeStart = ref<number>(0);
 const channelRangeEnd = ref<number>(0);
 
@@ -504,14 +505,12 @@ function openEvent(eventId: string) {
 }
 
 async function approveChannelEvent(eventId: string) {
-	await misskeyApi('events/approve', { eventId });
-	os.alert({ type: 'success', text: i18n.ts._events.eventApproved });
+	await os.apiWithDialog('events/approve', { eventId });
 	await Promise.all([fetchManagedChannelEvents(), fetchChannelEvents()]);
 }
 
 async function rejectChannelEvent(eventId: string) {
-	await misskeyApi('events/reject', { eventId });
-	os.alert({ type: 'success', text: i18n.ts._events.eventRejected });
+	await os.apiWithDialog('events/reject', { eventId });
 	await Promise.all([fetchManagedChannelEvents(), fetchChannelEvents()]);
 }
 

@@ -437,6 +437,7 @@ export type EventsRejectRequest = operations['events___reject']['requestBody']['
 export type EventsRejectResponse = operations['events___reject']['responses']['200']['content']['application/json'];
 export type EventsRelevantRequest = operations['events___relevant']['requestBody']['content']['application/json'];
 export type EventsRelevantResponse = operations['events___relevant']['responses']['200']['content']['application/json'];
+export type EventsReportRequest = operations['events___report']['requestBody']['content']['application/json'];
 export type EventsShowRequest = operations['events___show']['requestBody']['content']['application/json'];
 export type EventsShowResponse = operations['events___show']['responses']['200']['content']['application/json'];
 export type EventsUpdateRequest = operations['events___update']['requestBody']['content']['application/json'];

@@ -29,7 +29,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 						},
 					]"
 				>
-					{{ i18n.ts._events[eventData.status] }}
+					{{ getEventStatusLabel(eventData.status) }}
 				</div>
 			</div>
 
@@ -109,6 +109,7 @@ import type * as Misskey from 'misskey-js';
 import MkButton from '@/components/MkButton.vue';
 import MkLink from '@/components/MkLink.vue';
 import MkResult from '@/components/global/MkResult.vue';
+import { getEventStatusLabel } from '@/utility/event-status.js';
 import { i18n } from '@/i18n.js';
 import { useRouter } from '@/router.js';
 import { misskeyApi } from '@/utility/misskey-api.js';

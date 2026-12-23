@@ -9,6 +9,7 @@ import { EventService } from '@/core/EventService.js';
 import type { EventEntityService } from '@/core/entities/EventEntityService.js';
 import type { ChannelService } from '@/core/ChannelService.js';
 import type { IdService } from '@/core/IdService.js';
+import type { ModerationLogService } from '@/core/ModerationLogService.js';
 import { DEFAULT_POLICIES, type RoleService } from '@/core/RoleService.js';
 import type { EventsRepository, ChannelsRepository, MiEvent } from '@/models/_.js';
 import type { MiLocalUser } from '@/models/User.js';
@@ -23,6 +24,9 @@ function createFixture() {
 	const events = mock<EventsRepository>();
 	const roles = mock<RoleService>();
 	const ids = mock<IdService>();
+	const channels = mock<ChannelsRepository>();
+	const channelService = mock<ChannelService>();
+	const moderationLog = mock<ModerationLogService>();
 	const entity = mock<EventEntityService>();
 	const event = { id: 'event', createdById: user.id, startAt, endAt } as MiEvent;
 	events.findOneBy.mockResolvedValue(event);
@@ -31,8 +35,8 @@ function createFixture() {
 	roles.isModerator.mockResolvedValue(false);
 	roles.getUserPolicies.mockResolvedValue({ ...DEFAULT_POLICIES });
 	ids.gen.mockReturnValue('event');
-	const service = new EventService(events, mock<ChannelsRepository>(), mock<ChannelService>(), ids, roles);
-	return { events, service, entity, roles };
+	const service = new EventService(events, channels, channelService, ids, roles, moderationLog);
+	return { events, service, entity, roles, event, channels, channelService, moderationLog };
 }
 
 describe('Event time range validation', () => {
@@ -91,5 +95,57 @@ describe('Event daily creation limit', () => {
 			await expect(operation).rejects.toBeInstanceOf(EventService.TooManyEventsError);
 			expect(events.insertOne).not.toHaveBeenCalled();
 		}
+	});
+});
+
+describe('Event publication and moderation', () => {
+	const moderator = { id: 'moderator' } as MiLocalUser;
+
+	test('publishes a new event without approval', async () => {
+		const { service, events } = createFixture();
+		await service.create({ user, title: 'Event', startAt });
+		expect(events.insertOne).toHaveBeenCalledWith(expect.objectContaining({ status: 'approved' }));
+	});
+
+	test.each(['approved', 'rejected', 'pending'] as const)('keeps the %s status when the host edits the event', async status => {
+		const { service, events, event } = createFixture();
+		event.status = status;
+		await service.update(user, 'event', { title: 'Updated' });
+		expect(events.update).toHaveBeenCalledWith('event', expect.not.objectContaining({ status: expect.anything() }));
+	});
+
+	test('a moderator can hide, publish and delete an event, and each action is logged', async () => {
+		const { service, events, roles, event, moderationLog } = createFixture();
+		roles.isModerator.mockResolvedValue(true);
+		event.status = 'approved';
+		await service.reject(moderator, 'event');
+		expect(events.update).toHaveBeenLastCalledWith('event', expect.objectContaining({ status: 'rejected', approvedById: moderator.id }));
+		await service.approve(moderator, 'event');
+		expect(events.update).toHaveBeenLastCalledWith('event', expect.objectContaining({ status: 'approved' }));
+		await service.delete(moderator, 'event');
+		expect(moderationLog.log.mock.calls.map(call => call[1])).toEqual(['hideEvent', 'publishEvent', 'deleteEvent']);
+	});
+
+	test('a host who manages the channel cannot undo or take over a moderator action', async () => {
+		const { service, events, event, channels, channelService } = createFixture();
+		event.status = 'rejected';
+		event.approvedById = moderator.id;
+		event.channelId = 'channel';
+		channels.findOneBy.mockResolvedValue({ id: 'channel' } as never);
+		channelService.canEditChannel.mockResolvedValue(true);
+		await service.reject(user, 'event');
+		await expect(service.approve(user, 'event')).rejects.toBeInstanceOf(EventService.AccessDeniedError);
+		expect(events.update).not.toHaveBeenCalled();
+	});
+
+	test('a channel manager can undo their own action', async () => {
+		const { service, events, event, channels, channelService } = createFixture();
+		event.status = 'rejected';
+		event.approvedById = user.id;
+		event.channelId = 'channel';
+		channels.findOneBy.mockResolvedValue({ id: 'channel' } as never);
+		channelService.canEditChannel.mockResolvedValue(true);
+		await service.approve(user, 'event');
+		expect(events.update).toHaveBeenCalledWith('event', expect.objectContaining({ status: 'approved' }));
 	});
 });

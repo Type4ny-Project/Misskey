@@ -6,6 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 <template>
 <PageWithHeader :actions="headerActions" :tabs="[]">
 	<div v-if="event" :class="$style.root">
+		<MkInfo v-if="event.status === 'rejected'" warn :class="$style.notice">{{ i18n.ts._events.hiddenNotice }}</MkInfo>
 		<MkButton :class="$style.backButton" @click="router.push('/events')">
 			<i class="ti ti-arrow-left"></i>
 			{{ i18n.ts.goBack }}
@@ -23,7 +24,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 				<div :class="$style.heroSummary">
 					<div :class="$style.heroTop">
 						<span v-if="event.status !== 'approved'" :class="[$style.statusBadge, $style['status_' + event.status]]">
-							{{ i18n.ts._events[event.status] }}
+							{{ getEventStatusLabel(event.status) }}
 						</span>
 					</div>
 
@@ -112,11 +113,11 @@ SPDX-License-Identifier: AGPL-3.0-only
 			<MkButton primary @click="noteIt">
 				<i class="ti ti-pencil"></i> {{ i18n.ts._events.noteIt }}
 			</MkButton>
-			<MkButton v-if="canManagePendingEvent && event.status !== 'approved'" primary @click="approveEvent">
-				<i class="ti ti-check"></i> {{ i18n.ts._events.approve }}
+			<MkButton v-if="canPublish" primary @click="approveEvent">
+				<i class="ti ti-eye"></i> {{ i18n.ts._events.publish }}
 			</MkButton>
-			<MkButton v-if="canManagePendingEvent && event.status !== 'rejected'" danger @click="rejectEvent">
-				<i class="ti ti-x"></i> {{ i18n.ts._events.reject }}
+			<MkButton v-if="canManageEvent && event.status !== 'rejected'" danger @click="rejectEvent">
+				<i class="ti ti-eye-off"></i> {{ i18n.ts._events.hide }}
 			</MkButton>
 			<MkButton v-if="isOwner" @click="editEvent">
 				<i class="ti ti-edit"></i> {{ i18n.ts._events.editEvent }}
@@ -147,15 +148,18 @@ import { ref, computed, onMounted, toRef } from 'vue';
 import * as Misskey from 'misskey-js';
 import { url } from '@@/js/config.js';
 import MkButton from '@/components/MkButton.vue';
+import MkInfo from '@/components/MkInfo.vue';
 import MkAvatar from '@/components/global/MkAvatar.vue';
 import MkLoading from '@/components/global/MkLoading.vue';
 import MkResult from '@/components/global/MkResult.vue';
 import { misskeyApi } from '@/utility/misskey-api.js';
+import { getEventStatusLabel } from '@/utility/event-status.js';
 import { i18n } from '@/i18n.js';
 import { definePage } from '@/page.js';
 import { useRouter } from '@/router.js';
 import { $i, iAmModerator } from '@/i.js';
 import * as os from '@/os.js';
+import { copyToClipboard } from '@/utility/copy-to-clipboard.js';
 
 const props = defineProps<{
 	eventId: string;
@@ -166,7 +170,14 @@ const eventId = toRef(props, 'eventId');
 const event = ref<Misskey.entities.Event | null>(null);
 const loadError = ref<string | null>(null);
 const notFound = ref(false);
-const canManagePendingEvent = ref(false);
+const canManageEvent = ref(false);
+
+// 非公開にされたイベントは、モデレーターか非公開にした本人だけが戻せる
+const canPublish = computed(() => {
+	if (!$i || !event.value || !canManageEvent.value) return false;
+	if (event.value.status === 'pending') return true;
+	return event.value.status === 'rejected' && (iAmModerator || event.value.approvedById === $i.id);
+});
 
 const isOwner = computed(() => {
 	if (!$i || !event.value) return false;
@@ -202,26 +213,26 @@ const heroStyle = computed(() => ({
 }));
 
 async function updateManagePermission() {
-	if (!$i || event.value == null || event.value.status === 'approved') {
-		canManagePendingEvent.value = false;
+	if (!$i || event.value == null) {
+		canManageEvent.value = false;
 		return;
 	}
 
 	if (iAmModerator) {
-		canManagePendingEvent.value = true;
+		canManageEvent.value = true;
 		return;
 	}
 
 	if (event.value.channelId == null) {
-		canManagePendingEvent.value = false;
+		canManageEvent.value = false;
 		return;
 	}
 
 	try {
 		const channel = await misskeyApi('channels/show', { channelId: event.value.channelId });
-		canManagePendingEvent.value = channel.userId === $i.id || isChannelCollaborator(channel, $i.id);
+		canManageEvent.value = channel.userId === $i.id || isChannelCollaborator(channel, $i.id);
 	} catch {
-		canManagePendingEvent.value = false;
+		canManageEvent.value = false;
 	}
 }
 
@@ -260,18 +271,50 @@ async function deleteEvent() {
 }
 
 async function approveEvent() {
-	await misskeyApi('events/approve', { eventId: eventId.value });
-	os.alert({ type: 'success', text: i18n.ts._events.eventApproved });
+	await os.apiWithDialog('events/approve', { eventId: eventId.value });
 	await fetchEvent();
 }
 
 async function rejectEvent() {
-	await misskeyApi('events/reject', { eventId: eventId.value });
-	os.alert({ type: 'success', text: i18n.ts._events.eventRejected });
+	const { canceled } = await os.confirm({
+		type: 'warning',
+		text: i18n.ts._events.confirmHide,
+	});
+	if (canceled) return;
+
+	await os.apiWithDialog('events/reject', { eventId: eventId.value });
 	await fetchEvent();
 }
 
-const headerActions = computed(() => []);
+async function reportEvent() {
+	if (event.value == null) return;
+	const { dispose } = await os.popupAsyncWithDialog(import('@/components/MkEventReportWindow.vue').then(x => x.default), {
+		event: event.value,
+	}, {
+		closed: () => dispose(),
+	});
+}
+
+function showMenu(ev: PointerEvent) {
+	os.popupMenu([{
+		icon: 'ti ti-link',
+		text: i18n.ts.copyLink,
+		action: () => { copyToClipboard(`${url}/events/${eventId.value}`); },
+	}, ...($i && !isOwner.value ? [{
+		type: 'divider' as const,
+	}, {
+		icon: 'ti ti-exclamation-circle',
+		text: i18n.ts._events.reportEvent,
+		danger: true,
+		action: () => { reportEvent(); },
+	}] : [])], ev.currentTarget ?? ev.target);
+}
+
+const headerActions = computed(() => event.value == null ? [] : [{
+	icon: 'ti ti-dots',
+	text: i18n.ts.menu,
+	handler: showMenu,
+}]);
 
 onMounted(() => {
 	fetchEvent();
@@ -292,6 +335,10 @@ definePage(computed(() => ({
 
 .loading {
 	padding: 32px;
+}
+
+.notice {
+	margin-bottom: 16px;
 }
 
 .backButton {

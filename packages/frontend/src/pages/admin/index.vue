@@ -173,7 +173,7 @@ const menuDef = computed<SuperMenuDef[]>(() => [{
 		active: currentPage.value?.route.name === 'ads',
 	}, {
 		icon: 'ti ti-calendar-event',
-		text: i18n.ts._events.approvalQueue,
+		text: i18n.ts._events.eventManagement,
 		to: '/admin/events',
 		active: currentPage.value?.route.name === 'events',
 	}, {

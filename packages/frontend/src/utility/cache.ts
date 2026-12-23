@@ -29,6 +29,8 @@ export class Cache<T> {
 	private persistOptions: PersistOptions<T> | null;
 	// set/deleteのたびに進める。保存内容の復元を待っている間に更新や破棄があったとき、古い内容で上書きしないために使う
 	private revision = 0;
+	// 実行中の取得。同じ内容を同時に求められたら、通信を増やさずにこれを共有する
+	private pending: { revision: number; promise: Promise<T> } | null = null;
 
 	constructor(lifetime: Cache<never>['lifetime'], fetcher: () => Promise<T>, persist?: PersistOptions<T>) {
 		this.lifetime = lifetime;
@@ -116,16 +118,36 @@ export class Cache<T> {
 			return cachedValue;
 		}
 
+		// 取得を始めた後に更新や破棄があったなら、その結果は古いので共有しない
+		if (this.pending != null && this.pending.revision === this.revision) {
+			return this.pending.promise;
+		}
+
+		const pending = { revision: this.revision, promise: this.load() };
+		this.pending = pending;
+		try {
+			return await pending.promise;
+		} finally {
+			if (this.pending === pending) this.pending = null;
+		}
+	}
+
+	private async load(): Promise<T> {
+		const revision = this.revision;
+
 		if (this.persistOptions != null) {
 			const restoredValue = await this.restore();
 			if (restoredValue !== undefined) {
 				// Cache HIT (保存領域から復元)
 				return restoredValue;
 			}
+			if (revision !== this.revision) return this.fetch();
 		}
 
 		// Cache MISS
 		const value = await this.fetcher();
+		// 待っている間に更新や破棄があった場合は、古い結果でキャッシュを埋めずに取り直す
+		if (revision !== this.revision) return this.fetch();
 		this.set(value);
 		return value;
 	}

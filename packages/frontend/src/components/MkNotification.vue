@@ -11,6 +11,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		<div v-else-if="notification.type === 'reaction:grouped' && notification.note.reactionAcceptance === 'likeOnly'" :class="[$style.icon, $style.icon_reactionGroupHeart]"><i class="ti ti-heart" style="line-height: 1;"></i></div>
 		<div v-else-if="notification.type === 'reaction:grouped'" :class="[$style.icon, $style.icon_reactionGroup]"><i class="ti ti-plus" style="line-height: 1;"></i></div>
 		<div v-else-if="notification.type === 'renote:grouped'" :class="[$style.icon, $style.icon_renoteGroup]"><i class="ti ti-repeat" style="line-height: 1;"></i></div>
+		<MkAvatar v-else-if="notification.type === 'event'" :class="$style.icon" :user="notification.event.createdBy" link preview/>
 		<MkAvatar v-else-if="'user' in notification" :class="$style.icon" :user="notification.user" link preview/>
 		<img v-else-if="'icon' in notification && notification.icon != null" :class="[$style.icon, $style.icon_app]" :src="notification.icon" alt=""/>
 		<div
@@ -27,6 +28,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 				[$style.t_scheduledNotePostFailed]: notification.type === 'scheduledNotePostFailed',
 				[$style.t_achievementEarned]: notification.type === 'achievementEarned',
 				[$style.t_loginBonus]: notification.type === 'loginBonus' || notification.type === 'pointReceived',
+				[$style.t_event]: notification.type === 'event',
 				[$style.t_exportCompleted]: notification.type === 'exportCompleted',
 				[$style.t_login]: notification.type === 'login',
 				[$style.t_createToken]: notification.type === 'createToken',
@@ -46,6 +48,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 			<i v-else-if="notification.type === 'scheduledNotePostFailed'" class="ti ti-alert-triangle"></i>
 			<i v-else-if="notification.type === 'achievementEarned'" class="ti ti-medal"></i>
 			<i v-else-if="notification.type === 'loginBonus' || notification.type === 'pointReceived'" class="ti ti-gift"></i>
+			<i v-else-if="notification.type === 'event'" :class="notification.reason === 'cancelled' ? 'ti ti-calendar-off' : 'ti ti-calendar-event'"></i>
 			<i v-else-if="notification.type === 'exportCompleted'" class="ti ti-archive"></i>
 			<i v-else-if="notification.type === 'login'" class="ti ti-login-2"></i>
 			<i v-else-if="notification.type === 'createToken'" class="ti ti-key"></i>
@@ -73,6 +76,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 			<span v-else-if="notification.type === 'chatRoomInvitationReceived'">{{ i18n.ts._notification.chatRoomInvitationReceived }}</span>
 			<span v-else-if="notification.type === 'achievementEarned'">{{ i18n.ts._notification.achievementEarned }}</span>
 			<span v-else-if="notification.type === 'loginBonus'">{{ i18n.ts._notification.loginBonus }}</span>
+			<span v-else-if="notification.type === 'event'">{{ i18n.ts._notification._event[notification.reason] }}</span>
 			<span v-else-if="notification.type === 'login'">{{ i18n.ts._notification.login }}</span>
 			<span v-else-if="notification.type === 'createToken'">{{ i18n.ts._notification.createToken }}</span>
 			<span v-else-if="notification.type === 'test'">{{ i18n.ts._notification.testNotification }}</span>
@@ -132,6 +136,10 @@ SPDX-License-Identifier: AGPL-3.0-only
 			<div v-else-if="notification.type === 'loginBonus'" :class="$style.text">
 				+{{ notification.points }} {{ instance.pointName ?? i18n.ts.point }}
 			</div>
+			<MkA v-else-if="notification.type === 'event'" :class="$style.event" :to="`/events/${notification.event.id}`">
+				<b>{{ notification.event.title }}</b>
+				<div>{{ formatEventPeriod(notification.event) }}</div>
+			</MkA>
 			<MkA v-else-if="notification.type === 'exportCompleted'" :class="$style.text" :to="`/my/drive/file/${notification.fileId}`">
 				{{ i18n.ts.showFile }}
 			</MkA>
@@ -196,6 +204,7 @@ import { i18n } from '@/i18n.js';
 import { misskeyApi } from '@/utility/misskey-api.js';
 import { ensureSignin } from '@/i.js';
 import { instance } from '@/instance.js';
+import { formatEventPeriod } from '@/utility/event-date.js';
 import { checkWordMute } from '@/utility/check-word-mute.js';
 
 const $i = ensureSignin();
@@ -399,6 +408,11 @@ function getActualReactedUsersCount(notification: Misskey.entities.Notification)
 	pointer-events: none;
 }
 
+.t_event {
+	background: var(--MI_THEME-accent);
+	pointer-events: none;
+}
+
 .t_roleAssigned {
 	background: var(--eventOther);
 	pointer-events: none;
@@ -451,6 +465,10 @@ function getActualReactedUsersCount(notification: Misskey.entities.Notification)
 	display: flex;
 	width: 100%;
 	overflow: clip;
+}
+
+.event {
+	display: block;
 }
 
 .quote {

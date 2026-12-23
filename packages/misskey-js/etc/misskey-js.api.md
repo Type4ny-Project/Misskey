@@ -2419,13 +2419,23 @@ declare namespace entities {
         EndpointsResponse,
         EventsApproveRequest,
         EventsApproveResponse,
+        EventsCancelRequest,
+        EventsCancelResponse,
         EventsCreateRequest,
         EventsCreateResponse,
         EventsDeleteRequest,
+        EventsJoinRequest,
+        EventsJoinResponse,
+        EventsLeaveRequest,
+        EventsLeaveResponse,
         EventsListRequest,
         EventsListResponse,
+        EventsMyScheduleRequest,
+        EventsMyScheduleResponse,
         EventsMySubmissionsRequest,
         EventsMySubmissionsResponse,
+        EventsParticipantsRequest,
+        EventsParticipantsResponse,
         EventsPendingRequest,
         EventsPendingResponse,
         EventsRejectRequest,
@@ -2433,6 +2443,10 @@ declare namespace entities {
         EventsRelevantRequest,
         EventsRelevantResponse,
         EventsReportRequest,
+        EventsResumeRequest,
+        EventsResumeResponse,
+        EventsSetReminderRequest,
+        EventsSetReminderResponse,
         EventsShowRequest,
         EventsShowResponse,
         EventsUpdateRequest,
@@ -2882,6 +2896,12 @@ type EventsApproveRequest = operations['events___approve']['requestBody']['conte
 type EventsApproveResponse = operations['events___approve']['responses']['200']['content']['application/json'];
 
 // @public (undocumented)
+type EventsCancelRequest = operations['events___cancel']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type EventsCancelResponse = operations['events___cancel']['responses']['200']['content']['application/json'];
+
+// @public (undocumented)
 type EventsCreateRequest = operations['events___create']['requestBody']['content']['application/json'];
 
 // @public (undocumented)
@@ -2891,16 +2911,40 @@ type EventsCreateResponse = operations['events___create']['responses']['200']['c
 type EventsDeleteRequest = operations['events___delete']['requestBody']['content']['application/json'];
 
 // @public (undocumented)
+type EventsJoinRequest = operations['events___join']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type EventsJoinResponse = operations['events___join']['responses']['200']['content']['application/json'];
+
+// @public (undocumented)
+type EventsLeaveRequest = operations['events___leave']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type EventsLeaveResponse = operations['events___leave']['responses']['200']['content']['application/json'];
+
+// @public (undocumented)
 type EventsListRequest = operations['events___list']['requestBody']['content']['application/json'];
 
 // @public (undocumented)
 type EventsListResponse = operations['events___list']['responses']['200']['content']['application/json'];
 
 // @public (undocumented)
+type EventsMyScheduleRequest = operations['events___my-schedule']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type EventsMyScheduleResponse = operations['events___my-schedule']['responses']['200']['content']['application/json'];
+
+// @public (undocumented)
 type EventsMySubmissionsRequest = operations['events___my-submissions']['requestBody']['content']['application/json'];
 
 // @public (undocumented)
 type EventsMySubmissionsResponse = operations['events___my-submissions']['responses']['200']['content']['application/json'];
+
+// @public (undocumented)
+type EventsParticipantsRequest = operations['events___participants']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type EventsParticipantsResponse = operations['events___participants']['responses']['200']['content']['application/json'];
 
 // @public (undocumented)
 type EventsPendingRequest = operations['events___pending']['requestBody']['content']['application/json'];
@@ -2922,6 +2966,18 @@ type EventsRelevantResponse = operations['events___relevant']['responses']['200'
 
 // @public (undocumented)
 type EventsReportRequest = operations['events___report']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type EventsResumeRequest = operations['events___resume']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type EventsResumeResponse = operations['events___resume']['responses']['200']['content']['application/json'];
+
+// @public (undocumented)
+type EventsSetReminderRequest = operations['events___set-reminder']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
+type EventsSetReminderResponse = operations['events___set-reminder']['responses']['200']['content']['application/json'];
 
 // @public (undocumented)
 type EventsShowRequest = operations['events___show']['requestBody']['content']['application/json'];
@@ -3845,7 +3901,7 @@ type Notification_2 = components['schemas']['Notification'];
 type NotificationsCreateRequest = operations['notifications___create']['requestBody']['content']['application/json'];
 
 // @public (undocumented)
-export const notificationTypes: readonly ["note", "follow", "mention", "reply", "renote", "quote", "reaction", "pollEnded", "scheduledNotePosted", "scheduledNotePostFailed", "receiveFollowRequest", "followRequestAccepted", "app", "roleAssigned", "chatRoomInvitationReceived", "achievementEarned", "exportCompleted", "test", "login", "createToken", "pointReceived"];
+export const notificationTypes: readonly ["note", "follow", "mention", "reply", "renote", "quote", "reaction", "pollEnded", "scheduledNotePosted", "scheduledNotePostFailed", "receiveFollowRequest", "followRequestAccepted", "app", "roleAssigned", "chatRoomInvitationReceived", "achievementEarned", "exportCompleted", "test", "login", "createToken", "pointReceived", "event"];
 
 // @public (undocumented)
 export function nyaize(text: string): string;

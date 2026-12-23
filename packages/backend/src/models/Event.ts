@@ -7,6 +7,7 @@ import { PrimaryColumn, Entity, Index, JoinColumn, Column, ManyToOne } from 'typ
 import { id } from './util/id.js';
 import { MiUser } from './User.js';
 import { MiChannel } from './Channel.js';
+import { MiDriveFile } from './DriveFile.js';
 
 @Entity('event')
 export class MiEvent {
@@ -30,6 +31,25 @@ export class MiEvent {
 		comment: 'The end time of the Event.',
 	})
 	public endAt: Date | null;
+
+	@Column('boolean', {
+		default: false,
+		comment: 'Whether the Event lasts all day.',
+	})
+	public isAllDay: boolean;
+
+	@Column('boolean', {
+		default: false,
+		comment: 'Whether the Event is held online.',
+	})
+	public isOnline: boolean;
+
+	@Column('varchar', {
+		length: 256,
+		nullable: true,
+		comment: 'Where the Event is held.',
+	})
+	public place: string | null;
 
 	@Column('varchar', {
 		length: 2048,
@@ -59,6 +79,37 @@ export class MiEvent {
 		comment: 'Tags for the Event.',
 	})
 	public tags: string[];
+
+	@Column({
+		...id(),
+		nullable: true,
+		comment: 'The ID of the image DriveFile.',
+	})
+	public imageId: MiDriveFile['id'] | null;
+
+	@ManyToOne(() => MiDriveFile, {
+		onDelete: 'SET NULL',
+	})
+	@JoinColumn()
+	public image: MiDriveFile | null;
+
+	@Column('integer', {
+		nullable: true,
+		comment: 'The maximum number of participants.',
+	})
+	public capacity: number | null;
+
+	@Column('boolean', {
+		default: false,
+		comment: 'Whether the Event has been cancelled by the host.',
+	})
+	public isCancelled: boolean;
+
+	@Column('boolean', {
+		default: true,
+		comment: 'Whether the Event is shown in the event list of the server.',
+	})
+	public isListed: boolean;
 
 	@Index()
 	@Column({

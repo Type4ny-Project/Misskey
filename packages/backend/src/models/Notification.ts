@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { userExportableEntities } from '@/types.js';
+import { eventNotificationReasons, userExportableEntities } from '@/types.js';
 import { MiUser } from './User.js';
 import { MiNote } from './Note.js';
 import { MiAccessToken } from './AccessToken.js';
 import { MiRole } from './Role.js';
 import { MiDriveFile } from './DriveFile.js';
 import { MiNoteDraft } from './NoteDraft.js';
+import { MiEvent } from './Event.js';
 
 // misskey-js の notificationTypes と同期すべし
 export type MiNotification = {
@@ -148,6 +149,12 @@ export type MiNotification = {
 	createdAt: string;
 	notifierId: MiUser['id'];
 	points: number;
+} | {
+	type: 'event';
+	id: string;
+	createdAt: string;
+	eventId: MiEvent['id'];
+	reason: typeof eventNotificationReasons[number];
 } | {
 	type: 'loginBonus';
 	id: string;

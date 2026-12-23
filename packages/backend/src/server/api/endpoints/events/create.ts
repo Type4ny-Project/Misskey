@@ -35,6 +35,11 @@ export const meta = {
 			code: 'TOO_MANY_EVENTS',
 			id: 'a3c7d6e1-8b2f-4d5e-9a1c-3f7e8b2d4a6c',
 		},
+		noSuchImage: {
+			message: 'No such image, or the image is marked as sensitive.',
+			code: 'NO_SUCH_IMAGE',
+			id: '52f05b65-8bab-4306-b171-e4da3eb36c9c',
+		},
 		noSuchChannel: {
 			message: 'No such channel.',
 			code: 'NO_SUCH_CHANNEL',
@@ -54,6 +59,12 @@ export const paramDef = {
 		color: { type: 'string', nullable: true, pattern: '^#[0-9a-fA-F]{6}$' },
 		tags: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 64 }, maxItems: 16, uniqueItems: true },
 		channelId: { type: 'string', format: 'misskey:id', nullable: true },
+		isAllDay: { type: 'boolean' },
+		isOnline: { type: 'boolean' },
+		place: { type: 'string', nullable: true, maxLength: 256 },
+		imageId: { type: 'string', format: 'misskey:id', nullable: true },
+		capacity: { type: 'integer', nullable: true, minimum: 1, maximum: 100000 },
+		isListed: { type: 'boolean' },
 	},
 	required: ['title', 'startAt'],
 } as const;
@@ -76,6 +87,12 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 					color: ps.color ?? null,
 					tags: ps.tags ?? [],
 					channelId: ps.channelId ?? null,
+					isAllDay: ps.isAllDay,
+					isOnline: ps.isOnline,
+					place: ps.place,
+					imageId: ps.imageId,
+					capacity: ps.capacity,
+					isListed: ps.isListed,
 				});
 				return await this.eventEntityService.pack(event, me);
 			} catch (e) {
@@ -84,6 +101,9 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				}
 				if (e instanceof EventService.TooManyEventsError) {
 					throw new ApiError(meta.errors.tooManyEvents);
+				}
+				if (e instanceof EventService.NoSuchImageError) {
+					throw new ApiError(meta.errors.noSuchImage);
 				}
 				if (e instanceof EventService.NoSuchChannelError) {
 					throw new ApiError(meta.errors.noSuchChannel);

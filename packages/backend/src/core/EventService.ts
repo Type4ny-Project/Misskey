@@ -6,11 +6,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { IsNull, MoreThanOrEqual } from 'typeorm';
 import { DI } from '@/di-symbols.js';
-import type { EventsRepository, ChannelsRepository } from '@/models/_.js';
+import type { EventsRepository, ChannelsRepository, DriveFilesRepository } from '@/models/_.js';
 import type { MiEvent } from '@/models/Event.js';
 import type { MiLocalUser, MiUser } from '@/models/User.js';
 import { bindThis } from '@/decorators.js';
 import { ChannelService } from '@/core/ChannelService.js';
+import { EventParticipationService } from '@/core/EventParticipationService.js';
 import { IdService } from '@/core/IdService.js';
 import { ModerationLogService } from '@/core/ModerationLogService.js';
 import { RoleService } from '@/core/RoleService.js';
@@ -19,6 +20,7 @@ import { RoleService } from '@/core/RoleService.js';
 export class EventService {
 	public static NoSuchEventError = class extends Error {};
 	public static NoSuchChannelError = class extends Error {};
+	public static NoSuchImageError = class extends Error {};
 	public static AccessDeniedError = class extends Error {};
 	public static TooManyEventsError = class extends Error {};
 	public static InvalidEventTimeRangeError = class extends Error {};
@@ -30,7 +32,11 @@ export class EventService {
 		@Inject(DI.channelsRepository)
 		private channelsRepository: ChannelsRepository,
 
+		@Inject(DI.driveFilesRepository)
+		private driveFilesRepository: DriveFilesRepository,
+
 		private channelService: ChannelService,
+		private eventParticipationService: EventParticipationService,
 		private idService: IdService,
 		private roleService: RoleService,
 		private moderationLogService: ModerationLogService,
@@ -91,6 +97,12 @@ export class EventService {
 		color?: string | null;
 		tags?: string[];
 		channelId?: string | null;
+		isAllDay?: boolean;
+		isOnline?: boolean;
+		place?: string | null;
+		imageId?: string | null;
+		capacity?: number | null;
+		isListed?: boolean;
 	}): Promise<MiEvent> {
 		if (params.endAt != null && params.endAt < params.startAt) {
 			throw new EventService.InvalidEventTimeRangeError();
@@ -116,6 +128,10 @@ export class EventService {
 			}
 		}
 
+		if (params.imageId != null) {
+			await this.assertUsableImage(params.imageId, params.user);
+		}
+
 		const event = await this.eventsRepository.insertOne({
 			id: this.idService.gen(),
 			title: params.title,
@@ -128,9 +144,20 @@ export class EventService {
 			createdById: params.user.id,
 			status: 'approved',
 			channelId: params.channelId ?? null,
+			isAllDay: params.isAllDay ?? false,
+			isOnline: params.isOnline ?? false,
+			place: params.place ?? null,
+			imageId: params.imageId ?? null,
+			capacity: params.capacity ?? null,
+			isListed: params.isListed ?? true,
 			createdAt: now,
 			updatedAt: now,
 		});
+
+		// 主催者は最初の参加者になる。過去の予定を記録として作ったときは参加者を付けない
+		if (!this.eventParticipationService.isEnded(event, now)) {
+			await this.eventParticipationService.join(event, params.user, 'going');
+		}
 
 		return event;
 	}
@@ -145,6 +172,12 @@ export class EventService {
 		color?: string | null;
 		tags?: string[];
 		channelId?: string | null;
+		isAllDay?: boolean;
+		isOnline?: boolean;
+		place?: string | null;
+		imageId?: string | null;
+		capacity?: number | null;
+		isListed?: boolean;
 	}): Promise<MiEvent> {
 		const event = await this.eventsRepository.findOneBy({ id: eventId });
 		if (!event) {
@@ -171,6 +204,10 @@ export class EventService {
 			}
 		}
 
+		if (params.imageId != null && params.imageId !== event.imageId) {
+			await this.assertUsableImage(params.imageId, me);
+		}
+
 		const set: Partial<MiEvent> = {
 			updatedAt: new Date(),
 		};
@@ -184,8 +221,67 @@ export class EventService {
 		if (params.tags !== undefined) set.tags = params.tags;
 		if (params.channelId !== undefined) set.channelId = params.channelId;
 
+		if (params.isAllDay !== undefined) set.isAllDay = params.isAllDay;
+		if (params.isOnline !== undefined) set.isOnline = params.isOnline;
+		if (params.place !== undefined) set.place = params.place;
+		if (params.imageId !== undefined) set.imageId = params.imageId;
+		if (params.capacity !== undefined) set.capacity = params.capacity;
+		if (params.isListed !== undefined) set.isListed = params.isListed;
+
 		await this.eventsRepository.update(eventId, set);
+		const updated = await this.eventsRepository.findOneByOrFail({ id: eventId });
+
+		const isRescheduled = updated.startAt.getTime() !== event.startAt.getTime()
+			|| updated.endAt?.getTime() !== event.endAt?.getTime()
+			|| updated.isAllDay !== event.isAllDay;
+		if (isRescheduled) {
+			await this.eventParticipationService.reschedule(updated);
+			if (updated.status === 'approved' && !updated.isCancelled && !this.eventParticipationService.isEnded(updated)) {
+				await this.eventParticipationService.notifyParticipants(eventId, 'rescheduled', me.id);
+			}
+		}
+
+		return updated;
+	}
+
+	/** イベントを中止する、または中止を取り消す。どちらも主催者だけができる。 */
+	@bindThis
+	public async setCancelled(me: MiLocalUser, eventId: MiEvent['id'], isCancelled: boolean): Promise<MiEvent> {
+		const event = await this.eventsRepository.findOneBy({ id: eventId });
+		if (event == null) {
+			throw new EventService.NoSuchEventError();
+		}
+		if (event.createdById !== me.id) {
+			throw new EventService.AccessDeniedError();
+		}
+
+		const { affected } = await this.eventsRepository.update({ id: eventId, isCancelled: !isCancelled }, {
+			isCancelled,
+			updatedAt: new Date(),
+		});
+		if (affected !== 0 && event.status === 'approved' && !this.eventParticipationService.isEnded(event)) {
+			await this.eventParticipationService.notifyParticipants(eventId, isCancelled ? 'cancelled' : 'resumed', me.id);
+		}
+
 		return await this.eventsRepository.findOneByOrFail({ id: eventId });
+	}
+
+	/** 閲覧できるイベントを取得する。閲覧できない場合は、存在しない場合と区別しない。 */
+	@bindThis
+	public async getVisibleEvent(eventId: MiEvent['id'], me: Pick<MiUser, 'id'> | null): Promise<MiEvent> {
+		const event = await this.eventsRepository.findOneBy({ id: eventId });
+		if (event == null || !(await this.canViewEvent(event, me))) {
+			throw new EventService.NoSuchEventError();
+		}
+		return event;
+	}
+
+	@bindThis
+	private async assertUsableImage(fileId: string, user: MiLocalUser): Promise<void> {
+		const file = await this.driveFilesRepository.findOneBy({ id: fileId, userId: user.id });
+		if (file == null || file.isSensitive || !file.type.startsWith('image/')) {
+			throw new EventService.NoSuchImageError();
+		}
 	}
 
 	@bindThis

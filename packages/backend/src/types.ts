@@ -23,6 +23,7 @@
  * login - ログイン
  * createToken - トークン作成
  * app - アプリ通知
+ * event - 参加予定または興味ありにしたイベントの開催が近い・変更された
  * test - テスト通知（サーバー側）
  */
 export const notificationTypes = [
@@ -45,6 +46,7 @@ export const notificationTypes = [
 	'login',
 	'createToken',
 	'pointReceived',
+	'event',
 	'app',
 	'test',
 	'loginBonus',
@@ -55,6 +57,24 @@ export const groupedNotificationTypes = [
 	'reaction:grouped',
 	'renote:grouped',
 ] as const;
+
+/**
+ * reminder - 開催が近い
+ * rescheduled - 日時が変わった
+ * cancelled - 中止になった
+ * resumed - 中止が取り消された
+ */
+export const eventNotificationReasons = ['reminder', 'rescheduled', 'cancelled', 'resumed'] as const;
+
+export const eventParticipationStatuses = ['going', 'interested'] as const;
+
+/**
+ * none - 知らせない
+ * start - 開始時
+ * hour - 1時間前
+ * both - 前日と1時間前
+ */
+export const eventReminders = ['none', 'start', 'hour', 'both'] as const;
 
 export const obsoleteNotificationTypes = ['pollVote', 'groupInvited'] as const;
 

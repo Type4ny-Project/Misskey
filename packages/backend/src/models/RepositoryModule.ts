@@ -93,6 +93,7 @@ import {
 	MiChatApproval,
 	MiInboxRule,
 	MiEvent,
+	MiEventParticipation,
 } from './_.js';
 import type { Provider } from '@nestjs/common';
 import type { DataSource } from 'typeorm';
@@ -601,6 +602,12 @@ const $reversiGamesRepository: Provider = {
 	inject: [DI.db],
 };
 
+const $eventParticipationsRepository: Provider = {
+	provide: DI.eventParticipationsRepository,
+	useFactory: (db: DataSource) => db.getRepository(MiEventParticipation).extend(miRepository as MiRepository<MiEventParticipation>),
+	inject: [DI.db],
+};
+
 const $eventsRepository: Provider = {
 	provide: DI.eventsRepository,
 	useFactory: (db: DataSource) => db.getRepository(MiEvent).extend(miRepository as MiRepository<MiEvent>),
@@ -695,6 +702,7 @@ const $eventsRepository: Provider = {
 		$bubbleGameRecordsRepository,
 		$reversiGamesRepository,
 		$eventsRepository,
+		$eventParticipationsRepository,
 	],
 	exports: [
 		$inboxRuleRepository,
@@ -782,6 +790,7 @@ const $eventsRepository: Provider = {
 		$bubbleGameRecordsRepository,
 		$reversiGamesRepository,
 		$eventsRepository,
+		$eventParticipationsRepository,
 	],
 })
 export class RepositoryModule {

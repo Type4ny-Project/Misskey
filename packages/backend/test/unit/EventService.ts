@@ -7,11 +7,12 @@ import { describe, expect, test } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 import { EventService } from '@/core/EventService.js';
 import type { EventEntityService } from '@/core/entities/EventEntityService.js';
+import type { EventParticipationService } from '@/core/EventParticipationService.js';
 import type { ChannelService } from '@/core/ChannelService.js';
 import type { IdService } from '@/core/IdService.js';
 import type { ModerationLogService } from '@/core/ModerationLogService.js';
 import { DEFAULT_POLICIES, type RoleService } from '@/core/RoleService.js';
-import type { EventsRepository, ChannelsRepository, MiEvent } from '@/models/_.js';
+import type { EventsRepository, ChannelsRepository, DriveFilesRepository, MiEvent } from '@/models/_.js';
 import type { MiLocalUser } from '@/models/User.js';
 import CreateEvent from '@/server/api/endpoints/events/create.js';
 import UpdateEvent from '@/server/api/endpoints/events/update.js';
@@ -26,18 +27,21 @@ function createFixture() {
 	const ids = mock<IdService>();
 	const channels = mock<ChannelsRepository>();
 	const channelService = mock<ChannelService>();
+	const driveFiles = mock<DriveFilesRepository>();
+	const participation = mock<EventParticipationService>();
 	const moderationLog = mock<ModerationLogService>();
 	const entity = mock<EventEntityService>();
 	const event = { id: 'event', createdById: user.id, startAt, endAt } as MiEvent;
 	events.findOneBy.mockResolvedValue(event);
 	events.findOneByOrFail.mockResolvedValue(event);
 	events.countBy.mockResolvedValue(0);
+	events.insertOne.mockResolvedValue(event);
 	events.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] });
 	roles.isModerator.mockResolvedValue(false);
 	roles.getUserPolicies.mockResolvedValue({ ...DEFAULT_POLICIES });
 	ids.gen.mockReturnValue('event');
-	const service = new EventService(events, channels, channelService, ids, roles, moderationLog);
-	return { events, service, entity, roles, event, channels, channelService, moderationLog };
+	const service = new EventService(events, channels, driveFiles, channelService, participation, ids, roles, moderationLog);
+	return { events, service, entity, roles, event, channels, channelService, moderationLog, driveFiles, participation };
 }
 
 describe('Event time range validation', () => {
@@ -160,5 +164,46 @@ describe('Event publication and moderation', () => {
 		channelService.canEditChannel.mockResolvedValue(true);
 		events.update.mockResolvedValue({ affected: 0, raw: [], generatedMaps: [] });
 		await expect(service.reject(user, 'event')).rejects.toBeInstanceOf(EventService.AccessDeniedError);
+	});
+});
+
+describe('Event participation side effects', () => {
+	test('notifies participants only when the schedule actually changes', async () => {
+		const { service, events, event, participation } = createFixture();
+		event.status = 'approved';
+		await service.update(user, 'event', { title: 'Updated', startAt: new Date(startAt), endAt: new Date(endAt) });
+		expect(participation.reschedule).not.toHaveBeenCalled();
+		expect(participation.notifyParticipants).not.toHaveBeenCalled();
+
+		events.findOneByOrFail.mockResolvedValue({ ...event, startAt: new Date(startAt.getTime() - 1000) });
+		await service.update(user, 'event', { startAt: new Date(startAt.getTime() - 1000) });
+		expect(participation.reschedule).toHaveBeenCalledTimes(1);
+		expect(participation.notifyParticipants).toHaveBeenCalledWith('event', 'rescheduled', user.id);
+	});
+
+	test('only the host can cancel, and moderators cannot', async () => {
+		const { service, events, roles } = createFixture();
+		roles.isModerator.mockResolvedValue(true);
+		await expect(service.setCancelled({ id: 'moderator' } as MiLocalUser, 'event', true)).rejects.toBeInstanceOf(EventService.AccessDeniedError);
+		expect(events.update).not.toHaveBeenCalled();
+	});
+
+	test('does not notify again when the event is already cancelled', async () => {
+		const { service, events, event, participation } = createFixture();
+		event.status = 'approved';
+		await service.setCancelled(user, 'event', true);
+		expect(participation.notifyParticipants).toHaveBeenCalledWith('event', 'cancelled', user.id);
+
+		participation.notifyParticipants.mockClear();
+		events.update.mockResolvedValue({ affected: 0, raw: [], generatedMaps: [] });
+		await service.setCancelled(user, 'event', true);
+		expect(participation.notifyParticipants).not.toHaveBeenCalled();
+	});
+
+	test('rejects an image that the user does not own', async () => {
+		const { service, events, driveFiles } = createFixture();
+		driveFiles.findOneBy.mockResolvedValue(null);
+		await expect(service.create({ user, title: 'Event', startAt, imageId: 'file' })).rejects.toBeInstanceOf(EventService.NoSuchImageError);
+		expect(events.insertOne).not.toHaveBeenCalled();
 	});
 });

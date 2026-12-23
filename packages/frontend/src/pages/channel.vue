@@ -25,6 +25,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 				</div>
 			</div>
 
+			<XNextEvent :channelId="channel.id"/>
+
 			<MkFoldableSection>
 				<template #header><i class="ti ti-pin ti-fw" style="margin-right: 0.5em;"></i>{{ i18n.ts.pinnedNotes }}</template>
 				<div v-if="channel.pinnedNotes && channel.pinnedNotes.length > 0" class="_gaps">
@@ -34,6 +36,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 		</div>
 		<div v-if="channel && tab === 'timeline'" class="_gaps">
 			<MkInfo v-if="channel.isArchived" warn>{{ i18n.ts.thisChannelArchived }}</MkInfo>
+
+			<XNextEvent :channelId="channel.id"/>
 
 			<!-- スマホ・タブレットの場合、キーボードが表示されると投稿が見づらくなるので、デスクトップ場合のみ自動でフォーカスを当てる -->
 			<MkPostForm v-if="$i && prefer.r.showFixedPostFormInChannel.value" :channel="channel" class="post-form _panel" fixed :autofocus="deviceKind === 'desktop'"/>
@@ -58,17 +62,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 			</div>
 		</div>
 		<div v-else-if="tab === 'events'" class="_gaps">
-			<div :class="$style.eventsContainer">
-				<MkEventCalendar
-					v-model:selectedDate="selectedEventDate"
-					:events="channelCalendarEvents"
-					:allowCreate="!!$i"
-					:defaultChannelId="channelId"
-					:defaultChannelName="channel?.name ?? null"
-					@rangeChange="onChannelRangeChange"
-					@eventCreated="refreshManagedChannelEvents"
-				/>
-			</div>
+			<XEvents :key="channelId" :channelId="channelId"/>
 		</div>
 		<div v-else-if="tab === 'manage' && canManageChannelEvents" class="_gaps">
 			<div :class="$style.managePanel">
@@ -186,7 +180,6 @@ import { prefer } from '@/preferences.js';
 import MkNote from '@/components/MkNote.vue';
 import MkInfo from '@/components/MkInfo.vue';
 import MkFoldableSection from '@/components/MkFoldableSection.vue';
-import MkEventCalendar from '@/components/MkEventCalendar.vue';
 import MkLoading from '@/components/global/MkLoading.vue';
 import { isSupportShare } from '@/utility/navigator.js';
 import { copyToClipboard } from '@/utility/copy-to-clipboard.js';
@@ -195,6 +188,8 @@ import { miLocalStorage } from '@/local-storage.js';
 import { useRouter } from '@/router.js';
 import { Paginator } from '@/utility/paginator.js';
 import ChannelFollowRequests from '@/pages/channel.follow-requests.vue';
+import XEvents from '@/pages/channel.events.vue';
+import XNextEvent from '@/pages/channel.next-event.vue';
 import ChannelFollowers from '@/pages/channel.followers.vue';
 
 const router = useRouter();
@@ -272,10 +267,6 @@ useInterval(refreshPendingFollowRequests, 30000, {
 });
 
 watch(tab, (newTab) => {
-	if ((newTab === 'events' || newTab === 'manage') && channelEvents.value.length === 0) {
-		fetchChannelEvents();
-	}
-
 	if (newTab === 'manage' && canManageChannelEvents.value) {
 		fetchManagedChannelEvents();
 	}
@@ -437,41 +428,15 @@ async function refreshPendingFollowRequests(): Promise<void> {
 }
 
 // Channel events
-const selectedEventDate = ref<string | null>(null);
-const channelEvents = ref<Misskey.entities.Event[]>([]);
 const managedChannelEvents = ref<Misskey.entities.Event[]>([]);
 const channelManageLoading = ref(false);
 const channelManageStatus = ref<ChannelManageStatus>('all');
-const channelRangeStart = ref<number>(0);
-const channelRangeEnd = ref<number>(0);
 
 watch(channelManageStatus, () => {
 	if (tab.value === 'manage' && canManageChannelEvents.value) {
 		fetchManagedChannelEvents();
 	}
 });
-
-function onChannelRangeChange(range: { startAt: number; endAt: number; view: 'month' | 'week' | 'schedule' }) {
-	channelRangeStart.value = range.startAt;
-	channelRangeEnd.value = range.endAt;
-	fetchChannelEvents();
-}
-
-async function fetchChannelEvents() {
-	if (channelRangeStart.value === 0 || channelRangeEnd.value === 0) return;
-
-	try {
-		const res = await misskeyApi('events/list', {
-			limit: 100,
-			sinceDate: channelRangeStart.value,
-			untilDate: channelRangeEnd.value,
-			channelId: props.channelId,
-		});
-		channelEvents.value = res;
-	} catch (error) {
-		console.error(error);
-	}
-}
 
 async function fetchManagedChannelEvents() {
 	if (!hasChannelEventManagePermission(channel.value)) {
@@ -506,30 +471,13 @@ function openEvent(eventId: string) {
 
 async function approveChannelEvent(eventId: string) {
 	await os.apiWithDialog('events/approve', { eventId });
-	await Promise.all([fetchManagedChannelEvents(), fetchChannelEvents()]);
+	await fetchManagedChannelEvents();
 }
 
 async function rejectChannelEvent(eventId: string) {
 	await os.apiWithDialog('events/reject', { eventId });
-	await Promise.all([fetchManagedChannelEvents(), fetchChannelEvents()]);
+	await fetchManagedChannelEvents();
 }
-
-async function refreshManagedChannelEvents() {
-	await Promise.all([fetchManagedChannelEvents(), fetchChannelEvents()]);
-}
-
-const channelCalendarEvents = computed(() => {
-	return channelEvents.value.map(ev => ({
-		id: ev.id,
-		title: ev.title,
-		description: ev.description,
-		startAt: ev.startAt,
-		endAt: ev.endAt,
-		color: ev.color,
-		channelName: ev.channel?.name ?? null,
-		tags: ev.tags,
-	}));
-});
 
 const headerActions = computed(() => {
 	if (channel.value) {
@@ -612,7 +560,7 @@ const headerTabs = computed(() => [{
 	icon: 'ti ti-bolt',
 }, {
 	key: 'events',
-	title: i18n.ts._events.eventCalendar,
+	title: i18n.ts._events.events,
 	icon: 'ti ti-calendar-event',
 }, ...(canManageChannelFollowers.value && channel.value?.isFollowApprovalRequired ? [{
 		key: 'followRequests',
@@ -634,7 +582,7 @@ const headerTabs = computed(() => [{
 }]);
 
 const spacerStyle = computed(() => {
-	const wide = tab.value === 'events' || tab.value === 'manage' || tab.value === 'followRequests' || tab.value === 'followerManagement';
+	const wide = tab.value === 'manage' || tab.value === 'followRequests' || tab.value === 'followerManagement';
 	return {
 		'--MI_SPACER-w': wide ? '1040px' : '700px',
 	};
@@ -715,10 +663,6 @@ definePage(() => ({
 	font-weight: bold;
 	font-size: 1em;
 	padding: 4px 7px;
-}
-
-.eventsContainer {
-	padding: 16px;
 }
 
 .managePanel {

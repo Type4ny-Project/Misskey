@@ -89,6 +89,7 @@ import { PointService } from './PointService.js';
 import { InboxRuleService } from './InboxRuleService.js';
 import { LoginBonusService } from './LoginBonusService.js';
 import { EventService } from './EventService.js';
+import { EventParticipationService } from './EventParticipationService.js';
 import { CallsLiveConnectionService } from './calls/CallsLiveConnectionService.js';
 import { CallsRoomService } from './calls/CallsRoomService.js';
 import { CloudflareRealtimeClient } from './calls/CloudflareRealtimeClient.js';
@@ -264,6 +265,7 @@ const $PageService: Provider = { provide: 'PageService', useExisting: PageServic
 const $PointService: Provider = { provide: 'PointService', useExisting: PointService };
 const $InboxRuleService: Provider = { provide: 'InboxRuleService', useExisting: InboxRuleService };
 const $LoginBonusService: Provider = { provide: 'LoginBonusService', useExisting: LoginBonusService };
+const $EventParticipationService: Provider = { provide: 'EventParticipationService', useExisting: EventParticipationService };
 const $EventService: Provider = { provide: 'EventService', useExisting: EventService };
 
 const $ChartLoggerService: Provider = { provide: 'ChartLoggerService', useExisting: ChartLoggerService };
@@ -429,6 +431,7 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		InboxRuleService,
 		LoginBonusService,
 		EventService,
+		EventParticipationService,
 		CallsRoomService,
 		CallsLiveConnectionService,
 		CloudflareRealtimeClient,
@@ -604,6 +607,7 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		$LoginBonusService,
 
 		$EventService,
+		$EventParticipationService,
 		$ChartLoggerService,
 		$FederationChart,
 		$NotesChart,
@@ -766,6 +770,7 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		LoginBonusService,
 
 		EventService,
+		EventParticipationService,
 		CallsRoomService,
 		CallsLiveConnectionService,
 		CloudflareRealtimeClient,
@@ -936,6 +941,7 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		$InboxRuleService,
 		$LoginBonusService,
 		$EventService,
+		$EventParticipationService,
 
 		$FederationChart,
 		$NotesChart,

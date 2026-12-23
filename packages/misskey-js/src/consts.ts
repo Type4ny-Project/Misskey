@@ -39,6 +39,7 @@ export const notificationTypes = [
 	'login',
 	'createToken',
 	'pointReceived',
+	'event',
 ] as const;
 
 export const noteVisibilities = ['public', 'home', 'followers', 'specified'] as const;

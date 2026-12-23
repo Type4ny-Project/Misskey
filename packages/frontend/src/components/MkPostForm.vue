@@ -706,7 +706,7 @@ function showOtherSettings() {
 				text: i18n.ts.resetAreYouSure,
 			});
 			if (canceled) return;
-			clear();
+			clear({ resetHashtags: true });
 		},
 	}] satisfies MenuItem[];
 
@@ -734,13 +734,17 @@ function removeVisibleUser(id: string) {
 	visibleUsers.value = visibleUsers.value.filter(u => u.id !== id);
 }
 
-function clear() {
+function clear(options: { resetHashtags?: boolean } = {}) {
 	text.value = '';
 	cw.value = null;
 	files.value = [];
 	poll.value = null;
 	quoteId.value = null;
 	scheduledAt.value = null;
+	if (options.resetHashtags) {
+		hashtags.value = '';
+		withHashtags.value = false;
+	}
 	uploader.reset();
 }
 
@@ -1694,7 +1698,7 @@ defineExpose({
 .preview {
 	padding: 16px 20px 0 20px;
 	min-height: 75px;
-	max-height: 150px;
+	max-height: min(400px, 50dvh);
 	overflow: auto;
 	background-size: auto auto;
 }

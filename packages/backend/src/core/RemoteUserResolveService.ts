@@ -101,44 +101,56 @@ export class RemoteUserResolveService {
 				lastFetchedAt: new Date(),
 			});
 
-			this.logger.info(`try resync: ${acctLower}`);
-			const self = await this.resolveSelf(acctLower);
-
-			if (user.uri !== self.href) {
-				// if uri mismatch, Fix (user@host <=> AP's Person id(RemoteUser.uri)) mapping.
-				this.logger.info(`uri missmatch: ${acctLower}`);
-				this.logger.info(`recovery missmatch uri for (username=${username}, host=${host}) from ${user.uri} to ${self.href}`);
-
-				// validate uri
-				const uri = new URL(self.href);
-				if (uri.hostname !== host) {
-					throw new Error('Invalid uri');
-				}
-
-				await this.usersRepository.update({
-					usernameLower,
-					host: host,
-				}, {
-					uri: self.href,
-				});
-			} else {
-				this.logger.info(`uri is fine: ${acctLower}`);
+			try {
+				return await this.resyncUser(user, username, usernameLower, host, acctLower);
+			} catch (err) {
+				// 既に登録済みのユーザーなので、一時的な通信失敗などで再同期できなくても手元の情報を返す
+				this.logger.warn(`failed to resync ${acctLower}, returning existing remote user: ${err}`);
+				const latest = await this.usersRepository.findOneBy({ id: user.id }) as MiRemoteUser | null;
+				return latest ?? user;
 			}
-
-			await this.apPersonService.updatePerson(self.href);
-
-			this.logger.info(`return resynced remote user: ${acctLower}`);
-			return await this.usersRepository.findOneBy({ uri: self.href }).then(u => {
-				if (u == null) {
-					throw new Error('user not found');
-				} else {
-					return u as MiLocalUser | MiRemoteUser;
-				}
-			});
 		}
 
 		this.logger.info(`return existing remote user: ${acctLower}`);
 		return user;
+	}
+
+	@bindThis
+	private async resyncUser(user: MiRemoteUser, username: string, usernameLower: string, host: string, acctLower: string): Promise<MiLocalUser | MiRemoteUser> {
+		this.logger.info(`try resync: ${acctLower}`);
+		const self = await this.resolveSelf(acctLower);
+
+		if (user.uri !== self.href) {
+			// if uri mismatch, Fix (user@host <=> AP's Person id(RemoteUser.uri)) mapping.
+			this.logger.info(`uri missmatch: ${acctLower}`);
+			this.logger.info(`recovery missmatch uri for (username=${username}, host=${host}) from ${user.uri} to ${self.href}`);
+
+			// validate uri
+			const uri = new URL(self.href);
+			if (uri.hostname !== host) {
+				throw new Error('Invalid uri');
+			}
+
+			await this.usersRepository.update({
+				usernameLower,
+				host: host,
+			}, {
+				uri: self.href,
+			});
+		} else {
+			this.logger.info(`uri is fine: ${acctLower}`);
+		}
+
+		await this.apPersonService.updatePerson(self.href);
+
+		this.logger.info(`return resynced remote user: ${acctLower}`);
+		return await this.usersRepository.findOneBy({ uri: self.href }).then(u => {
+			if (u == null) {
+				throw new Error('user not found');
+			} else {
+				return u as MiLocalUser | MiRemoteUser;
+			}
+		});
 	}
 
 	@bindThis

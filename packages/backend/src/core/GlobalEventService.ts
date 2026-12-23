@@ -40,9 +40,9 @@ export interface CallsRoomEventTypes {
 	title: CallsRoomEventBase & { title: string };
 	lifecycle: CallsRoomEventBase & { state: 'scheduled' | 'open' | 'ended' | 'cancelled'; reason?: 'host-timeout' };
 	participant: CallsRoomEventBase & { participantId: string; action: 'joined' | 'left' | 'removed' | 'updated'; participant?: CallsParticipantWithUser; moderatorUserIds?: string[] };
-	role: CallsRoomEventBase & { participantId: string; role: 'host' | 'speaker' | 'listener' };
+	role: CallsRoomEventBase & { participantId: string; role: 'host' | 'speaker' | 'listener'; isMuted?: boolean };
 	speakerRequest: CallsRoomEventBase & { participantId: string; requested: boolean };
-	mute: CallsRoomEventBase & { participantId: string; isMuted: boolean };
+	mute: CallsRoomEventBase & { participantId: string; isMuted: boolean; forced?: boolean };
 	speaking: CallsRoomEventBase & { participantIds: string[] };
 	track: CallsRoomEventBase & { participantId: string; publicationId: string; available: boolean; mediaKind: 'audio' | 'video'; mediaSource?: 'microphone' | 'camera' | 'screen' };
 	videoStopped: CallsRoomEventBase & { participantId: string; mediaSource: 'camera' | 'screen' };
@@ -297,6 +297,9 @@ export interface InternalEventTypes {
 	unmute: { muterId: MiUser['id']; muteeId: MiUser['id']; };
 	userListMemberAdded: { userListId: MiUserList['id']; memberId: MiUser['id']; };
 	userListMemberRemoved: { userListId: MiUserList['id']; memberId: MiUser['id']; };
+	localEmojisUpdated: null;
+	inboxRulesUpdated: null;
+	adsUpdated: null;
 }
 
 export type EventTypesToEventPayload<T> = EventUnionFromDictionary<UndefinedAsNullAll<SerializedAll<T>>>;

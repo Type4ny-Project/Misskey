@@ -111,6 +111,8 @@ export class RedisKVCache<T> {
 }
 
 export class RedisSingleCache<T> {
+	private pending: Promise<T> | undefined;
+	private generation = 0;
 	private readonly lifetime: number;
 	private readonly memoryCache: MemorySingleCache<T>;
 	private readonly fetcher: () => Promise<T>;
@@ -137,6 +139,7 @@ export class RedisSingleCache<T> {
 
 	@bindThis
 	public async set(value: T): Promise<void> {
+		this.clearMemoryCache();
 		this.memoryCache.set(value);
 		if (this.lifetime === Infinity) {
 			await this.redisClient.set(
@@ -157,11 +160,12 @@ export class RedisSingleCache<T> {
 		const memoryCached = this.memoryCache.get();
 		if (memoryCached !== undefined) return memoryCached;
 
+		const generation = this.generation;
 		const cached = await this.redisClient.get(`singlecache:${this.name}`);
 		if (cached == null) return undefined;
 
 		const value = this.fromRedisConverter(cached);
-		if (value !== undefined) {
+		if (value !== undefined && generation === this.generation) {
 			this.memoryCache.set(value);
 		}
 
@@ -170,8 +174,15 @@ export class RedisSingleCache<T> {
 
 	@bindThis
 	public async delete(): Promise<void> {
-		this.memoryCache.delete();
+		this.clearMemoryCache();
 		await this.redisClient.del(`singlecache:${this.name}`);
+	}
+
+	@bindThis
+	public clearMemoryCache(): void {
+		this.generation++;
+		this.pending = undefined;
+		this.memoryCache.delete();
 	}
 
 	/**
@@ -183,6 +194,20 @@ export class RedisSingleCache<T> {
 	 */
 	@bindThis
 	public async fetch(): Promise<T> {
+		if (this.pending) return this.pending;
+		const memoryCached = this.memoryCache.get();
+		if (memoryCached !== undefined) return memoryCached;
+
+		const pending = this.fetchOnce(this.generation);
+		this.pending = pending;
+		try {
+			return await pending;
+		} finally {
+			if (this.pending === pending) this.pending = undefined;
+		}
+	}
+
+	private async fetchOnce(generation: number): Promise<T> {
 		const cachedValue = await this.get();
 		if (cachedValue !== undefined) {
 			// Cache HIT
@@ -191,7 +216,8 @@ export class RedisSingleCache<T> {
 
 		// Cache MISS
 		const value = await this.fetcher();
-		await this.set(value);
+		// 取得中に更新通知が届いた場合は古い値を書き戻さない。
+		if (generation === this.generation) await this.set(value);
 		return value;
 	}
 

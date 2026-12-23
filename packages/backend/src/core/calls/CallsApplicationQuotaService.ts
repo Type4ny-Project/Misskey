@@ -33,18 +33,25 @@ export class CallsApplicationQuotaService {
 	public async touch(applicationId: string, participantId: string, trackNames: string[] = []): Promise<void> {
 		this.assertApplicationEnabled(applicationId);
 		const now = Date.now();
-		await this.redis.zadd(this.sessionKey(applicationId), now, participantId);
+		// Use XX so heartbeat refreshes active reservations without resurrecting entries released by leave().
+		await this.redis.zadd(this.sessionKey(applicationId), 'XX', now, participantId);
 		await this.redis.expire(this.sessionKey(applicationId), 180);
 		if (trackNames.length > 0) {
-			await this.redis.zadd(this.trackKey(applicationId), ...trackNames.flatMap(name => [now, name]));
+			await this.redis.zadd(this.trackKey(applicationId), 'XX', ...trackNames.flatMap(name => [now, name]));
 			await this.redis.expire(this.trackKey(applicationId), 180);
 		}
 	}
 
 	public async release(applicationId: string, participantId: string): Promise<void> {
+		const trackKey = this.trackKey(applicationId);
+		const members = await this.redis.zrange(trackKey, 0, -1);
+		// Track names are formatted as `${mediaSource}-${participantId}-${generation}-${mid}`; anchor on owner position.
+		const escapedParticipantId = participantId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		const ownerTrackPattern = new RegExp(`^(?:microphone|camera|screen)-${escapedParticipantId}-\\d+-`);
+		const participantTracks = members.filter(member => member === participantId || ownerTrackPattern.test(member));
 		await Promise.all([
 			this.redis.zrem(this.sessionKey(applicationId), participantId),
-			this.redis.zrem(this.trackKey(applicationId), participantId),
+			...(participantTracks.length > 0 ? [this.redis.zrem(trackKey, ...participantTracks)] : []),
 		]);
 	}
 

@@ -21,7 +21,6 @@ import type Logger from '@/logger.js';
 import { IdService } from '@/core/IdService.js';
 import { InboxRuleService } from '@/core/InboxRuleService.js';
 import { ModerationLogService } from '@/core/ModerationLogService.js';
-import type { InboxRuleRepository } from '@/models/_.js';
 import { StatusError } from '@/misc/status-error.js';
 import { UtilityService } from '@/core/UtilityService.js';
 import { NoteEntityService } from '@/core/entities/NoteEntityService.js';
@@ -75,7 +74,6 @@ export class ApInboxService {
 		private idService: IdService,
 		private inboxRuleService: InboxRuleService,
 		private moderationLogService: ModerationLogService,
-		@Inject(DI.inboxRuleRepository) private inboxRuleRepository: InboxRuleRepository,
 		private abuseReportService: AbuseReportService,
 		private userFollowingService: UserFollowingService,
 		private apAudienceService: ApAudienceService,
@@ -159,7 +157,7 @@ export class ApInboxService {
 		if (actor.isSuspended) return;
 
 		const followRequestCounts = isFollow(activity) ? await this.inboxRuleService.recordFollowRequest(actor, receipt?.id, receipt?.timestamp) : undefined;
-		const rules = await this.inboxRuleRepository.find();
+		const rules = await this.inboxRuleService.getRules();
 		// Share the resolved object between condition evaluation and import.
 		let resolvedObject: Promise<IObject> | undefined;
 		const resolveObject = (object: string | IObject) => resolvedObject ??= (async () => {
@@ -349,19 +347,17 @@ export class ApInboxService {
 		if (!this.utilityService.isFederationAllowedUri(uri)) return;
 
 		const activityUri = getApId(activity);
-		const unlock = await acquireApObjectLock(this.redisClient, activityUri);
+		// リレーでは対象ノートのロック内で既存判定も行う。同じ URI のロックを二重に取らない。
+		const unlock = fromRelay && activityUri === uri ? null : await acquireApObjectLock(this.redisClient, activityUri);
 
 		try {
-			// 既に同じURIを持つものが登録されていないかチェック
-			const exist = await this.apNoteService.fetchNote(uri);
-			if (exist) {
-				return;
-			}
+			if (!fromRelay && await this.apDbResolverService.hasNoteFromApId(uri)) return;
 
 			// Announce対象をresolve
 			let renote;
 			try {
-				renote = await this.apNoteService.resolveNote(target, { resolver });
+				renote = await this.apNoteService.resolveNote(target, { resolver, skipExisting: fromRelay });
+				if (fromRelay && renote == null) return;
 				if (renote == null) return 'announce target is null';
 			} catch (err) {
 				// 対象が4xxならスキップ
@@ -407,7 +403,7 @@ export class ApInboxService {
 				uri,
 			});
 		} finally {
-			unlock();
+			unlock?.();
 		}
 	}
 
@@ -491,8 +487,7 @@ export class ApInboxService {
 		const unlock = await acquireApObjectLock(this.redisClient, uri);
 
 		try {
-			const exist = await this.apNoteService.fetchNote(note);
-			if (exist) return 'skip: note exists';
+			if (await this.apDbResolverService.hasNoteFromApId(note)) return 'skip: note exists';
 
 			await this.apNoteService.createNote(note, actor, resolver, silent);
 			return 'ok';

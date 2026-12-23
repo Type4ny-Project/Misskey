@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import { Inject, Injectable, OnApplicationShutdown } from '@nestjs/common';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
-import fastifyRawBody from 'fastify-raw-body';
 import { IsNull } from 'typeorm';
 import { SignupService } from '@/core/SignupService.js';
 import { RoleService } from '@/core/RoleService.js';
@@ -83,7 +82,12 @@ export class ServerService implements OnApplicationShutdown {
 		const fastify = Fastify({
 			trustProxy: this.config.trustProxy,
 			logger: false,
+			// Reverse proxies such as cloudflared reuse HTTP/1.1 keep-alive connections
+			// for up to 90s by default; keeping the server timeout higher avoids 502 EOF races.
+			keepAliveTimeout: 95_000,
 		});
+		// Node.js requires headersTimeout > keepAliveTimeout.
+		fastify.server.headersTimeout = 100_000;
 		this.#fastify = fastify;
 		registerHttpAccessLog(fastify);
 
@@ -95,13 +99,6 @@ export class ServerService implements OnApplicationShutdown {
 				done();
 			});
 		}
-
-		// Register raw-body parser for ActivityPub HTTP signature validation.
-		await fastify.register(fastifyRawBody, {
-			global: false,
-			encoding: null,
-			runFirst: true,
-		});
 
 		// Register non-serving static server so that the child services can use reply.sendFile.
 		// `root` here is just a placeholder and each call must use its own `rootPath`.

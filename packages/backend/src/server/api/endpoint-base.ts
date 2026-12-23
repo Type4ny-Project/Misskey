@@ -4,7 +4,7 @@
  */
 
 import * as fs from 'node:fs';
-import _Ajv from 'ajv';
+import _Ajv, { type ValidateFunction } from 'ajv';
 import type { FastifyRequest } from 'fastify';
 import type { Schema, SchemaType } from '@/misc/json-schema.js';
 import type { MiLocalUser } from '@/models/User.js';
@@ -39,7 +39,7 @@ export abstract class Endpoint<T extends IEndpointMeta, Ps extends Schema> {
 	public exec: (params: any, user: T['requireCredential'] extends true ? MiLocalUser : MiLocalUser | null, token: MiAccessToken | null, file?: File, ip?: string | null, headers?: Record<string, string> | null, request?: FastifyRequest) => Promise<any>;
 
 	constructor(meta: T, paramDef: Ps, cb: Executor<T, Ps>) {
-		const validate = ajv.compile(paramDef);
+		let validate: ValidateFunction | undefined;
 
 		this.exec = (params: any, user: T['requireCredential'] extends true ? MiLocalUser : MiLocalUser | null, token: MiAccessToken | null, file?: File, ip?: string | null, headers?: Record<string, string> | null, request?: FastifyRequest) => {
 			let cleanup: undefined | (() => void) = undefined;
@@ -54,6 +54,17 @@ export abstract class Endpoint<T extends IEndpointMeta, Ps extends Schema> {
 					code: 'FILE_REQUIRED',
 					id: '4267801e-70d1-416a-b011-4ee502885d8b',
 				}));
+			}
+
+			// 起動時間短縮・使用されないエンドポイントに対するメモリコストを抑えるため、
+			// 起動時に全エンドポイントをコンパイルせず、最初の検証時に生成した関数を使い回す
+			if (validate == null) {
+				try {
+					validate = ajv.compile(paramDef);
+				} catch (err) {
+					cleanup?.();
+					return Promise.reject(err);
+				}
 			}
 
 			const valid = validate(params);

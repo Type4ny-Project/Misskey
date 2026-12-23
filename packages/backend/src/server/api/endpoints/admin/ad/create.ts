@@ -9,6 +9,8 @@ import type { AdsRepository } from '@/models/_.js';
 import { IdService } from '@/core/IdService.js';
 import { DI } from '@/di-symbols.js';
 import { ModerationLogService } from '@/core/ModerationLogService.js';
+import { GlobalEventService } from '@/core/GlobalEventService.js';
+import { MetaEntityService } from '@/core/entities/MetaEntityService.js';
 
 export const meta = {
 	tags: ['admin'],
@@ -49,6 +51,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 
 		private idService: IdService,
 		private moderationLogService: ModerationLogService,
+		private globalEventService: GlobalEventService,
+		private metaEntityService: MetaEntityService,
 	) {
 		super(meta, paramDef, async (ps, me) => {
 			const ad = await this.adsRepository.insertOne({
@@ -64,6 +68,9 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				place: ps.place,
 				memo: ps.memo,
 			});
+
+			this.metaEntityService.invalidateAdsCache();
+			this.globalEventService.publishInternalEvent('adsUpdated');
 
 			this.moderationLogService.log(me, 'createAd', {
 				adId: ad.id,

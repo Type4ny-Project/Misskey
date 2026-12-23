@@ -6,7 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 <template>
 <div :class="$style.root">
 	<div v-if="state.canSpeak || state.canPublishVideo || state.cameraOn" :class="$style.group">
-		<button v-if="state.canSpeak" type="button" class="_button" :class="$style.action" :aria-label="state.muted ? i18n.ts._calls.unmute : i18n.ts._calls.mute" :title="state.muted ? i18n.ts._calls.unmute : i18n.ts._calls.mute" :aria-pressed="state.muted" :disabled="state.joining" @click="emit('mute')">
+		<button v-if="state.canSpeak" type="button" class="_button" :class="$style.action" :aria-label="state.muted ? i18n.ts._calls.unmute : i18n.ts._calls.mute" :title="state.muted ? i18n.ts._calls.unmute : i18n.ts._calls.mute" :aria-pressed="state.muted" :disabled="state.joining || state.muteBusy" @click="emit('mute')">
 			<i :class="state.muted ? 'ti ti-microphone-off' : 'ti ti-microphone'"></i>
 		</button>
 		<button v-if="state.canSpeak" type="button" class="_button" :class="$style.settings" :aria-label="i18n.ts._calls.selectMicrophone" :title="i18n.ts._calls.selectMicrophone" aria-haspopup="menu" :disabled="state.joining || state.busy" @click="emit('microphoneSettings', $event)"><i class="ti ti-chevron-down"></i></button>

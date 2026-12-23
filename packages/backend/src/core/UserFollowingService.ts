@@ -16,6 +16,7 @@ import { isDuplicateKeyValueError } from '@/misc/is-duplicate-key-value-error.js
 import { shouldRequireFollowApprovalByAccountAge } from '@/misc/should-require-follow-approval-by-account-age.js';
 import InstanceChart from '@/core/chart/charts/instance.js';
 import { FederatedInstanceService } from '@/core/FederatedInstanceService.js';
+import type { ApNoteService } from '@/core/activitypub/models/ApNoteService.js';
 import { UserWebhookService } from '@/core/UserWebhookService.js';
 import { NotificationService } from '@/core/NotificationService.js';
 import { DI } from '@/di-symbols.js';
@@ -49,6 +50,7 @@ type Both = Local | Remote;
 @Injectable()
 export class UserFollowingService implements OnModuleInit {
 	private userBlockingService: UserBlockingService;
+	private apNoteService: ApNoteService;
 
 	constructor(
 		private moduleRef: ModuleRef,
@@ -92,6 +94,7 @@ export class UserFollowingService implements OnModuleInit {
 
 	onModuleInit() {
 		this.userBlockingService = this.moduleRef.get('UserBlockingService');
+		this.apNoteService = this.moduleRef.get('ApNoteService');
 	}
 
 	@bindThis
@@ -346,6 +349,10 @@ export class UserFollowingService implements OnModuleInit {
 
 		// Neither followee nor follower has moved.
 		if (!followeeUser.movedToUri && !followerUser.movedToUri) {
+			if (followerUser.host == null && this.userEntityService.isRemoteUser(followeeUser)) {
+				void this.apNoteService.backfillOutbox(followeeUser);
+			}
+
 			//#region Increment counts
 			await Promise.all([
 				this.usersRepository.increment({ id: follower.id }, 'followingCount', 1),

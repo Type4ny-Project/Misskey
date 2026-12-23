@@ -12,13 +12,13 @@ import { shouldCollapsed } from '@@/js/collapsed.js';
 import { host } from '@@/js/config.js';
 import { pleaseLogin } from '@/utility/please-login.js';
 import type { OpenOnRemoteOptions } from '@/utility/please-login.js';
-import { checkWordMute } from '@/utility/check-word-mute.js';
+import { checkNoteWordMute } from '@/utility/check-word-mute.js';
 import { misskeyApi } from '@/utility/misskey-api.js';
 import * as sound from '@/utility/sound.js';
 import * as os from '@/os.js';
 import { reactionPicker } from '@/utility/reaction-picker.js';
 import { extractUrlFromMfm } from '@/utility/extract-url-from-mfm.js';
-import { getLocalUrlCard } from '@/utility/url-preview.js';
+import { getLocalContent, getLocalUrlCard } from '@/utility/url-preview.js';
 import { getNoteClipMenu, getNoteMenu, getRenoteMenu, getAbuseNoteMenu, getCopyNoteLinkMenu } from '@/utility/get-note-menu.js';
 import { noteEvents, useNoteCapture } from '@/composables/use-note-capture.js';
 import { deepClone } from '@/utility/clone.js';
@@ -38,7 +38,6 @@ import { notePage } from '@@/js/note.js';
 import type { DI as DIType } from '@/di.js';
 import type { ExtractInjectedType } from '@/types/misc.js';
 import type { MenuItem } from '@/types/menu.js';
-import type { WordMuteResult } from '@/utility/check-word-mute.js';
 
 export interface UseNoteProps {
 	note: Misskey.entities.Note;
@@ -62,25 +61,6 @@ export interface UseNoteOptions {
 	inChannel?: ExtractInjectedType<typeof DIType['inChannel']>;
 	currentClip?: Ref<Misskey.entities.Clip | null> | null;
 	currentAntenna?: Ref<Misskey.entities.Antenna | null> | null;
-}
-
-export function checkNoteWordMute(
-	noteToCheck: Misskey.entities.Note,
-	user: typeof $i,
-	mutedWords: Array<string | string[]> | null,
-): WordMuteResult {
-	if (mutedWords != null) {
-		const result = checkWordMute(noteToCheck, user, mutedWords);
-		if (Array.isArray(result)) return result;
-
-		const replyResult = noteToCheck.reply && checkWordMute(noteToCheck.reply, user, mutedWords);
-		if (Array.isArray(replyResult)) return replyResult;
-
-		const renoteResult = noteToCheck.renote && checkWordMute(noteToCheck.renote, user, mutedWords);
-		if (Array.isArray(renoteResult)) return renoteResult;
-	}
-
-	return false;
 }
 
 export function checkBuiltinSoftMute(
@@ -159,7 +139,7 @@ export function useNote(
 	const isMyRenote = $i != null && ($i.id === note.userId);
 	const parsed = computed(() => appearNote.text ? mfm.parse(appearNote.text) : null);
 	const urls = computed(() => parsed.value ? extractUrlFromMfm(parsed.value).filter(url =>
-		getLocalUrlCard(url) == null && appearNote.renote?.url !== url && appearNote.renote?.uri !== url,
+		getLocalUrlCard(url) == null && getLocalContent(url) == null && appearNote.renote?.url !== url && appearNote.renote?.uri !== url,
 	) : null);
 	const isLong = computed(() => shouldCollapsed(appearNote, urls.value ?? []));
 	const collapsed = ref(appearNote.cw == null && isLong.value);

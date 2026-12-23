@@ -216,6 +216,7 @@ import type {
 	CallsMediaRenegotiateResponse,
 	CallsMediaSessionCreateRequest,
 	CallsMediaSessionCreateResponse,
+	CallsMediaTracksActivateRequest,
 	CallsMediaTracksCloseRequest,
 	CallsMediaTracksCloseResponse,
 	CallsMediaTracksPublishRequest,
@@ -941,6 +942,7 @@ export type Endpoints = {
 	'calls/media/reconcile': { req: CallsMediaReconcileRequest; res: CallsMediaReconcileResponse };
 	'calls/media/renegotiate': { req: CallsMediaRenegotiateRequest; res: CallsMediaRenegotiateResponse };
 	'calls/media/session/create': { req: CallsMediaSessionCreateRequest; res: CallsMediaSessionCreateResponse };
+	'calls/media/tracks/activate': { req: CallsMediaTracksActivateRequest; res: EmptyResponse };
 	'calls/media/tracks/close': { req: CallsMediaTracksCloseRequest; res: CallsMediaTracksCloseResponse };
 	'calls/media/tracks/publish': { req: CallsMediaTracksPublishRequest; res: CallsMediaTracksPublishResponse };
 	'calls/media/tracks/subscribe': { req: CallsMediaTracksSubscribeRequest; res: CallsMediaTracksSubscribeResponse };

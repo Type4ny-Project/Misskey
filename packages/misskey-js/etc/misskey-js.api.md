@@ -781,6 +781,9 @@ type CallsMediaSessionCreateRequest = operations['calls___media___session___crea
 type CallsMediaSessionCreateResponse = operations['calls___media___session___create']['responses']['200']['content']['application/json'];
 
 // @public (undocumented)
+type CallsMediaTracksActivateRequest = operations['calls___media___tracks___activate']['requestBody']['content']['application/json'];
+
+// @public (undocumented)
 type CallsMediaTracksCloseRequest = operations['calls___media___tracks___close']['requestBody']['content']['application/json'];
 
 // @public (undocumented)
@@ -1252,6 +1255,7 @@ export type Channels = {
             role: (payload: CallsRoomEventBase & {
                 participantId: string;
                 role: 'host' | 'speaker' | 'listener';
+                isMuted?: boolean;
             }) => void;
             speakerRequest: (payload: CallsRoomEventBase & {
                 participantId: string;
@@ -1260,6 +1264,7 @@ export type Channels = {
             mute: (payload: CallsRoomEventBase & {
                 participantId: string;
                 isMuted: boolean;
+                forced?: boolean;
             }) => void;
             speaking: (payload: CallsRoomEventBase & {
                 participantIds: string[];
@@ -2210,6 +2215,7 @@ declare namespace entities {
         CallsMediaRenegotiateResponse,
         CallsMediaSessionCreateRequest,
         CallsMediaSessionCreateResponse,
+        CallsMediaTracksActivateRequest,
         CallsMediaTracksCloseRequest,
         CallsMediaTracksCloseResponse,
         CallsMediaTracksPublishRequest,

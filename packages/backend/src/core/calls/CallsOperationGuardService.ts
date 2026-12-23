@@ -3,12 +3,14 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import Redis from 'ioredis';
 import { DI } from '@/di-symbols.js';
 
 export class CallsOperationInProgressError extends Error {}
 export class CallsOperationRateLimitError extends Error {}
+export class CallsOperationPayloadMismatchError extends Error {}
 
 type CallsOperationScope = {
 	userId: string;
@@ -16,6 +18,13 @@ type CallsOperationScope = {
 	roomId: string;
 	operation: string;
 	operationId: string;
+	payload?: unknown;
+};
+
+type CachedOperationResult<T> = {
+	hash: string;
+	hasValue: boolean;
+	value: T | null;
 };
 
 @Injectable()
@@ -27,25 +36,50 @@ export class CallsOperationGuardService {
 
 	public async execute<T>(scope: CallsOperationScope, operation: () => Promise<T>): Promise<T> {
 		const resultKey = this.resultKey(scope);
+		const payloadHash = this.hashPayload(scope.payload);
 		const cached = await this.redis.get(resultKey);
-		if (cached != null) return JSON.parse(cached) as T;
+		if (cached != null) return this.unwrapCached<T>(cached, payloadHash);
 
 		await this.assertRateLimits(scope);
 		const lockKey = `${resultKey}:lock`;
 		const locked = await this.redis.set(lockKey, '1', 'EX', 30, 'NX');
 		if (locked !== 'OK') {
 			const completed = await this.redis.get(resultKey);
-			if (completed != null) return JSON.parse(completed) as T;
+			if (completed != null) return this.unwrapCached<T>(completed, payloadHash);
 			throw new CallsOperationInProgressError();
 		}
 
 		try {
 			const result = await operation();
-			await this.redis.set(resultKey, JSON.stringify(result), 'EX', CallsOperationGuardService.resultTtlSeconds);
+			const entry: CachedOperationResult<T> = {
+				hash: payloadHash,
+				hasValue: result !== undefined,
+				value: result === undefined ? null : result,
+			};
+			await this.redis.set(resultKey, JSON.stringify(entry), 'EX', CallsOperationGuardService.resultTtlSeconds);
 			return result;
 		} finally {
 			await this.redis.del(lockKey);
 		}
+	}
+
+	private hashPayload(payload: unknown): string {
+		return createHash('sha256').update(JSON.stringify(this.canonicalize(payload ?? null))).digest('hex');
+	}
+
+	private canonicalize(value: unknown): unknown {
+		if (Array.isArray(value)) return value.map(item => this.canonicalize(item));
+		if (value !== null && typeof value === 'object') {
+			const record = value as Record<string, unknown>;
+			return Object.fromEntries(Object.keys(record).sort().map(key => [key, this.canonicalize(record[key])]));
+		}
+		return value;
+	}
+
+	private unwrapCached<T>(raw: string, expectedHash: string): T {
+		const parsed = JSON.parse(raw) as CachedOperationResult<T>;
+		if (parsed.hash !== expectedHash) throw new CallsOperationPayloadMismatchError();
+		return (parsed.hasValue ? parsed.value : undefined) as T;
 	}
 
 	private async assertRateLimits(scope: CallsOperationScope): Promise<void> {

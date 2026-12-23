@@ -5450,6 +5450,10 @@ export interface Locale extends ILocale {
      */
     "noDescription": string;
     /**
+     * 一度に選択できるファイルは{max}件までです
+     */
+    "driveFileSelectionLimitReached": ParameterizedString<"max">;
+    /**
      * フォローの際常に確認する
      */
     "alwaysConfirmFollow": string;
@@ -6041,6 +6045,10 @@ export interface Locale extends ILocale {
          * フチの幅
          */
         "borderThickness": string;
+        /**
+         * 角丸
+         */
+        "borderRadius": string;
         /**
          * ラベルの幅
          */
@@ -10482,11 +10490,11 @@ export interface Locale extends ILocale {
          */
         "read:chat": string;
         /**
-         * Misskey Callsのルームと参加者を閲覧する
+         * Callsのルームと参加者を閲覧する
          */
         "read:calls": string;
         /**
-         * Misskey Callsへの参加と音声通話を操作する
+         * Callsへの参加と音声通話を操作する
          */
         "write:calls": string;
     };
@@ -10828,7 +10836,7 @@ export interface Locale extends ILocale {
          */
         "videoFailed": string;
         /**
-         * Misskey Calls
+         * Calls
          */
         "title": string;
         /**
@@ -10916,7 +10924,7 @@ export interface Locale extends ILocale {
          */
         "noteIt": string;
         /**
-         * Misskey Callsで音声通話を楽しんでいます！
+         * Callsで音声通話を楽しんでいます！
          * 気軽に参加できる通話ルームを作れるので、よかったら遊びに来てください♪
          *
          * {url}
@@ -13698,6 +13706,10 @@ export interface Locale extends ILocale {
          * プロキシには下記パラメータがクエリ文字列として連携されます。プロキシ側がこれらをサポートしない場合、設定値は無視されます。
          */
         "summaryProxyDescription2": string;
+        /**
+         * サーバーの設定ファイル（default.yml）の urlPreviewSummaryProxyUrl で指定されているため、ここでは変更できません。
+         */
+        "summaryProxyFromConfigDescription": string;
     };
     "_mediaControls": {
         /**
@@ -14644,6 +14656,14 @@ export interface Locale extends ILocale {
              */
             "pixelate": string;
             /**
+             * ビネット
+             */
+            "vignette": string;
+            /**
+             * ブルーム
+             */
+            "bloom": string;
+            /**
              * 色調補正
              */
             "colorAdjust": string;
@@ -14726,6 +14746,10 @@ export interface Locale extends ILocale {
              */
             "opacity": string;
             /**
+             * 加算合成
+             */
+            "additiveBlend": string;
+            /**
              * 正規化
              */
             "normalize": string;
@@ -14753,6 +14777,10 @@ export interface Locale extends ILocale {
              * 彩度
              */
             "saturation": string;
+            /**
+             * ホワイトバランス
+             */
+            "whiteBalance": string;
             /**
              * 最大値
              */
@@ -15171,4 +15199,26 @@ export interface Locale extends ILocale {
      * Workersの /v1/suggest を指定します。現在のAI処理には数十秒かかるため、タイムアウトは120000msを目安に設定してください。
      */
     "emojiSuggestionsEndpointHelp": string;
+    "_urlContentCard": {
+        /**
+         * センシティブな内容を含みます
+         */
+        "sensitive": string;
+        /**
+         * センシティブな画像を含みます
+         */
+        "sensitiveImage": string;
+        /**
+         * あなただけが見られます
+         */
+        "onlyYou": string;
+        /**
+         * URLを知っている人だけが見られます
+         */
+        "unlisted": string;
+        /**
+         * 非公開か、削除されています
+         */
+        "privateOrDeleted": string;
+    };
 }

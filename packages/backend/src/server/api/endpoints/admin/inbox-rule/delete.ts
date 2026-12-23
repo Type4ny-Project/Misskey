@@ -9,6 +9,8 @@ import type { InboxRuleRepository } from '@/models/_.js';
 import { IdService } from '@/core/IdService.js';
 import { DI } from '@/di-symbols.js';
 import { ModerationLogService } from '@/core/ModerationLogService.js';
+import { GlobalEventService } from '@/core/GlobalEventService.js';
+import { InboxRuleService } from '@/core/InboxRuleService.js';
 
 export const meta = {
 	tags: ['admin'],
@@ -41,6 +43,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 
 		private idService: IdService,
 		private moderationLogService: ModerationLogService,
+		private globalEventService: GlobalEventService,
+		private inboxRuleService: InboxRuleService,
 	) {
 		super(meta, paramDef, async (ps, me) => {
 			const rule = await this.inboxRuleRepository.findOneBy({ id: ps.id });
@@ -48,6 +52,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				return;
 			}
 			await this.inboxRuleRepository.delete(rule.id);
+			this.inboxRuleService.invalidateRulesCache();
+			this.globalEventService.publishInternalEvent('inboxRulesUpdated');
 			this.moderationLogService.log(me, 'deleteInboxRule', {
 				userId: me.id,
 				rule: {

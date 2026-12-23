@@ -46,6 +46,8 @@ function onDisconnected() {
 
 function onConnected() {
 	clearDisconnectedTimer();
+	// 再接続できたら警告は不要なので閉じる
+	hasDisconnected.value = false;
 }
 
 function resetDisconnected() {

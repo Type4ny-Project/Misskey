@@ -224,7 +224,11 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 								<div>
 									<SearchMarker :keywords="['proxy']">
-										<MkInput v-model="urlPreviewForm.state.urlPreviewSummaryProxyUrl" type="text">
+										<MkInput v-if="meta.urlPreviewSummaryProxyUrlFromConfig != null" :modelValue="meta.urlPreviewSummaryProxyUrlFromConfig" type="text" disabled>
+											<template #label><SearchLabel>{{ i18n.ts._urlPreviewSetting.summaryProxy }}</SearchLabel></template>
+											<template #caption>{{ i18n.ts._urlPreviewSetting.summaryProxyFromConfigDescription }}</template>
+										</MkInput>
+										<MkInput v-else v-model="urlPreviewForm.state.urlPreviewSummaryProxyUrl" type="text">
 											<template #label><SearchLabel>{{ i18n.ts._urlPreviewSetting.summaryProxy }}</SearchLabel><span v-if="urlPreviewForm.modifiedStates.urlPreviewSummaryProxyUrl" class="_modified">{{ i18n.ts.modified }}</span></template>
 											<template #caption>[{{ i18n.ts.notUsePleaseLeaveBlank }}] {{ i18n.ts._urlPreviewSetting.summaryProxyDescription }}</template>
 										</MkInput>

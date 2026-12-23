@@ -357,6 +357,11 @@ id: 'aidx'
 # To configure them in reverse proxy instead, set this to false.
 #enableIpRateLimit: true
 
+# Guest requests with untilId or untilDate share one limit across the global
+# and local timelines per IPv4 address or IPv6 /64. Requires enableIpRateLimit.
+# Set to 0 to disable this limit.
+#guestTimelinePagesPerMinute: 5
+
 # Number of worker processes
 #clusterLimit: 1
 
@@ -416,8 +421,8 @@ proxyBypassHosts:
 #  enabled: false
 #  appId: example-app-id
 #  appSecret: example-app-secret
-#  maxSessionsPerApplication: 10
-#  maxPublishedTracksPerApplication: 8
+#  maxSessionsPerApplication: 100
+#  maxPublishedTracksPerApplication: 64
 #  disabledApplicationIds: []
 #  # Cloudflare Realtime TURN credentials. These are the dashboard's
 #  # "Turn Token ID" and its API token, not RealtimeKit credentials.
@@ -436,6 +441,13 @@ proxyBypassHosts:
 # * Deliver a common cache between instances
 # * Perform image compression (on a different server resource than the main process)
 #mediaProxy: https://example.com/proxy
+
+# URL Preview Summary Proxy
+# Reference Implementation: https://github.com/misskey-dev/summaly
+# When set, this is used instead of the summary proxy URL in the control panel.
+# Misskey will point to the following URL:
+#   https://example.com/summaly?url=https%3A%2F%2Fexample.org%2F&lang=ja-JP&...
+#urlPreviewSummaryProxyUrl: https://example.com/summaly
 
 # Movie Thumbnail Generation URL
 # There is no reference implementation.

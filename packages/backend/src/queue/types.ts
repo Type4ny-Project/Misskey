@@ -31,6 +31,7 @@ export type DeliverJobData = {
 export type InboxJobData = {
 	activity: IActivity;
 	signature: httpSignature.IParsedSignature;
+	headers?: string[];
 };
 
 export type RelationshipJobData = {

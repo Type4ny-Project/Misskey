@@ -79,24 +79,25 @@ export class ApDbResolverService implements OnApplicationShutdown {
 		};
 	}
 
+	private noteLookup(value: string | IObject) {
+		const parsed = this.parseUri(value);
+		if (!parsed.local) return { uri: parsed.uri };
+		return parsed.type === 'notes' ? { id: parsed.id } : null;
+	}
+
+	@bindThis
+	public async hasNoteFromApId(value: string | IObject): Promise<boolean> {
+		const where = this.noteLookup(value);
+		return where != null && await this.notesRepository.existsBy(where);
+	}
+
 	/**
 	 * AP Note => Misskey Note in DB
 	 */
 	@bindThis
 	public async getNoteFromApId(value: string | IObject): Promise<MiNote | null> {
-		const parsed = this.parseUri(value);
-
-		if (parsed.local) {
-			if (parsed.type !== 'notes') return null;
-
-			return await this.notesRepository.findOneBy({
-				id: parsed.id,
-			});
-		} else {
-			return await this.notesRepository.findOneBy({
-				uri: parsed.uri,
-			});
-		}
+		const where = this.noteLookup(value);
+		return where == null ? null : await this.notesRepository.findOneBy(where);
 	}
 
 	/**

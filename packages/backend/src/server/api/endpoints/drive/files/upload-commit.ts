@@ -4,43 +4,18 @@
  */
 
 import * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Inject, Injectable } from '@nestjs/common';
-import * as Redis from 'ioredis';
-import type { FastifyRequest } from 'fastify';
 import { IdentifiableError } from '@/misc/identifiable-error.js';
 import { Endpoint } from '@/server/api/endpoint-base.js';
 import { DriveFileEntityService } from '@/core/entities/DriveFileEntityService.js';
 import { DriveService } from '@/core/DriveService.js';
-import { MiMeta } from '@/models/_.js';
+import { DriveUploadService, type UploadSession } from '@/core/DriveUploadService.js';
+import { IdService } from '@/core/IdService.js';
+import type { DriveFilesRepository, MiMeta } from '@/models/_.js';
 import { DI } from '@/di-symbols.js';
 import { ApiError } from '../../../error.js';
-
-type UploadSession = {
-	sessionId: string;
-	userId: string;
-	name: string;
-	size: number;
-	folderId: string | null;
-	isSensitive: boolean;
-	comment: string | null;
-	force: boolean;
-	totalChunks: number;
-	tempDir: string;
-	tempFilePath: string;
-};
-
-function getSessionKey(sessionId: string): string {
-	return `drive:chunk-upload:session:${sessionId}`;
-}
-
-function getChunksKey(sessionId: string): string {
-	return `drive:chunk-upload:session:${sessionId}:chunks`;
-}
-
-async function cleanupUpload(redisClient: Redis.Redis, session: UploadSession): Promise<void> {
-	await redisClient.del(getSessionKey(session.sessionId), getChunksKey(session.sessionId));
-	await fs.rm(session.tempDir, { recursive: true, force: true }).catch(() => {});
-}
 
 export const meta = {
 	tags: ['drive'],
@@ -119,57 +94,50 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		@Inject(DI.meta)
 		private serverSettings: MiMeta,
 
-		@Inject(DI.redis)
-		private redisClient: Redis.Redis,
+		@Inject(DI.driveFilesRepository)
+		private driveFilesRepository: DriveFilesRepository,
 
 		private driveFileEntityService: DriveFileEntityService,
 		private driveService: DriveService,
+		private driveUploadService: DriveUploadService,
+		private idService: IdService,
 	) {
 		super(meta, paramDef, async (ps, me, _, _1, _2, ip, headers, request) => {
-			const rawRequest = request?.raw as FastifyRequest['raw'] | undefined;
-			let requestAborted = rawRequest?.aborted ?? false;
-			const onRequestAborted = () => {
-				requestAborted = true;
-			};
-			rawRequest?.once('aborted', onRequestAborted);
+			const lock = await this.driveUploadService.lockCommit(ps.sessionId);
+			let session: UploadSession | null = null;
+			let tempDir: string | undefined;
+			try {
+				session = await this.driveUploadService.getSession(ps.sessionId, me.id);
+				if (session == null) {
+					const fileId = await this.driveUploadService.getResult(ps.sessionId, me.id);
+					if (fileId == null) throw new ApiError(meta.errors.sessionNotFound);
+					return await this.driveFileEntityService.pack(fileId, { self: true });
+				}
 
-			let committedFile: Awaited<ReturnType<DriveService['addFile']>> | null = null;
-			const rollbackCommittedFile = async () => {
-				if (committedFile == null) return;
-				const file = committedFile;
-				committedFile = null;
-				await this.driveService.deleteFileSync(file, false, me);
-			};
+				// DB保存後、Redisへの結果記録や応答の前に切断された場合も同じファイルを返す。
+				if (session.reservedId != null) {
+					const existing = await this.driveFilesRepository.findOneBy({ id: session.reservedId, userId: me.id });
+					if (existing != null) {
+						await this.driveUploadService.finish(session, existing.id);
+						return await this.driveFileEntityService.pack(existing, { self: true });
+					}
+				}
 
-			const sessionJson = await this.redisClient.get(getSessionKey(ps.sessionId));
-			if (sessionJson == null) {
-				rawRequest?.off('aborted', onRequestAborted);
-				throw new ApiError(meta.errors.sessionNotFound);
-			}
-
-			const session = JSON.parse(sessionJson) as UploadSession;
-			if (session.userId !== me.id) {
-				rawRequest?.off('aborted', onRequestAborted);
-				throw new ApiError(meta.errors.sessionNotFound);
-			}
-
-			const uploadedChunks = new Set(await this.redisClient.smembers(getChunksKey(ps.sessionId)));
-			for (let index = 0; index < session.totalChunks; index++) {
-				if (!uploadedChunks.has(String(index))) {
+				tempDir = await fs.mkdtemp(join(tmpdir(), 'drive-upload-'));
+				const path = join(tempDir, 'upload.bin');
+				if (!await this.driveUploadService.assemble(session, path)) {
 					throw new ApiError(meta.errors.missingChunks);
 				}
-			}
 
-			const stats = await fs.stat(session.tempFilePath);
-			if (stats.size !== session.size) {
-				rawRequest?.off('aborted', onRequestAborted);
-				throw new ApiError(meta.errors.missingChunks);
-			}
+				const reservedId = session.reservedId ?? this.idService.gen();
+				await lock.renew();
+				await this.driveUploadService.saveSession({ ...session, reservedId });
+				if (request?.raw.aborted) throw new ApiError();
 
-			try {
-				committedFile = await this.driveService.addFile({
+				const file = await this.driveService.addFile({
+					reservedId,
 					user: me,
-					path: session.tempFilePath,
+					path,
 					name: session.name,
 					comment: session.comment,
 					folderId: session.folderId,
@@ -179,31 +147,19 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 					requestHeaders: this.serverSettings.enableIpLogging ? headers : null,
 				});
 
-				if (requestAborted) {
-					await rollbackCommittedFile();
-					throw new Error('Chunk upload commit request aborted after file persistence.');
-				}
-
-				await cleanupUpload(this.redisClient, session);
-
-				const packedDriveFile = await this.driveFileEntityService.pack(committedFile, { self: true });
-
-				if (requestAborted) {
-					await rollbackCommittedFile();
-					throw new Error('Chunk upload commit request aborted before response completion.');
-				}
-
-				committedFile = null;
-				return packedDriveFile;
+				await lock.renew();
+				await this.driveUploadService.finish(session, file.id);
+				return await this.driveFileEntityService.pack(file, { self: true });
 			} catch (err) {
-				await cleanupUpload(this.redisClient, session);
-				await rollbackCommittedFile().catch(rollbackError => {
-					console.error(rollbackError);
-				});
+				if (err instanceof ApiError) throw err;
 				if (err instanceof Error || typeof err === 'string') {
 					console.error(err);
 				}
 				if (err instanceof IdentifiableError) {
+					if (session != null) {
+						await lock.renew();
+						await this.driveUploadService.finish(session);
+					}
 					if (err.id === '282f77bf-5816-4f72-9264-aa14d8261a21') throw new ApiError(meta.errors.inappropriate);
 					if (err.id === 'c6244ed2-a39a-4e1c-bf93-f0fbd7764fa6') throw new ApiError(meta.errors.noFreeSpace);
 					if (err.id === 'f9e4e5f3-4df4-40b5-b400-f236945f7073') throw new ApiError(meta.errors.maxFileSizeExceeded);
@@ -212,7 +168,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				}
 				throw new ApiError();
 			} finally {
-				rawRequest?.off('aborted', onRequestAborted);
+				if (tempDir != null) await fs.rm(tempDir, { recursive: true, force: true }).catch(console.error);
+				await lock.release();
 			}
 		});
 	}

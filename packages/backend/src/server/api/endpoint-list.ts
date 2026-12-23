@@ -7,7 +7,7 @@
  * This file contains list of all endpoints exported as pathname of API endpoint
  *
  * When you add new endpoint, you should add it to this file.
- * This file is used to generate API documentation and EndpointsModule.
+ * This file is used to generate API documentation and the endpoint registry.
  */
 
 export * as 'admin/abuse-report/notification-recipient/create' from './endpoints/admin/abuse-report/notification-recipient/create.js';
@@ -422,6 +422,7 @@ export * as 'calls/rooms/request-speaker' from './endpoints/calls/rooms/request-
 export * as 'calls/rooms/cancel-speaker-request' from './endpoints/calls/rooms/cancel-speaker-request.js';
 export * as 'calls/media/session/create' from './endpoints/calls/media/session-create.js';
 export * as 'calls/media/tracks/publish' from './endpoints/calls/media/publish.js';
+export * as 'calls/media/tracks/activate' from './endpoints/calls/media/activate.js';
 export * as 'calls/media/tracks/subscribe' from './endpoints/calls/media/subscribe.js';
 export * as 'calls/media/renegotiate' from './endpoints/calls/media/renegotiate.js';
 export * as 'calls/media/tracks/close' from './endpoints/calls/media/close.js';

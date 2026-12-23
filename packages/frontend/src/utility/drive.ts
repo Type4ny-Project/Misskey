@@ -174,11 +174,14 @@ function waitWithAbort(signal: AbortSignal, ms: number): Promise<void> {
 	});
 }
 
-function sendUploadRequest<T>(endpoint: string, body: FormData | string, options: {
+type UploadRequestOptions = {
 	signal: AbortSignal;
+	timeout?: number;
 	contentType?: string;
 	onProgress?: (ev: ProgressEvent<EventTarget>) => void;
-}): Promise<T> {
+};
+
+function sendUploadRequest<T>(endpoint: string, body: FormData | string, options: UploadRequestOptions): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
 		throwIfAborted(options.signal);
 
@@ -190,6 +193,7 @@ function sendUploadRequest<T>(endpoint: string, body: FormData | string, options
 		};
 
 		xhr.open('POST', `${apiUrl}/${endpoint}`, true);
+		if (options.timeout != null) xhr.timeout = options.timeout;
 		if (options.contentType != null) {
 			xhr.setRequestHeader('Content-Type', options.contentType);
 		}
@@ -222,6 +226,7 @@ function sendUploadRequest<T>(endpoint: string, body: FormData | string, options
 			cleanup();
 			reject(new UploadRequestError(xhr.status, xhr.responseText));
 		};
+		xhr.ontimeout = xhr.onerror;
 
 		xhr.onabort = () => {
 			cleanup();
@@ -231,6 +236,24 @@ function sendUploadRequest<T>(endpoint: string, body: FormData | string, options
 		options.signal.addEventListener('abort', abortHandler, { once: true });
 		xhr.send(body);
 	});
+}
+
+async function sendChunkedUploadRequest<T>(
+	endpoint: string,
+	body: FormData | string,
+	options: UploadRequestOptions,
+): Promise<T> {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			const response = await sendUploadRequest<T>(endpoint, body, options);
+			if (response == null && typeof body === 'string') throw new UploadRequestError(0, '');
+			return response;
+		} catch (error) {
+			if (!(error instanceof UploadRequestError) || attempt >= MAX_RETRIES) throw error;
+			if (error.status !== 0 && error.status !== 408 && error.status !== 429 && error.status < 500) throw error;
+			await waitWithAbort(options.signal, 1000 * 2 ** attempt);
+		}
+	}
 }
 
 async function uploadFileSingleRequest(file: File | Blob, options: UploadOptions, signal: AbortSignal): Promise<Misskey.entities.DriveFile> {
@@ -260,7 +283,7 @@ async function uploadFileSingleRequest(file: File | Blob, options: UploadOptions
 }
 
 async function uploadFileChunked(file: File | Blob, options: UploadOptions, signal: AbortSignal): Promise<Misskey.entities.DriveFile> {
-	const initResponse = await sendUploadRequest<ChunkUploadInitResponse>('drive/files/upload-init', JSON.stringify({
+	const initResponse = await sendChunkedUploadRequest<ChunkUploadInitResponse>('drive/files/upload-init', JSON.stringify({
 		i: $i!.token,
 		name: options.name ?? (file instanceof File ? file.name : 'untitled'),
 		size: file.size,
@@ -270,6 +293,7 @@ async function uploadFileChunked(file: File | Blob, options: UploadOptions, sign
 		force: true,
 	}), {
 		signal,
+		timeout: 30000,
 		contentType: 'application/json',
 	});
 
@@ -285,6 +309,9 @@ async function uploadFileChunked(file: File | Blob, options: UploadOptions, sign
 
 	const CONCURRENCY = 3;
 	const chunkProgress = new Map<number, number>();
+	const transfers = new AbortController();
+	const stopTransfers = () => transfers.abort();
+	let allReceived = false;
 
 	const emitTransferProgress = () => {
 		if (options.onProgress == null) return;
@@ -301,66 +328,55 @@ async function uploadFileChunked(file: File | Blob, options: UploadOptions, sign
 	};
 
 	async function uploadChunkWithRetry(chunk: (typeof chunks)[0]): Promise<void> {
-		let attempt = 0;
-		chunkProgress.set(chunk.index, 0);
+		const formData = new FormData();
+		formData.append('i', $i!.token);
+		formData.append('sessionId', initResponse.sessionId);
+		formData.append('index', chunk.index.toString());
+		formData.append('file', chunk.blob);
 
-		while (attempt <= MAX_RETRIES) {
-			try {
-				const formData = new FormData();
-				formData.append('i', $i!.token);
-				formData.append('sessionId', initResponse.sessionId);
-				formData.append('index', chunk.index.toString());
-				formData.append('file', chunk.blob);
-
-				await sendUploadRequest<void>('drive/files/upload-chunk', formData, {
-					signal,
-					onProgress: options.onProgress == null ? undefined : ev => {
-						if (ev.lengthComputable) {
-							chunkProgress.set(chunk.index, Math.min(chunk.blob.size, ev.loaded));
-							emitTransferProgress();
-						}
-					},
-				});
-
-				chunkProgress.set(chunk.index, chunk.blob.size);
-				emitTransferProgress();
-
-				return;
-			} catch (error) {
-				if (error instanceof UploadAbortedError) throw error;
-
-				if (error instanceof UploadRequestError) {
-					if (error.status >= 400 && error.status < 500) throw error;
-
-					chunkProgress.set(chunk.index, 0);
+		const result = await sendChunkedUploadRequest<{ uploaded: number }>('drive/files/upload-chunk', formData, {
+			signal: transfers.signal,
+			timeout: 120000,
+			onProgress: options.onProgress == null ? undefined : ev => {
+				if (!transfers.signal.aborted && ev.lengthComputable && ev.loaded > (chunkProgress.get(chunk.index) ?? 0)) {
+					chunkProgress.set(chunk.index, Math.min(chunk.blob.size, ev.loaded));
 					emitTransferProgress();
-					attempt++;
-					if (attempt > MAX_RETRIES) throw error;
-
-					const delay = Math.pow(2, attempt - 1) * 1000;
-					await waitWithAbort(signal, delay);
-					continue;
 				}
+			},
+		});
 
-				throw error;
-			}
+		throwIfAborted(transfers.signal);
+		chunkProgress.set(chunk.index, chunk.blob.size);
+		emitTransferProgress();
+		// 別のチャンクの応答だけが失われていても、サーバーに全件揃ったら再送は不要。
+		if (result?.uploaded === chunks.length) {
+			allReceived = true;
+			stopTransfers();
 		}
 	}
 
 	let nextIndex = 0;
 
 	async function worker(): Promise<void> {
-		while (true) {
-			throwIfAborted(signal);
+		while (!transfers.signal.aborted) {
 			const currentIndex = nextIndex++;
 			if (currentIndex >= chunks.length) return;
 			await uploadChunkWithRetry(chunks[currentIndex]);
 		}
 	}
 
-	await Promise.all(
-		Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, () => worker()),
-	);
+	signal.addEventListener('abort', stopTransfers, { once: true });
+	try {
+		await Promise.all(
+			Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, () => worker()),
+		);
+	} catch (error) {
+		if (!allReceived) throw error;
+	} finally {
+		// Promise.all が失敗しても他の送信や再試行は自動では止まらない。
+		stopTransfers();
+		signal.removeEventListener('abort', stopTransfers);
+	}
 
 	throwIfAborted(signal);
 	options.onProgress?.({
@@ -368,11 +384,12 @@ async function uploadFileChunked(file: File | Blob, options: UploadOptions, sign
 		loaded: file.size * CHUNK_TRANSFER_PROGRESS_WEIGHT,
 	});
 
-	const driveFile = await sendUploadRequest<Misskey.entities.DriveFile>('drive/files/upload-commit', JSON.stringify({
+	const driveFile = await sendChunkedUploadRequest<Misskey.entities.DriveFile>('drive/files/upload-commit', JSON.stringify({
 		i: $i!.token,
 		sessionId: initResponse.sessionId,
 	}), {
 		signal,
+		timeout: 300000,
 		contentType: 'application/json',
 	});
 

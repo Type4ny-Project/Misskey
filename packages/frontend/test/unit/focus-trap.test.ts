@@ -22,7 +22,7 @@ function createElement(zIndex = 0): HTMLElement {
 }
 
 function trap(element: HTMLElement): () => void {
-	const { release } = focusTrap(element);
+	const { release } = focusTrap(element, { zIndex: Number(element.style.zIndex) });
 	releases.push(release);
 	return release;
 }

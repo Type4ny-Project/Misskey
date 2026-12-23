@@ -12,6 +12,7 @@ import { $i } from '@/i.js';
 type Snapshot = Misskey.entities.CallsRoomsShowResponse;
 type EventBase = { sequence: number; roomRevision: number };
 export type CallsRevokedEvent = Parameters<Misskey.Channels['callsRoom']['events']['revoked']>[0];
+export type CallsTrackChangeEvent = { participantId: string; publicationId: string; available: boolean };
 
 const SPEAKING_REFRESH_INTERVAL_MS = 750;
 
@@ -26,7 +27,8 @@ export function createCallsRoomConnection(roomId: string) {
 	const lastRoomRevision = ref(0);
 	const stream = useStream();
 	const channel = stream.useChannel('callsRoom', { roomId });
-	const trackListeners = new Set<() => void>();
+	const trackListeners = new Set<(event?: CallsTrackChangeEvent) => void>();
+	const muteListeners = new Set<(event: { participantId: string; isMuted: boolean; roomRevision: number; forced: boolean }) => void>();
 	const revocationListeners = new Set<(event: CallsRevokedEvent) => void>();
 	let ownParticipantId: string | null = null;
 	let lastSentSpeaking: boolean | null = null;
@@ -47,13 +49,29 @@ export function createCallsRoomConnection(roomId: string) {
 		}
 	}
 
-	function accept(event: EventBase, apply: () => void) {
-		if (event.roomRevision < lastRoomRevision.value) return;
-		if (event.sequence <= lastSequence.value && event.roomRevision <= lastRoomRevision.value) return;
-		lastSequence.value = event.sequence;
-		lastRoomRevision.value = event.roomRevision;
-		if (room.value != null && room.value.revision !== event.roomRevision) room.value = { ...room.value, revision: event.roomRevision };
+	function accept(event: EventBase, apply: () => void, bypassRevisionGate = false) {
+		if (!bypassRevisionGate) {
+			if (event.roomRevision < lastRoomRevision.value) return;
+			if (event.sequence <= lastSequence.value && event.roomRevision <= lastRoomRevision.value) return;
+		}
+		const missedRevision = lastRoomRevision.value > 0 && event.roomRevision > lastRoomRevision.value + 1;
+		const advancedRevision = event.roomRevision > lastRoomRevision.value;
+		// Bypassed track/videoStopped notifications must never advance normal sequence tracking;
+		// normal events on a newer revision reset lastSequence so post-reset sequences are accepted.
+		if (!bypassRevisionGate) {
+			lastSequence.value = advancedRevision ? event.sequence : Math.max(lastSequence.value, event.sequence);
+		}
+		if (advancedRevision) {
+			lastRoomRevision.value = event.roomRevision;
+			if (room.value != null && room.value.revision !== event.roomRevision) room.value = { ...room.value, revision: event.roomRevision };
+		}
 		apply();
+		if (missedRevision) {
+			void refresh().then(() => {
+				if (room.value?.state !== 'open') return;
+				for (const listener of trackListeners) listener();
+			}).catch(() => undefined);
+		}
 	}
 
 	function resetSpeakingSendGate(): void {
@@ -113,7 +131,10 @@ export function createCallsRoomConnection(roomId: string) {
 		}
 	}));
 	channel.on('role', event => accept(event, () => {
-		participants.value = participants.value.map(participant => participant.id === event.participantId ? { ...participant, role: event.role } : participant);
+		participants.value = participants.value.map(participant => {
+			if (participant.id !== event.participantId) return participant;
+			return { ...participant, role: event.role, isMuted: event.isMuted ?? participant.isMuted, speakerRequestedAt: null };
+		});
 		if (room.value != null) room.value = { ...room.value, revision: event.roomRevision };
 	}));
 	channel.on('speakerRequest', event => accept(event, () => {
@@ -127,9 +148,14 @@ export function createCallsRoomConnection(roomId: string) {
 			nextParticipantIds.delete(event.participantId);
 			speakingParticipantIds.value = nextParticipantIds;
 		}
+		for (const listener of muteListeners) listener({ participantId: event.participantId, isMuted: event.isMuted, roomRevision: event.roomRevision, forced: Boolean(event.forced) });
 	}));
-	channel.on('track', event => accept(event, () => { for (const listener of trackListeners) listener(); }));
-	channel.on('videoStopped', event => accept(event, () => { for (const listener of trackListeners) listener(); }));
+	// Media track notifications can arrive with the pre-unmute roomRevision after the mute=false event; never drop them.
+	channel.on('track', event => accept(event, () => {
+		const change: CallsTrackChangeEvent = { participantId: event.participantId, publicationId: event.publicationId, available: event.available };
+		for (const listener of trackListeners) listener(change);
+	}, true));
+	channel.on('videoStopped', event => accept(event, () => { for (const listener of trackListeners) listener(); }, true));
 	channel.on('speaking', event => accept(event, () => {
 		// A speaking aggregate can still contain an ID briefly after its mute event.
 		const participantIds = mutedParticipantIds.value.size === 0 ? event.participantIds : event.participantIds.filter(participantId => !mutedParticipantIds.value.has(participantId));
@@ -159,7 +185,8 @@ export function createCallsRoomConnection(roomId: string) {
 		setMuted(isMuted: boolean) { resetSpeakingSendGate(); channel.send('mute', isMuted); },
 		setSpeaking,
 		heartbeat(connectionId: string, generation: number) { channel.send('heartbeat', { connectionId, generation }); },
-		onTrackChange(listener: () => void) { trackListeners.add(listener); return () => trackListeners.delete(listener); },
+		onTrackChange(listener: (event?: CallsTrackChangeEvent) => void) { trackListeners.add(listener); return () => trackListeners.delete(listener); },
+		onMute(listener: (event: { participantId: string; isMuted: boolean; roomRevision: number; forced: boolean }) => void) { muteListeners.add(listener); return () => muteListeners.delete(listener); },
 		onRevoked(listener: (event: CallsRevokedEvent) => void) { revocationListeners.add(listener); return () => revocationListeners.delete(listener); },
 		dispose,
 	};

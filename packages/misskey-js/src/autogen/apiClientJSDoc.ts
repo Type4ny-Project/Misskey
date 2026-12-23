@@ -1617,6 +1617,17 @@ declare module '../api.js' {
      *
      * **Credential required**: *Yes* / **Permission**: *write:calls*
      */
+    request<E extends 'calls/media/tracks/activate', P extends Endpoints[E]['req']>(
+      endpoint: E,
+      params: P,
+      credential?: string | null,
+    ): Promise<SwitchCaseResponseType<E, P>>;
+
+    /**
+     * No description provided.
+     *
+     * **Credential required**: *Yes* / **Permission**: *write:calls*
+     */
     request<E extends 'calls/media/tracks/close', P extends Endpoints[E]['req']>(
       endpoint: E,
       params: P,
@@ -2669,7 +2680,7 @@ declare module '../api.js' {
     ): Promise<SwitchCaseResponseType<E, P>>;
 
     /**
-     * Upload a new drive file.
+     * Upload a new drive file. Send a Bearer token in the Authorization header or place the `i` field before the `file` part.
      *
      * **Credential required**: *Yes* / **Permission**: *write:drive*
      */

@@ -41,6 +41,7 @@ type Source = {
 	trustProxy?: FastifyServerOptions['trustProxy'];
 	chmodSocket?: string;
 	enableIpRateLimit?: boolean;
+	guestTimelinePagesPerMinute?: number;
 	disableHsts?: boolean;
 	db: {
 		host: string;
@@ -134,6 +135,7 @@ type Source = {
 	inboxJobMaxAttempts?: number;
 
 	mediaProxy?: string;
+	urlPreviewSummaryProxyUrl?: string;
 	videoThumbnailGenerator?: string;
 	cloudflareRealtime?: {
 		enabled?: boolean;
@@ -174,6 +176,7 @@ export type Config = {
 	trustProxy: NonNullable<FastifyServerOptions['trustProxy']>;
 	chmodSocket: string | undefined;
 	enableIpRateLimit: boolean;
+	guestTimelinePagesPerMinute: number;
 	disableHsts: boolean | undefined;
 	db: {
 		host: string;
@@ -262,6 +265,7 @@ export type Config = {
 	rootDir: string;
 	mediaProxy: string;
 	externalMediaProxyEnabled: boolean;
+	urlPreviewSummaryProxyUrl: string | null;
 	videoThumbnailGenerator: string | null;
 	redis: RedisOptionsResolved;
 	redisForPubsub: RedisOptionsResolved;
@@ -338,6 +342,10 @@ export function loadConfig(): Config {
 	const frontendEmbedManifestExists = fs.existsSync(resolve(projectBuiltDir, '_frontend_embed_vite_/manifest.json'));
 
 	const config = loadYaml(fs.readFileSync(path, 'utf-8')) as Source;
+	const guestTimelinePagesPerMinute = config.guestTimelinePagesPerMinute ?? 5;
+	if (!Number.isSafeInteger(guestTimelinePagesPerMinute) || guestTimelinePagesPerMinute < 0) {
+		throw new Error('guestTimelinePagesPerMinute must be a non-negative integer');
+	}
 	if (config.cloudflareRealtime != null) {
 		if (config.cloudflareRealtime.appId.trim() === '' || config.cloudflareRealtime.appSecret.trim() === '') {
 			throw new Error('cloudflareRealtime.appId and appSecret must both be non-empty');
@@ -352,8 +360,8 @@ export function loadConfig(): Config {
 			}
 		}
 		for (const [name, value] of Object.entries({
-			maxSessionsPerApplication: config.cloudflareRealtime.maxSessionsPerApplication ?? 10,
-			maxPublishedTracksPerApplication: config.cloudflareRealtime.maxPublishedTracksPerApplication ?? 8,
+			maxSessionsPerApplication: config.cloudflareRealtime.maxSessionsPerApplication ?? 100,
+			maxPublishedTracksPerApplication: config.cloudflareRealtime.maxPublishedTracksPerApplication ?? 64,
 		})) {
 			if (!Number.isSafeInteger(value) || value < 1 || value > 10_000) throw new Error(`cloudflareRealtime.${name} must be an integer between 1 and 10000`);
 		}
@@ -394,6 +402,7 @@ export function loadConfig(): Config {
 		chmodSocket: config.chmodSocket,
 		disableHsts: config.disableHsts,
 		enableIpRateLimit: config.enableIpRateLimit ?? true,
+		guestTimelinePagesPerMinute,
 		host,
 		hostname,
 		scheme,
@@ -428,8 +437,8 @@ export function loadConfig(): Config {
 			enabled: config.cloudflareRealtime.enabled ?? true,
 			appId: config.cloudflareRealtime.appId,
 			appSecret: config.cloudflareRealtime.appSecret,
-			maxSessionsPerApplication: config.cloudflareRealtime.maxSessionsPerApplication ?? 10,
-			maxPublishedTracksPerApplication: config.cloudflareRealtime.maxPublishedTracksPerApplication ?? 8,
+			maxSessionsPerApplication: config.cloudflareRealtime.maxSessionsPerApplication ?? 100,
+			maxPublishedTracksPerApplication: config.cloudflareRealtime.maxPublishedTracksPerApplication ?? 64,
 			disabledApplicationIds: config.cloudflareRealtime.disabledApplicationIds ?? [],
 			turn: config.cloudflareRealtime.turn == null ? undefined : {
 				tokenId: config.cloudflareRealtime.turn.tokenId,
@@ -447,6 +456,7 @@ export function loadConfig(): Config {
 		inboxJobMaxAttempts: config.inboxJobMaxAttempts,
 		mediaProxy: externalMediaProxy ?? internalMediaProxy,
 		externalMediaProxyEnabled: externalMediaProxy !== null && externalMediaProxy !== internalMediaProxy,
+		urlPreviewSummaryProxyUrl: validateUrlPreviewSummaryProxyUrl(config.urlPreviewSummaryProxyUrl),
 		videoThumbnailGenerator: config.videoThumbnailGenerator ?
 			config.videoThumbnailGenerator.endsWith('/') ? config.videoThumbnailGenerator.substring(0, config.videoThumbnailGenerator.length - 1) : config.videoThumbnailGenerator
 			: null,
@@ -474,6 +484,18 @@ function tryCreateUrl(url: string) {
 	} catch (_) {
 		throw new Error(`url="${url}" is not a valid URL.`);
 	}
+}
+
+function validateUrlPreviewSummaryProxyUrl(value: string | undefined) {
+	const proxyUrl = value?.trim();
+	if (proxyUrl == null || proxyUrl === '') return null;
+
+	// 管理画面（meta）の値より優先するので、書き間違いは起動時に設定キーを明示して落とす
+	const parsedUrl = URL.parse(proxyUrl);
+	if (parsedUrl == null || (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:')) {
+		throw new Error(`urlPreviewSummaryProxyUrl=${JSON.stringify(value)} is invalid. It must be an http or https URL.`);
+	}
+	return proxyUrl;
 }
 
 function validateJobConcurrency(key: string, value: number | undefined) {

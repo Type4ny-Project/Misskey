@@ -3,39 +3,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import * as fs from 'node:fs';
-import { promises as fsp } from 'node:fs';
-import { pipeline } from 'node:stream/promises';
-import { Inject, Injectable } from '@nestjs/common';
-import * as Redis from 'ioredis';
+import * as fs from 'node:fs/promises';
+import { Injectable } from '@nestjs/common';
+import { chunkSize, DriveUploadService } from '@/core/DriveUploadService.js';
 import { Endpoint } from '@/server/api/endpoint-base.js';
-import { DI } from '@/di-symbols.js';
 import { ApiError } from '../../../error.js';
-
-const chunkSize = 5 * 1024 * 1024;
-const sessionTtl = 60 * 30;
-
-type UploadSession = {
-	sessionId: string;
-	userId: string;
-	name: string;
-	size: number;
-	folderId: string | null;
-	isSensitive: boolean;
-	comment: string | null;
-	force: boolean;
-	totalChunks: number;
-	tempDir: string;
-	tempFilePath: string;
-};
-
-function getSessionKey(sessionId: string): string {
-	return `drive:chunk-upload:session:${sessionId}`;
-}
-
-function getChunksKey(sessionId: string): string {
-	return `drive:chunk-upload:session:${sessionId}:chunks`;
-}
 
 export const meta = {
 	tags: ['drive'],
@@ -90,8 +62,7 @@ export const paramDef = {
 @Injectable()
 export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-disable-line import/no-default-export
 	constructor(
-		@Inject(DI.redis)
-		private redisClient: Redis.Redis,
+		private driveUploadService: DriveUploadService,
 	) {
 		super(meta, paramDef, async (ps, me, _, file, cleanup) => {
 			if (file == null) {
@@ -99,48 +70,25 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			}
 
 			try {
-				const sessionJson = await this.redisClient.get(getSessionKey(ps.sessionId));
-				if (sessionJson == null) {
+				const session = await this.driveUploadService.getSession(ps.sessionId, me.id);
+				if (session == null) {
 					throw new ApiError(meta.errors.sessionNotFound);
 				}
 
-				const session = JSON.parse(sessionJson) as UploadSession;
-				if (session.userId !== me.id) {
-					throw new ApiError(meta.errors.sessionNotFound);
-				}
-
-				if (!Number.isInteger(ps.index) || ps.index < 0 || ps.index >= session.totalChunks) {
+				if (!Number.isInteger(ps.index) || ps.index < 0 || ps.index >= Math.ceil(session.size / chunkSize)) {
 					throw new ApiError(meta.errors.invalidChunkIndex);
 				}
 
-				const stats = await fsp.stat(file.path);
-				const actualChunkSize = stats.size;
+				const { size } = await fs.stat(file.path);
 				const expectedChunkSize = Math.min(chunkSize, session.size - (ps.index * chunkSize));
 
-				if (actualChunkSize > chunkSize || actualChunkSize !== expectedChunkSize) {
+				if (size !== expectedChunkSize) {
 					throw new ApiError(meta.errors.invalidChunkSize);
 				}
 
-				await pipeline(
-					fs.createReadStream(file.path),
-					fs.createWriteStream(session.tempFilePath, {
-						flags: 'r+',
-						start: ps.index * chunkSize,
-					}),
-				);
-
-				const uploadedResult = await this.redisClient.multi()
-					.sadd(getChunksKey(ps.sessionId), String(ps.index))
-					.scard(getChunksKey(ps.sessionId))
-					.expire(getSessionKey(ps.sessionId), sessionTtl)
-					.expire(getChunksKey(ps.sessionId), sessionTtl)
-					.exec();
-
-				const uploaded = Number(uploadedResult?.[1]?.[1] ?? 0);
-
-				return {
-					uploaded,
-				};
+				const uploaded = await this.driveUploadService.saveChunk(session, ps.index, file.path);
+				if (uploaded == null) throw new ApiError(meta.errors.sessionNotFound);
+				return { uploaded };
 			} finally {
 				cleanup?.();
 			}

@@ -219,6 +219,7 @@ export type CallsMediaRenegotiateRequest = operations['calls___media___renegotia
 export type CallsMediaRenegotiateResponse = operations['calls___media___renegotiate']['responses']['200']['content']['application/json'];
 export type CallsMediaSessionCreateRequest = operations['calls___media___session___create']['requestBody']['content']['application/json'];
 export type CallsMediaSessionCreateResponse = operations['calls___media___session___create']['responses']['200']['content']['application/json'];
+export type CallsMediaTracksActivateRequest = operations['calls___media___tracks___activate']['requestBody']['content']['application/json'];
 export type CallsMediaTracksCloseRequest = operations['calls___media___tracks___close']['requestBody']['content']['application/json'];
 export type CallsMediaTracksCloseResponse = operations['calls___media___tracks___close']['responses']['200']['content']['application/json'];
 export type CallsMediaTracksPublishRequest = operations['calls___media___tracks___publish']['requestBody']['content']['application/json'];

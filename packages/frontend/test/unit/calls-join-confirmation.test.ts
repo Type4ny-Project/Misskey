@@ -339,7 +339,7 @@ describe('Calls room window', () => {
 			{ type: 'warning', title: 'Speaker', text: i18n.ts._calls.stopParticipantScreenSharingConfirm },
 			{ type: 'warning', title: 'Speaker', text: i18n.ts._calls.removeParticipantConfirm },
 		]);
-		if (actor === 'moderator') expect(menu.map(item => item.text)).toEqual([i18n.ts._calls.mute, i18n.ts._calls.stopCamera, i18n.ts._calls.stopScreenSharing, i18n.ts._calls.removeParticipant]);
+		if (actor === 'moderator') expect(menu.map(item => item.text)).toEqual([i18n.ts._calls.demoteListener, i18n.ts._calls.mute, i18n.ts._calls.stopCamera, i18n.ts._calls.stopScreenSharing, i18n.ts._calls.removeParticipant]);
 	});
 
 	test.each(['mute', 'stopCamera', 'stopScreenSharing', 'removeParticipant'] as const)('waits for confirmation and cancels %s without a moderation API call', async action => {
@@ -389,7 +389,7 @@ describe('Calls room window', () => {
 		const view = render(MkCallsRoomWindow, { props: { roomId: 'room' }, global: { stubs } });
 		await fireEvent.click(view.getByRole('button', { name: i18n.ts.details }));
 		await waitFor(() => expect(os.popupMenu).toHaveBeenCalled());
-		expect((vi.mocked(os.popupMenu).mock.calls[0][0] as MenuButton[]).map(item => item.text)).toEqual([...(hasScreen ? [i18n.ts._calls.stopScreenSharing] : []), i18n.ts._calls.removeParticipant]);
+		expect((vi.mocked(os.popupMenu).mock.calls[0][0] as MenuButton[]).map(item => item.text)).toEqual([i18n.ts._calls.demoteListener, ...(hasScreen ? [i18n.ts._calls.stopScreenSharing] : []), i18n.ts._calls.removeParticipant]);
 	});
 
 	test('does not prompt or offer to join when the role disallows participation', async () => {

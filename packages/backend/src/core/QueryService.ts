@@ -295,7 +295,6 @@ export class QueryService {
 					.orWhere('note.userId = :meId')
 				// または 自分宛て
 					.orWhere(':meIdAsList <@ note.visibleUserIds')
-					.orWhere(':meIdAsList <@ note.mentions')
 					.orWhere(new Brackets(qb => {
 						qb
 						// または フォロワー宛ての投稿であり、
@@ -305,7 +304,9 @@ export class QueryService {
 								// 自分がフォロワーである
 									.where(`note.userId IN (${ followingQuery.getQuery() })`)
 								// または 自分の投稿へのリプライ
-									.orWhere('note.replyUserId = :meId');
+									.orWhere('note.replyUserId = :meId')
+								// または 自分へのメンション (specified の場合はメンションされていても visibleUserIds に含まれていなければ見れない)
+									.orWhere(':meIdAsList <@ note.mentions');
 							}));
 					}));
 			}));
@@ -340,7 +341,9 @@ export class QueryService {
 		if (this.meta.blockedHosts.length === 0) {
 			nonBlockedHostQuery = () => '1=1';
 		} else {
-			nonBlockedHostQuery = (match: string) => `${match} NOT ILIKE ALL(ARRAY[:...blocked])`;
+			// 配列を展開すると、PostgreSQL が計画時にホストの各列と全パターンの一致率を推定する。
+			// 非相関サブクエリで実行時に配列を渡す。外側の型指定で ALL は配列比較になる。
+			nonBlockedHostQuery = (match: string) => `${match} NOT ILIKE ALL((SELECT :blocked::text[])::text[])`;
 			q.setParameters({ blocked: this.meta.blockedHosts.flatMap(x => [x, `%.${x}`]) });
 		}
 

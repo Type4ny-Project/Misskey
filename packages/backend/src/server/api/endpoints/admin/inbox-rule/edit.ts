@@ -10,6 +10,8 @@ import { IdService } from '@/core/IdService.js';
 import { DI } from '@/di-symbols.js';
 import { ModerationLogService } from '@/core/ModerationLogService.js';
 import { ApiError } from '@/server/api/error.js';
+import { GlobalEventService } from '@/core/GlobalEventService.js';
+import { InboxRuleService } from '@/core/InboxRuleService.js';
 
 export const meta = {
 	tags: ['admin'],
@@ -48,6 +50,9 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 	constructor(
 		@Inject(DI.inboxRuleRepository)
 		private inboxRuleRepository: InboxRuleRepository,
+
+		private globalEventService: GlobalEventService,
+		private inboxRuleService: InboxRuleService,
 	) {
 		super(meta, paramDef, async (ps, me) => {
 			const rule = await this.inboxRuleRepository.findOneBy({ id: ps.id });
@@ -60,6 +65,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				action: ps.action ?? rule.action,
 				description: ps.description ?? rule.description,
 			});
+			this.inboxRuleService.invalidateRulesCache();
+			this.globalEventService.publishInternalEvent('inboxRulesUpdated');
 		});
 	}
 }

@@ -148,6 +148,28 @@ describe('ReactionService', () => {
 	});
 
 	describe('create', () => {
+		test.each([
+			{ existing: ['👍'], limit: 3 },
+			{ existing: ['🍅', '🍮'], limit: 2 },
+			{ existing: [], limit: 0 },
+		])('重複または上限到達時は挿入しない（$existing, 上限 $limit）', async ({ existing, limit }) => {
+			const find = vi.fn().mockResolvedValue(existing.map(reaction => ({ reaction })));
+			const insert = vi.fn();
+			const service: ReactionService = Object.assign(Object.create(ReactionService.prototype), {
+				noteEntityService: { isVisibleForMe: () => true },
+				idService: { gen: () => 'reaction-id' },
+				noteReactionsRepository: { find, insert },
+				roleService: { getUserPolicies: () => ({ reactionLimit: limit }) },
+			});
+			await assert.rejects(service.create(
+				{ id: 'user', host: null, isBot: false },
+				{ id: 'note', userId: 'user', renoteId: null } as never,
+				'like',
+			), { id: '51c42bb4-931a-456b-bff7-e5a8a70dd298' });
+			assert.strictEqual(find.mock.calls.length, 1);
+			assert.strictEqual(insert.mock.calls.length, 0);
+		});
+
 		test('ローカル限定カスタム絵文字はリモートノートへのリアクションではハートにフォールバックする', async () => {
 			const inserted: Array<{ reaction: string }> = [];
 			const service = new ReactionService(
@@ -167,6 +189,7 @@ describe('ReactionService', () => {
 					}),
 				} as never,
 				{
+					find: vi.fn().mockResolvedValue([]),
 					insert: vi.fn(async (record: { reaction: string }) => {
 						inserted.push(record);
 					}),
@@ -184,7 +207,7 @@ describe('ReactionService', () => {
 						}]])),
 					},
 				} as never,
-				{ getUserRoles: vi.fn() } as never,
+				{ getUserRoles: vi.fn(), getUserPolicies: vi.fn().mockResolvedValue({ reactionLimit: 3 }) } as never,
 				{ isLocalUser: (user: { host: string | null }) => user.host == null } as never,
 				{ isVisibleForMe: vi.fn().mockResolvedValue(true) } as never,
 				{ checkBlocked: vi.fn().mockResolvedValue(false) } as never,
@@ -205,6 +228,7 @@ describe('ReactionService', () => {
 				} as never,
 				{ createNotification: vi.fn() } as never,
 				{ update: vi.fn() } as never,
+				{ fetch: vi.fn().mockResolvedValue(null) } as never,
 			);
 
 			await service.create(
@@ -228,6 +252,77 @@ describe('ReactionService', () => {
 			);
 
 			assert.strictEqual(inserted[0].reaction, '❤');
+		});
+
+		test('未対応と分かっているリモートサーバーへのリアクションは Like (❤) にフォールバックする', async () => {
+			const inserted: Array<{ reaction: string }> = [];
+			const renderLike = vi.fn().mockResolvedValue({});
+			const service: ReactionService = Object.assign(Object.create(ReactionService.prototype), {
+				meta: { enableReactionsBuffering: false, enableChartsForRemoteUser: false, mediaSilencedHosts: [] },
+				noteEntityService: { isVisibleForMe: vi.fn().mockResolvedValue(true) },
+				userBlockingService: { checkBlocked: vi.fn().mockResolvedValue(false) },
+				federatedInstanceService: {
+					fetch: vi.fn().mockResolvedValue({ softwareName: 'mastodon', maxReactionsPerAccount: null, supportsEmojiReactions: null }),
+				},
+				idService: { gen: vi.fn(() => 'reaction-id'), parse: vi.fn(() => ({ date: new Date() })) },
+				noteReactionsRepository: {
+					find: vi.fn().mockResolvedValue([]),
+					insert: vi.fn(async (record: { reaction: string }) => { inserted.push(record); }),
+				},
+				roleService: { getUserPolicies: vi.fn().mockResolvedValue({ reactionLimit: 3 }) },
+				notesRepository: {
+					createQueryBuilder: () => ({
+						update: () => ({
+							set: () => ({
+								where: () => ({
+									setParameters: () => ({
+										execute: vi.fn().mockResolvedValue(undefined),
+									}),
+								}),
+							}),
+						}),
+					}),
+				},
+				featuredService: { updateInChannelNotesRanking: vi.fn(), updateGlobalNotesRanking: vi.fn(), updatePerUserNotesRanking: vi.fn() },
+				perUserReactionsChart: { update: vi.fn() },
+				customEmojiService: { localEmojisCache: { fetch: vi.fn().mockResolvedValue(new Map()) } },
+				emojisRepository: { findOne: vi.fn() },
+				globalEventService: { publishNoteStream: vi.fn() },
+				notificationService: { createNotification: vi.fn() },
+				userEntityService: { isLocalUser: () => true },
+				apRendererService: { addContext: (content: unknown) => content, renderLike },
+				apDeliverManagerService: {
+					createDeliverManager: () => ({
+						addDirectRecipe: vi.fn(),
+						addFollowersRecipe: vi.fn(),
+						execute: vi.fn().mockResolvedValue(undefined),
+					}),
+				},
+				usersRepository: { findOneBy: vi.fn().mockResolvedValue({ id: 'remote-user' }) },
+			});
+
+			await service.create(
+				{ id: 'local-user', host: null, isBot: false },
+				{
+					id: 'remote-note',
+					userId: 'remote-user',
+					userHost: 'mastodon.example',
+					renoteId: null,
+					renote: null,
+					renoteUserHost: null,
+					reactionAcceptance: null,
+					reactionAndUserPairCache: [],
+					localOnly: false,
+					visibility: 'public',
+					replyId: null,
+					channelId: null,
+					visibleUserIds: [],
+				} as never,
+				'👍',
+			);
+
+			assert.strictEqual(inserted[0].reaction, '\u2764');
+			assert.strictEqual(renderLike.mock.calls[0][0].reaction, '\u2764');
 		});
 	});
 });

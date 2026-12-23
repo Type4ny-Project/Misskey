@@ -55,10 +55,53 @@ describe('CallsMediaRevocationService', () => {
 		expect(events.publish).not.toHaveBeenCalled();
 	});
 
+	test('keeps microphone bindings when provider close fails during moderation mute to avoid ghost tracks', async () => {
+		const bindings = { listRoomPublications: vi.fn().mockResolvedValue([{ id: 'mic-1', participantId: participant.id, mediaSource: 'microphone', providerSessionId: 'session-a', providerMid: '0' }]), removePublication: vi.fn() };
+		const events = { publish: vi.fn() };
+		const service = new CallsMediaRevocationService({} as never, {} as never, {} as never, bindings as never, { closeTracks: vi.fn().mockRejectedValue(new Error('sfu error')) } as never, events as never, {} as never, { releaseTrack: vi.fn() } as never);
+		await service.stopParticipantMicrophone(participant, 3);
+		expect(bindings.removePublication).not.toHaveBeenCalled();
+		expect(events.publish).not.toHaveBeenCalled();
+	});
+
+	test('still notifies and removes microphone binding when quota release fails after SFU close succeeds', async () => {
+		const bindings = { listRoomPublications: vi.fn().mockResolvedValue([{ id: 'mic-1', participantId: participant.id, mediaSource: 'microphone', providerSessionId: 'session-a', providerMid: '0', applicationId: 'app-a', providerTrackName: 'mic-track' }]), removePublication: vi.fn() };
+		const events = { publish: vi.fn() };
+		const quota = { releaseTrack: vi.fn().mockRejectedValue(new Error('redis error')) };
+		const service = new CallsMediaRevocationService({} as never, {} as never, {} as never, bindings as never, { closeTracks: vi.fn().mockResolvedValue({}) } as never, events as never, {} as never, quota as never);
+		await service.stopParticipantMicrophone(participant, 3);
+		expect(events.publish).toHaveBeenCalledWith(participant.roomId, 3, 'track', expect.objectContaining({ publicationId: 'mic-1', available: false }));
+		expect(bindings.removePublication).toHaveBeenCalledWith('mic-1');
+	});
+
+	test('skipIfLive closes only older generations without revoking a rejoined participant connection', async () => {
+		const oldPub = { id: 'old-pub', participantId: participant.id, generation: 1, providerSessionId: 'old-session', providerMid: '0', applicationId: 'app-a', providerTrackName: 'old-track' };
+		const newPub = { id: 'new-pub', participantId: participant.id, generation: 2, providerSessionId: 'new-session', providerMid: '0', applicationId: 'app-a', providerTrackName: 'new-track' };
+		const live = { get: vi.fn().mockResolvedValue({ connectionId: 'new-conn', generation: 2, applicationId: 'app-a' }), clear: vi.fn() };
+		const bindings = {
+			listRoomPublications: vi.fn().mockResolvedValue([oldPub, newPub]),
+			listGenerationPublications: vi.fn().mockResolvedValue([oldPub]),
+			listSubscriptions: vi.fn().mockResolvedValue([]),
+			clearGeneration: vi.fn(),
+			clearSubscriptions: vi.fn(),
+		};
+		const provider = { closeTracks: vi.fn().mockResolvedValue({}) };
+		const events = { publish: vi.fn() };
+		const turn = { revokeParticipant: vi.fn() };
+		const quota = { release: vi.fn(), releaseTrack: vi.fn() };
+		const service = new CallsMediaRevocationService({} as never, {} as never, live as never, bindings as never, provider as never, events as never, turn as never, quota as never);
+		await service.revokeParticipant(participant, 5, 'access', { skipIfLive: true });
+		expect(live.clear).not.toHaveBeenCalled();
+		expect(turn.revokeParticipant).not.toHaveBeenCalled();
+		expect(events.publish).not.toHaveBeenCalled();
+		expect(provider.closeTracks).toHaveBeenCalledWith('old-session', [{ mid: '0' }], true);
+		expect(bindings.clearGeneration).toHaveBeenCalledWith(participant.id, 1);
+	});
+
 	afterEach(() => vi.unstubAllGlobals());
 
-	test('completes room revocation and releases media bindings after the provider session is gone', async () => {
-		vi.stubGlobal('fetch', vi.fn(async () => new Response('Session is gone', { status: 410 })));
+	test.each([404, 410])('completes room revocation and releases media bindings after the provider session returns %i', async status => {
+		vi.stubGlobal('fetch', vi.fn(async () => new Response('Session is gone', { status })));
 		const provider = new CloudflareRealtimeClient({ cloudflareRealtime: { enabled: true, appId: 'app', appSecret: 'secret' } } as Config, { providerOperation: vi.fn() } as never);
 		const publications = [{ participantId: participant.id, generation: 3, providerSessionId: 'session', providerMid: '0', applicationId: 'app', providerTrackName: 'audio' }];
 		const bindings = { listGenerationPublications: vi.fn().mockResolvedValue(publications), listSubscriptions: vi.fn().mockResolvedValue([]), clearGeneration: vi.fn(), clearSubscriptions: vi.fn() };
@@ -92,14 +135,14 @@ describe('CallsMediaRevocationService', () => {
 		expect(bindings.clearGeneration).toHaveBeenCalledWith(participant.id, 3);
 	});
 
-	test('retains close bindings when the provider fails and does not release track quota', async () => {
+	test('clears local bindings even when provider closeTracks fails while keeping unreleased track quota', async () => {
 		const bindings = { listGenerationPublications: vi.fn().mockResolvedValue([{ providerSessionId: 'session-a', providerMid: '1', applicationId: 'app-a', providerTrackName: 'audio' }]), listSubscriptions: vi.fn().mockResolvedValue([]), clearGeneration: vi.fn(), clearSubscriptions: vi.fn() };
 		const quota = { releaseTrack: vi.fn() };
 		const provider = { closeTracks: vi.fn().mockRejectedValue(new Error('close failed')) };
 		const service = new CallsMediaRevocationService({} as never, {} as never, {} as never, bindings as never, provider as never, {} as never, {} as never, quota as never);
 		await expect(service.closeGeneration(participant.id, 3)).rejects.toThrow('close failed');
-		expect(bindings.clearGeneration).not.toHaveBeenCalled();
-		expect(bindings.clearSubscriptions).not.toHaveBeenCalled();
+		expect(bindings.clearGeneration).toHaveBeenCalledWith(participant.id, 3);
+		expect(bindings.clearSubscriptions).toHaveBeenCalledWith(participant.id, 3);
 		expect(quota.releaseTrack).not.toHaveBeenCalled();
 	});
 	test('closes receive-only subscriptions on participant revocation', async () => {

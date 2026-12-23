@@ -78,7 +78,7 @@ describe('useCallsRoom streaming updates', () => {
 		expect(fixture.api).toHaveBeenCalledTimes(1);
 		cards[0].dispose();
 		expect(fixture.dispose).not.toHaveBeenCalled();
-		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker' });
+		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker', isMuted: true });
 		await vi.waitFor(() => expect(lateCard.participants.value[0]?.role).toBe('speaker'));
 		for (const card of cards.slice(1)) {
 			expect(card.participants.value[0]?.role).toBe('speaker');
@@ -103,7 +103,7 @@ describe('useCallsRoom streaming updates', () => {
 
 		session.dispose();
 		expect(fixture.dispose).not.toHaveBeenCalled();
-		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker' });
+		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker', isMuted: true });
 		await vi.waitFor(() => expect(card.participants.value[0]?.role).toBe('speaker'));
 
 		card.dispose();
@@ -163,8 +163,9 @@ describe('useCallsRoom streaming updates', () => {
 	test('ignores duplicate events and applies later events without refetching', async () => {
 		const calls = useCallsRoom('room-a');
 		await calls.refresh();
-		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker' });
+		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker', isMuted: true });
 		await vi.waitFor(() => expect(calls.participants.value[0]?.role).toBe('speaker'));
+		expect(calls.participants.value[0]?.isMuted).toBe(true);
 
 		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'listener' });
 		await Promise.resolve();
@@ -188,7 +189,7 @@ describe('useCallsRoom streaming updates', () => {
 	test('does not let an older snapshot regress a WebSocket-applied revision', async () => {
 		const calls = useCallsRoom('room-a');
 		await calls.refresh();
-		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker' });
+		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 2, participantId: 'participant-a', role: 'speaker', isMuted: true });
 		await vi.waitFor(() => expect(calls.room.value?.revision).toBe(2));
 		await calls.refresh();
 		expect(calls.room.value?.revision).toBe(2);
@@ -463,5 +464,49 @@ describe('useCallsRoom streaming updates', () => {
 		expect(speakingInvalidations).toBe(1);
 		stopRoom();
 		stopSpeaking();
+	});
+
+	test('refreshes snapshot and reconciles tracks when a room revision gap is detected', async () => {
+		const calls = useCallsRoom('room-a');
+		await calls.refresh();
+		const tracksChanged = vi.fn();
+		calls.onTrackChange(tracksChanged);
+		fixture.api.mockResolvedValueOnce({ ...snapshot, room: { ...snapshot.room, revision: 4 } });
+		fixture.channelHandlers.get('mute')?.({ sequence: 5, roomRevision: 4, participantId: 'participant-a', isMuted: true });
+		await vi.waitFor(() => expect(tracksChanged).toHaveBeenCalledOnce());
+		expect(fixture.api).toHaveBeenCalledTimes(2);
+		calls.dispose();
+	});
+
+	test('delivers track events even when a higher-revision mute event arrived first', async () => {
+		const calls = useCallsRoom('room-a');
+		await calls.refresh();
+		const tracksChanged = vi.fn();
+		calls.onTrackChange(tracksChanged);
+		fixture.channelHandlers.get('mute')?.({ sequence: 2, roomRevision: 2, participantId: 'participant-a', isMuted: true });
+		fixture.channelHandlers.get('mute')?.({ sequence: 3, roomRevision: 3, participantId: 'participant-a', isMuted: false });
+		// track event emitted before mute=false carries roomRevision 2 (< 3) and must not be dropped.
+		fixture.channelHandlers.get('track')?.({ sequence: 2, roomRevision: 2, participantId: 'participant-a', publicationId: 'pub-a', available: true, mediaKind: 'audio', mediaSource: 'microphone' });
+		expect(tracksChanged).toHaveBeenCalledOnce();
+		expect(calls.room.value?.revision).toBe(3);
+		calls.dispose();
+	});
+
+	test('resets lastSequence on a newer revision and prevents bypassed track events from blocking subsequent revoked events', async () => {
+		const calls = useCallsRoom('room-a');
+		calls.identifyParticipant('participant-a');
+		await calls.refresh();
+		const revoked = vi.fn();
+		calls.onRevoked(revoked);
+
+		// Advance to revision 3, sequence 8.
+		fixture.channelHandlers.get('mute')?.({ sequence: 8, roomRevision: 3, participantId: 'participant-a', isMuted: true });
+		// Sequence resets to 1 on revision 4 (e.g. Redis counter reset): subsequent sequence 2 revoked must be accepted.
+		fixture.channelHandlers.get('role')?.({ sequence: 1, roomRevision: 4, participantId: 'participant-a', role: 'listener', isMuted: true });
+		// A bypassed old-revision track event with higher sequence 9 must not advance normal lastSequence.
+		fixture.channelHandlers.get('track')?.({ sequence: 9, roomRevision: 3, participantId: 'participant-a', publicationId: 'pub-a', available: false, mediaKind: 'audio', mediaSource: 'microphone' });
+		fixture.channelHandlers.get('revoked')?.({ sequence: 2, roomRevision: 4, participantId: 'participant-a', reason: 'moderation' });
+		expect(revoked).toHaveBeenCalledOnce();
+		calls.dispose();
 	});
 });

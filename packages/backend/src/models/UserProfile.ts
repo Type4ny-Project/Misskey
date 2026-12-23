@@ -75,6 +75,7 @@ export class MiUserProfile {
 	})
 	public url: string | null;
 
+	@Index('IDX_user_profile_email', { where: '"email" IS NOT NULL' })
 	@Column('varchar', {
 		length: 128, nullable: true,
 		comment: 'The email address of the User.',

@@ -11,6 +11,7 @@ import { DI } from '@/di-symbols.js';
 import { bindThis } from '@/decorators.js';
 import { htmlSafeJsonStringify } from '@/misc/json-stringify-html-safe.js';
 import { MetaEntityService } from '@/core/entities/MetaEntityService.js';
+import { resolveObjectStorage } from '@/misc/resolve-object-storage.js';
 import type { FastifyReply } from 'fastify';
 import type { Manifest } from 'vite';
 import type { Config } from '@/config.js';
@@ -19,7 +20,7 @@ import type { CommonData, ViteFiles } from './views/_.js';
 
 @Injectable()
 export class HtmlTemplateService {
-	private frontendAssetsFetched = false;
+	private frontendAssetsReady?: Promise<void>;
 	private readonly frontendViteBuilt: string;
 	private readonly frontendEmbedViteBuilt: string;
 	public frontendViteFiles: ViteFiles | null = null;
@@ -96,9 +97,6 @@ export class HtmlTemplateService {
 
 	@bindThis
 	private async prepareFrontendAssets() {
-		if (this.frontendAssetsFetched) return;
-		this.frontendAssetsFetched = true;
-
 		const [
 			bootJs,
 			bootCss,
@@ -150,8 +148,41 @@ export class HtmlTemplateService {
 	}
 
 	@bindThis
+	private getPreconnectOrigins(): string[] {
+		const origins = new Set<string>();
+		let selfOrigin: string | null = null;
+		try {
+			selfOrigin = new URL(this.config.url).origin;
+		} catch {
+			// Ignore malformed config.url
+		}
+
+		const storage = resolveObjectStorage(this.config, this.meta);
+		const candidates = [
+			this.config.mediaProxy,
+			storage.useObjectStorage ? storage.objectStorageBaseUrl : null,
+		];
+		for (const candidate of candidates) {
+			if (!candidate) continue;
+			try {
+				const origin = new URL(candidate).origin;
+				if (origin !== selfOrigin) {
+					origins.add(origin);
+				}
+			} catch {
+				// Ignore relative or invalid URLs
+			}
+		}
+
+		return Array.from(origins);
+	}
+
+	@bindThis
 	public async getCommonData(): Promise<CommonData> {
-		await this.prepareFrontendAssets();
+		await (this.frontendAssetsReady ??= this.prepareFrontendAssets().catch(error => {
+			this.frontendAssetsReady = undefined;
+			throw error;
+		}));
 
 		return {
 			version: this.config.version,
@@ -166,6 +197,7 @@ export class HtmlTemplateService {
 			notFoundImageUrl: this.meta.notFoundImageUrl ?? 'https://xn--931a.moe/assets/not-found.jpg',
 			instanceUrl: this.config.url,
 			metaJson: htmlSafeJsonStringify(await this.metaEntityService.packDetailed(this.meta)),
+			preconnectOrigins: this.getPreconnectOrigins(),
 			now: Date.now(),
 			federationEnabled: this.meta.federation !== 'none',
 			frontendViteFiles: this.frontendViteFiles,

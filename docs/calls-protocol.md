@@ -3,9 +3,9 @@ SPDX-FileCopyrightText: syuilo and misskey-project
 SPDX-License-Identifier: AGPL-3.0-only
 -->
 
-# Misskey Calls protocol 1.0
+# Calls protocol 1.0
 
-Misskey Calls is a provider-neutral audio/video room protocol. Applications use the public Misskey HTTP API for commands and Cloudflare WebRTC negotiation, and the `callsRoom` WebSocket channel for authoritative room events. Provider session and track identifiers are never exposed.
+Calls is a provider-neutral audio/video room protocol. Applications use the public Misskey HTTP API for commands and Cloudflare WebRTC negotiation, and the `callsRoom` WebSocket channel for authoritative room events. Provider session and track identifiers are never exposed.
 
 ## Compatibility and authentication
 

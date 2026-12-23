@@ -8,6 +8,7 @@ import { id } from './util/id.js';
 import { MiUser } from './User.js';
 
 @Entity('following')
+@Index('IDX_following_notify_followee', ['followeeId'], { where: '"notify" IS NOT NULL' })
 @Index(['followerId', 'followeeId'], { unique: true })
 @Index(['followeeId', 'followerHost', 'isFollowerHibernated'])
 export class MiFollowing {

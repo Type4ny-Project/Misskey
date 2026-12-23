@@ -47,75 +47,53 @@ export default class FederationChart extends Chart<typeof schema> { // eslint-di
 	}
 
 	protected async tickMinor(): Promise<Partial<KVs<typeof schema>>> {
-		const suspendedInstancesQuery = this.instancesRepository.createQueryBuilder('instance')
-			.select('instance.host')
-			.where('instance.suspensionState != \'none\'');
+		const blocked = this.meta.blockedHosts.flatMap(x => [x, `%.${x}`]);
 
-		const pubsubSubQuery = this.followingsRepository.createQueryBuilder('f')
-			.select('f.followerHost')
-			.where('f.followerHost IS NOT NULL');
-
-		const subInstancesQuery = this.followingsRepository.createQueryBuilder('f')
-			.select('f.followeeHost')
-			.where('f.followeeHost IS NOT NULL');
-
-		const pubInstancesQuery = this.followingsRepository.createQueryBuilder('f')
-			.select('f.followerHost')
-			.where('f.followerHost IS NOT NULL');
-
-		// These aggregate queries can each be expensive on a large federation
-		// graph. Run them sequentially so the hourly chart tick does not issue
-		// five concurrent scans against PostgreSQL.
-		const sub = await this.followingsRepository.createQueryBuilder('following')
-			.select('COUNT(DISTINCT following.followeeHost)')
-			.where('following.followeeHost IS NOT NULL')
-			.andWhere(this.meta.blockedHosts.length === 0 ? '1=1' : 'following.followeeHost NOT ILIKE ALL(ARRAY[:...blocked])', { blocked: this.meta.blockedHosts.flatMap(x => [x, `%.${x}`]) })
-			.andWhere(`following.followeeHost NOT IN (${ suspendedInstancesQuery.getQuery() })`)
-			.getRawOne()
-			.then(x => parseInt(x.count, 10));
-
-		const pub = await this.followingsRepository.createQueryBuilder('following')
-			.select('COUNT(DISTINCT following.followerHost)')
-			.where('following.followerHost IS NOT NULL')
-			.andWhere(this.meta.blockedHosts.length === 0 ? '1=1' : 'following.followerHost NOT ILIKE ALL(ARRAY[:...blocked])', { blocked: this.meta.blockedHosts.flatMap(x => [x, `%.${x}`]) })
-			.andWhere(`following.followerHost NOT IN (${ suspendedInstancesQuery.getQuery() })`)
-			.getRawOne()
-			.then(x => parseInt(x.count, 10));
-
-		const pubsub = await this.followingsRepository.createQueryBuilder('following')
-			.select('COUNT(DISTINCT following.followeeHost)')
-			.where('following.followeeHost IS NOT NULL')
-			.andWhere(this.meta.blockedHosts.length === 0 ? '1=1' : 'following.followeeHost NOT ILIKE ALL(ARRAY[:...blocked])', { blocked: this.meta.blockedHosts.flatMap(x => [x, `%.${x}`]) })
-			.andWhere(`following.followeeHost NOT IN (${ suspendedInstancesQuery.getQuery() })`)
-			.andWhere(`following.followeeHost IN (${ pubsubSubQuery.getQuery() })`)
-			.setParameters(pubsubSubQuery.getParameters())
-			.getRawOne()
-			.then(x => parseInt(x.count, 10));
-
-		const subActive = await this.instancesRepository.createQueryBuilder('instance')
-			.select('COUNT(instance.id)')
-			.where(`instance.host IN (${ subInstancesQuery.getQuery() })`)
-			.andWhere(this.meta.blockedHosts.length === 0 ? '1=1' : 'instance.host NOT ILIKE ALL(ARRAY[:...blocked])', { blocked: this.meta.blockedHosts.flatMap(x => [x, `%.${x}`]) })
-			.andWhere('instance.suspensionState = \'none\'')
-			.andWhere('instance.isNotResponding = false')
-			.getRawOne()
-			.then(x => parseInt(x.count, 10));
-
-		const pubActive = await this.instancesRepository.createQueryBuilder('instance')
-			.select('COUNT(instance.id)')
-			.where(`instance.host IN (${ pubInstancesQuery.getQuery() })`)
-			.andWhere(this.meta.blockedHosts.length === 0 ? '1=1' : 'instance.host NOT ILIKE ALL(ARRAY[:...blocked])', { blocked: this.meta.blockedHosts.flatMap(x => [x, `%.${x}`]) })
-			.andWhere('instance.suspensionState = \'none\'')
-			.andWhere('instance.isNotResponding = false')
-			.getRawOne()
-			.then(x => parseInt(x.count, 10));
+		// Deduplicate hosts first (index-only scan on following.followeeHost / followerHost)
+		// before evaluating NOT ILIKE ALL(blocked) and suspended host exclusions so the filter
+		// runs once per unique host instead of once per following row.
+		const [row] = await this.db.query<{
+			sub: number;
+			pub: number;
+			pubsub: number;
+			subActive: number;
+			pubActive: number;
+		}[]>(
+			`WITH
+			suspended_hosts AS MATERIALIZED (
+				SELECT "host" FROM "instance" WHERE "suspensionState" != 'none'
+			),
+			raw_sub_hosts AS MATERIALIZED (
+				SELECT DISTINCT "followeeHost" AS "host" FROM "following" WHERE "followeeHost" IS NOT NULL
+			),
+			raw_pub_hosts AS MATERIALIZED (
+				SELECT DISTINCT "followerHost" AS "host" FROM "following" WHERE "followerHost" IS NOT NULL
+			),
+			sub_hosts AS MATERIALIZED (
+				SELECT h."host" FROM raw_sub_hosts h
+				WHERE (cardinality($1::text[]) = 0 OR h."host" NOT ILIKE ALL($1::text[]))
+					AND NOT EXISTS (SELECT 1 FROM suspended_hosts s WHERE s."host" = h."host")
+			),
+			pub_hosts AS MATERIALIZED (
+				SELECT h."host" FROM raw_pub_hosts h
+				WHERE (cardinality($1::text[]) = 0 OR h."host" NOT ILIKE ALL($1::text[]))
+					AND NOT EXISTS (SELECT 1 FROM suspended_hosts s WHERE s."host" = h."host")
+			)
+			SELECT
+				(SELECT COUNT(*)::int FROM sub_hosts) AS "sub",
+				(SELECT COUNT(*)::int FROM pub_hosts) AS "pub",
+				(SELECT COUNT(*)::int FROM sub_hosts s INNER JOIN pub_hosts p ON p."host" = s."host") AS "pubsub",
+				(SELECT COUNT(*)::int FROM "instance" i INNER JOIN sub_hosts s ON s."host" = i."host" WHERE i."suspensionState" = 'none' AND i."isNotResponding" = false) AS "subActive",
+				(SELECT COUNT(*)::int FROM "instance" i INNER JOIN pub_hosts p ON p."host" = i."host" WHERE i."suspensionState" = 'none' AND i."isNotResponding" = false) AS "pubActive"`,
+			[blocked],
+		);
 
 		return {
-			'sub': sub,
-			'pub': pub,
-			'pubsub': pubsub,
-			'subActive': subActive,
-			'pubActive': pubActive,
+			'sub': Number(row?.sub ?? 0),
+			'pub': Number(row?.pub ?? 0),
+			'pubsub': Number(row?.pubsub ?? 0),
+			'subActive': Number(row?.subActive ?? 0),
+			'pubActive': Number(row?.pubActive ?? 0),
 		};
 	}
 

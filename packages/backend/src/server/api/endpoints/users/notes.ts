@@ -167,9 +167,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		withRenotes: boolean,
 	}, me: MiLocalUser | null) {
 		const mutingChannelIds = me
-			? await this.channelMutingService
-				.list({ requestUserId: me.id }, { idOnly: true })
-				.then(x => x.map(x => x.id))
+			? Array.from(await this.channelMutingService.mutingChannelsCache.fetch(me.id))
 			: [];
 		const isSelf = me && (me.id === ps.userId);
 

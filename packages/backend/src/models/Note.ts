@@ -22,6 +22,10 @@ import type { MiDriveFile } from './DriveFile.js';
 // Not appending `{ concurrent: true }` to `@Index` will not cause any problem in production,
 
 @Index(['userId', 'id']) // Note: this index is ("userId", "id" DESC) in production, but not in test.
+@Index('IDX_note_local_public_timeline', ['id'], {
+	where: `"userHost" IS NULL AND "channelId" IS NULL AND "visibility" = 'public'`,
+})
+@Index('IDX_note_user_media', ['userId', 'id'], { where: `"fileIds" <> '{}'` })
 @Entity('note')
 export class MiNote {
 	@PrimaryColumn(id())

@@ -196,14 +196,13 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		withFiles: boolean,
 		withReplies: boolean,
 	}, me: MiLocalUser) {
-		const followees = await this.userFollowingService.getFollowees(me.id);
-
-		const mutingChannelIds = await this.channelMutingService
-			.list({ requestUserId: me.id }, { idOnly: true })
-			.then(x => x.map(x => x.id));
-		const followingChannelIds = await this.channelFollowingService
-			.list({ requestUserId: me.id }, { idOnly: true })
-			.then(x => x.map(x => x.id).filter(x => !mutingChannelIds.includes(x)));
+		const [followees, mutingChannelSet, followingChannelSet] = await Promise.all([
+			this.userFollowingService.getFollowees(me.id),
+			this.channelMutingService.mutingChannelsCache.fetch(me.id),
+			this.channelFollowingService.userFollowingChannelsCache.fetch(me.id),
+		]);
+		const mutingChannelIds = Array.from(mutingChannelSet);
+		const followingChannelIds = Array.from(followingChannelSet).filter(x => !mutingChannelSet.has(x));
 
 		const query = this.queryService.makePaginationQuery(this.notesRepository.createQueryBuilder('note'), ps.sinceId, ps.untilId)
 			.andWhere(new Brackets(qb => {

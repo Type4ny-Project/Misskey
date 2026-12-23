@@ -22,13 +22,15 @@ import { isQuotePacked, isRenotePacked } from '@/misc/is-renote.js';
 import { ReactionsBufferingService } from '@/core/ReactionsBufferingService.js';
 import { CacheService } from '@/core/CacheService.js';
 import { hiddenReactionsFromPairs, reactionPairsCoverCounts, subtractUserReactions, type MutedReactionExclusion } from '@/misc/hide-muted-user-reactions.js';
-import { getEmojiReactionCapability } from '@/misc/emoji-reaction-capability.js';
+import { getEmojiReactionCapability, needsInstanceMetadataRefresh } from '@/misc/emoji-reaction-capability.js';
+import { trackPromise } from '@/misc/promise-tracker.js';
 import type { OnModuleInit } from '@nestjs/common';
 import type { CustomEmojiService } from '../CustomEmojiService.js';
 import type { ReactionService } from '../ReactionService.js';
 import type { UserEntityService } from './UserEntityService.js';
 import type { DriveFileEntityService } from './DriveFileEntityService.js';
 import type { FederatedInstanceService } from '../FederatedInstanceService.js';
+import type { FetchInstanceMetadataService } from '../FetchInstanceMetadataService.js';
 
 function collectLoadedNotes(notes: readonly MiNote[]): MiNote[] {
 	const byId = new Map<MiNote['id'], MiNote>();
@@ -78,6 +80,7 @@ export class NoteEntityService implements OnModuleInit {
 	private idService: IdService;
 	private cacheService: CacheService;
 	private federatedInstanceService: FederatedInstanceService;
+	private fetchInstanceMetadataService: FetchInstanceMetadataService;
 	private noteLoader = new DebounceLoader(this.findNoteOrFail);
 
 	constructor(
@@ -126,6 +129,7 @@ export class NoteEntityService implements OnModuleInit {
 		this.idService = this.moduleRef.get('IdService');
 		this.cacheService = this.moduleRef.get('CacheService');
 		this.federatedInstanceService = this.moduleRef.get('FederatedInstanceService');
+		this.fetchInstanceMetadataService = this.moduleRef.get('FetchInstanceMetadataService');
 	}
 
 	@bindThis
@@ -593,6 +597,9 @@ export class NoteEntityService implements OnModuleInit {
 		let reactionAcceptance = note.reactionAcceptance;
 		if (note.userHost != null && reactionAcceptance !== 'likeOnly' && this.federatedInstanceService != null) {
 			const instance = await this.federatedInstanceService.fetch(note.userHost);
+			if (instance != null && this.fetchInstanceMetadataService != null && needsInstanceMetadataRefresh(instance)) {
+				trackPromise(this.fetchInstanceMetadataService.fetchInstanceMetadata(instance).catch(() => {}));
+			}
 			if (!getEmojiReactionCapability(instance).supported) {
 				reactionAcceptance = 'likeOnly';
 			}

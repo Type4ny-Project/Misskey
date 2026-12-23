@@ -29,7 +29,9 @@ import { trackPromise } from '@/misc/promise-tracker.js';
 import { isQuote, isRenote } from '@/misc/is-renote.js';
 import { ReactionsBufferingService } from '@/core/ReactionsBufferingService.js';
 import { FederatedInstanceService } from '@/core/FederatedInstanceService.js';
-import { getEffectiveReactionLimit, getEmojiReactionCapability } from '@/misc/emoji-reaction-capability.js';
+import { getEffectiveReactionLimit, getEmojiReactionCapability, needsInstanceMetadataRefresh } from '@/misc/emoji-reaction-capability.js';
+import type { MiInstance } from '@/models/Instance.js';
+import { FetchInstanceMetadataService } from '@/core/FetchInstanceMetadataService.js';
 import { PER_NOTE_REACTION_USER_PAIR_CACHE_MAX } from '@/const.js';
 
 const FALLBACK = '\u2764';
@@ -101,7 +103,15 @@ export class ReactionService {
 		private notificationService: NotificationService,
 		private perUserReactionsChart: PerUserReactionsChart,
 		private federatedInstanceService: FederatedInstanceService,
+		private fetchInstanceMetadataService: FetchInstanceMetadataService,
 	) {
+	}
+
+	private refreshInstanceMetadataIfNeeded(instance: MiInstance | null): void {
+		if (instance == null || this.fetchInstanceMetadataService == null) return;
+		if (needsInstanceMetadataRefresh(instance)) {
+			trackPromise(this.fetchInstanceMetadataService.fetchInstanceMetadata(instance).catch(() => {}));
+		}
 	}
 
 	@bindThis
@@ -126,9 +136,9 @@ export class ReactionService {
 
 		// 絵文字リアクションが未対応と分かっている相手には絵文字を送らず Like にフォールバックする。
 		// 未確認の相手は対応しているものとして扱う。
-		const targetCapability = getEmojiReactionCapability(
-			note.userHost != null ? await this.federatedInstanceService.fetch(note.userHost) : null,
-		);
+		const targetInstance = note.userHost != null ? await this.federatedInstanceService.fetch(note.userHost) : null;
+		this.refreshInstanceMetadataIfNeeded(targetInstance);
+		const targetCapability = getEmojiReactionCapability(targetInstance);
 
 		let reaction = _reaction ?? FALLBACK;
 
@@ -193,9 +203,9 @@ export class ReactionService {
 
 		const policies = await this.roleService.getUserPolicies(user.id);
 		// 受信上限は相手サーバーが広告した値を使い、ユーザーの上限がそれより小さい場合はユーザーの上限を尊重する。
-		const actorCapability = user.host != null
-			? getEmojiReactionCapability(await this.federatedInstanceService.fetch(user.host))
-			: { supported: true, maxPerAccount: null };
+		const actorInstance = user.host != null ? await this.federatedInstanceService.fetch(user.host) : null;
+		this.refreshInstanceMetadataIfNeeded(actorInstance);
+		const actorCapability = getEmojiReactionCapability(actorInstance);
 		// リモートの相手で上限が不明な場合は単一リアクション扱い (mkkey と同じ)。
 		const reactionLimit = getEffectiveReactionLimit(policies.reactionLimit, [
 			note.userHost != null ? (targetCapability.maxPerAccount ?? 1) : null,

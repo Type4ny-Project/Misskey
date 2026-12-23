@@ -16,7 +16,7 @@ import { HttpRequestService } from '@/core/HttpRequestService.js';
 import { bindThis } from '@/decorators.js';
 import { FederatedInstanceService } from '@/core/FederatedInstanceService.js';
 import { findMetaContent, parseUntrustedHtmlStream } from '@/misc/parse-untrusted-html.js';
-import { parseMastodonInstanceEmojiReactionCapability, parseNodeInfoEmojiReactionCapability } from '@/misc/emoji-reaction-capability.js';
+import { isLegacyInstanceCache, parseMastodonInstanceEmojiReactionCapability, parseNodeInfoEmojiReactionCapability } from '@/misc/emoji-reaction-capability.js';
 import type { Document } from 'domhandler';
 
 type NodeInfo = {
@@ -91,7 +91,8 @@ export class FetchInstanceMetadataService {
 			if (!force) {
 				const _instance = await this.federatedInstanceService.fetchOrRegister(host);
 				const now = Date.now();
-				if (_instance && _instance.infoUpdatedAt && (now - _instance.infoUpdatedAt.getTime() < 1000 * 60 * 60 * 24)) {
+				// 旧形式の Redis キャッシュは絵文字リアクション対応のフィールドを持たないため、TTL 内でも再取得する
+				if (_instance && _instance.infoUpdatedAt && !isLegacyInstanceCache(_instance) && (now - _instance.infoUpdatedAt.getTime() < 1000 * 60 * 60 * 24)) {
 					// unlock at the finally caluse
 					return;
 				}

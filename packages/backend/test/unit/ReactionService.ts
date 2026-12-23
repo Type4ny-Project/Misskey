@@ -229,6 +229,7 @@ describe('ReactionService', () => {
 				{ createNotification: vi.fn() } as never,
 				{ update: vi.fn() } as never,
 				{ fetch: vi.fn().mockResolvedValue(null) } as never,
+				{ fetchInstanceMetadata: vi.fn() } as never,
 			);
 
 			await service.create(

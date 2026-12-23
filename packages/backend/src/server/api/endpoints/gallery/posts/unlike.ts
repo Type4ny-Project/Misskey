@@ -8,6 +8,7 @@ import { Endpoint } from '@/server/api/endpoint-base.js';
 import type { GalleryPostsRepository, GalleryLikesRepository } from '@/models/_.js';
 import { FeaturedService, GALLERY_POSTS_RANKING_WINDOW } from '@/core/FeaturedService.js';
 import { IdService } from '@/core/IdService.js';
+import { GalleryPostService } from '@/core/GalleryPostService.js';
 import { DI } from '@/di-symbols.js';
 import { ApiError } from '../../../error.js';
 
@@ -53,6 +54,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		private galleryLikesRepository: GalleryLikesRepository,
 
 		private featuredService: FeaturedService,
+		private galleryPostService: GalleryPostService,
 		private idService: IdService,
 	) {
 		super(meta, paramDef, async (ps, me) => {
@@ -79,6 +81,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			}
 
 			this.galleryPostsRepository.decrement({ id: post.id }, 'likedCount', 1);
+
+			await this.galleryPostService.deliverUndoLike(me, post, exist);
 		});
 	}
 }

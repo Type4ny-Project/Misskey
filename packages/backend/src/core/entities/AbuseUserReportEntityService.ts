@@ -37,7 +37,8 @@ export class AbuseUserReportEntityService {
 			packedReporter?: Packed<'UserDetailedNotMe'>,
 			packedTargetUser?: Packed<'UserDetailedNotMe'>,
 			packedAssignee?: Packed<'UserDetailedNotMe'>,
-			packedTargetEvent?: Packed<'Event'>,
+			/** 取得済みで、イベントがもう存在しない場合はnull */
+			packedTargetEvent?: Packed<'Event'> | null,
 		},
 	) {
 		const report = typeof src === 'object' ? src : await this.abuseUserReportsRepository.findOneByOrFail({ id: src });
@@ -50,7 +51,9 @@ export class AbuseUserReportEntityService {
 			reporterId: report.reporterId,
 			targetUserId: report.targetUserId,
 			targetEventId: report.targetEventId,
-			targetEvent: report.targetEventId ? hint?.packedTargetEvent ?? this.eventEntityService.pack(report.targetEvent ?? report.targetEventId) : null,
+			targetEvent: report.targetEventId == null ? null
+				: hint?.packedTargetEvent !== undefined ? hint.packedTargetEvent
+				: this.eventEntityService.pack(report.targetEvent ?? report.targetEventId),
 			assigneeId: report.assigneeId,
 			reporter: hint?.packedReporter ?? this.userEntityService.pack(report.reporter ?? report.reporterId, null, {
 				schema: 'UserDetailedNotMe',
@@ -90,7 +93,7 @@ export class AbuseUserReportEntityService {
 				const packedReporter = _userMap.get(report.reporterId);
 				const packedTargetUser = _userMap.get(report.targetUserId);
 				const packedAssignee = report.assigneeId != null ? _userMap.get(report.assigneeId) : undefined;
-				const packedTargetEvent = report.targetEventId != null ? _eventMap.get(report.targetEventId) : undefined;
+				const packedTargetEvent = report.targetEventId != null ? _eventMap.get(report.targetEventId) ?? null : null;
 				return this.pack(report, { packedReporter, packedTargetUser, packedAssignee, packedTargetEvent });
 			}),
 		);

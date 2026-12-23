@@ -32,6 +32,7 @@ function createFixture() {
 	events.findOneBy.mockResolvedValue(event);
 	events.findOneByOrFail.mockResolvedValue(event);
 	events.countBy.mockResolvedValue(0);
+	events.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] });
 	roles.isModerator.mockResolvedValue(false);
 	roles.getUserPolicies.mockResolvedValue({ ...DEFAULT_POLICIES });
 	ids.gen.mockReturnValue('event');
@@ -77,7 +78,6 @@ describe('Event time range validation', () => {
 	});
 });
 
-
 describe('Event daily creation limit', () => {
 	test.each([
 		{ limit: 2, count: 2, allowed: false },
@@ -119,9 +119,9 @@ describe('Event publication and moderation', () => {
 		roles.isModerator.mockResolvedValue(true);
 		event.status = 'approved';
 		await service.reject(moderator, 'event');
-		expect(events.update).toHaveBeenLastCalledWith('event', expect.objectContaining({ status: 'rejected', approvedById: moderator.id }));
+		expect(events.update).toHaveBeenLastCalledWith({ id: 'event' }, expect.objectContaining({ status: 'rejected', approvedById: moderator.id }));
 		await service.approve(moderator, 'event');
-		expect(events.update).toHaveBeenLastCalledWith('event', expect.objectContaining({ status: 'approved' }));
+		expect(events.update).toHaveBeenLastCalledWith({ id: 'event' }, expect.objectContaining({ status: 'approved' }));
 		await service.delete(moderator, 'event');
 		expect(moderationLog.log.mock.calls.map(call => call[1])).toEqual(['hideEvent', 'publishEvent', 'deleteEvent']);
 	});
@@ -146,6 +146,19 @@ describe('Event publication and moderation', () => {
 		channels.findOneBy.mockResolvedValue({ id: 'channel' } as never);
 		channelService.canEditChannel.mockResolvedValue(true);
 		await service.approve(user, 'event');
-		expect(events.update).toHaveBeenCalledWith('event', expect.objectContaining({ status: 'approved' }));
+		expect(events.update).toHaveBeenCalledWith(
+			{ id: 'event', status: 'rejected', approvedById: user.id },
+			expect.objectContaining({ status: 'approved' }),
+		);
+	});
+
+	test('a channel manager does not overwrite a status that changed after the permission check', async () => {
+		const { service, events, event, channels, channelService } = createFixture();
+		event.status = 'approved';
+		event.channelId = 'channel';
+		channels.findOneBy.mockResolvedValue({ id: 'channel' } as never);
+		channelService.canEditChannel.mockResolvedValue(true);
+		events.update.mockResolvedValue({ affected: 0, raw: [], generatedMaps: [] });
+		await expect(service.reject(user, 'event')).rejects.toBeInstanceOf(EventService.AccessDeniedError);
 	});
 });

@@ -4,7 +4,7 @@
  */
 
 import { Inject, Injectable } from '@nestjs/common';
-import { In, MoreThanOrEqual, LessThanOrEqual, And } from 'typeorm';
+import { IsNull, MoreThanOrEqual } from 'typeorm';
 import { DI } from '@/di-symbols.js';
 import type { EventsRepository, ChannelsRepository } from '@/models/_.js';
 import type { MiEvent } from '@/models/Event.js';
@@ -225,11 +225,7 @@ export class EventService {
 			}
 		}
 
-		await this.eventsRepository.update(eventId, {
-			status: 'approved',
-			approvedById: me.id,
-			updatedAt: new Date(),
-		});
+		await this.updateStatus(me, event, 'approved', isModerator);
 		this.logModeration(me, 'publishEvent', event, isModerator);
 
 		return await this.eventsRepository.findOneByOrFail({ id: eventId });
@@ -254,14 +250,28 @@ export class EventService {
 			}
 		}
 
-		await this.eventsRepository.update(eventId, {
-			status: 'rejected',
-			approvedById: me.id,
-			updatedAt: new Date(),
-		});
+		await this.updateStatus(me, event, 'rejected', isModerator);
 		this.logModeration(me, 'hideEvent', event, isModerator);
 
 		return await this.eventsRepository.findOneByOrFail({ id: eventId });
+	}
+
+	@bindThis
+	private async updateStatus(me: MiLocalUser, event: MiEvent, status: 'approved' | 'rejected', isModerator: boolean): Promise<void> {
+		// モデレーター以外の操作は、権限を確認した時点から状態が変わっていないときだけ反映する。
+		// 確認と更新の間に行われたモデレーターの措置を上書きしないため
+		const { affected } = await this.eventsRepository.update(isModerator ? { id: event.id } : {
+			id: event.id,
+			status: event.status,
+			approvedById: event.approvedById ?? IsNull(),
+		}, {
+			status,
+			approvedById: me.id,
+			updatedAt: new Date(),
+		});
+		if (affected === 0) {
+			throw new EventService.AccessDeniedError();
+		}
 	}
 
 	@bindThis

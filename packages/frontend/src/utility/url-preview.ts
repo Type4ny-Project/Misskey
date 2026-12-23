@@ -11,6 +11,40 @@ export const isEnabledUrlPreview = computed(() => (instance.enableUrlPreview && 
 
 const LOCAL_URL = new URL(local);
 
+// ノートは貼り付け時に引用へ変換でき、アンテナは作成者しか開けないので、どちらも通常のURLとして扱う
+const contentPaths = ['clips', 'timeline/list', 'list', 'channels', 'roles', 'gallery', 'play', 'announcements'] as const;
+export type LocalContent = {
+	path: string;
+	kind: typeof contentPaths[number] | 'tags';
+	id: string;
+} | {
+	path: string;
+	kind: 'page';
+	id: string;
+	username: string;
+};
+
+export function getLocalContent(url: string): LocalContent | null {
+	try {
+		const target = new URL(url, local);
+		if (target.origin !== LOCAL_URL.origin || target.protocol !== LOCAL_URL.protocol || target.username || target.password) return null;
+		const path = target.pathname + target.search + target.hash;
+		const pathname = target.pathname.replace(/\/$/, '');
+		const page = /^\/@([\w-]+)\/pages\/(.+)$/.exec(pathname);
+		if (page) return { path, kind: 'page', username: page[1], id: decodeURIComponent(page[2]) };
+		const tag = /^\/tags\/([^/]+)$/.exec(pathname);
+		if (tag) return { path, kind: 'tags', id: decodeURIComponent(tag[1]) };
+
+		const split = pathname.lastIndexOf('/');
+		const kind = contentPaths.find(prefix => prefix === pathname.slice(1, split));
+		const id = pathname.slice(split + 1);
+		if (!kind || !/^[\w-]+$/.test(id) || id === 'new') return null;
+		return { path, kind, id };
+	} catch {
+		return null;
+	}
+}
+
 export function getLocalUrlCard(url: string): { kind: 'event' | 'calls'; id: string } | null {
 	try {
 		const requestUrl = new URL(url, local);

@@ -4042,3 +4042,10 @@ _userStats:
 emojiSuggestions: "リアクション候補"
 emojiSuggestionsDescription: "公開・ホーム投稿の本文と添付画像を外部の推薦サービスへ送ります。ローカル限定投稿も対象です。フォロワー限定・ダイレクト投稿、CW本文・センシティブ画像は送りません。有効な場合、絵文字の追加・更新・削除も同期します。"
 emojiSuggestionsEndpointHelp: "Workersの /v1/suggest を指定します。現在のAI処理には数十秒かかるため、タイムアウトは120000msを目安に設定してください。"
+
+_urlContentCard:
+  sensitive: "センシティブな内容を含みます"
+  sensitiveImage: "センシティブな画像を含みます"
+  onlyYou: "あなただけが見られます"
+  unlisted: "URLを知っている人だけが見られます"
+  privateOrDeleted: "非公開か、削除されています"

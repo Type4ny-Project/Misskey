@@ -28,6 +28,8 @@ import { FeaturedService } from '@/core/FeaturedService.js';
 import { trackPromise } from '@/misc/promise-tracker.js';
 import { isQuote, isRenote } from '@/misc/is-renote.js';
 import { ReactionsBufferingService } from '@/core/ReactionsBufferingService.js';
+import { FederatedInstanceService } from '@/core/FederatedInstanceService.js';
+import { getEffectiveReactionLimit, getEmojiReactionCapability } from '@/misc/emoji-reaction-capability.js';
 import { PER_NOTE_REACTION_USER_PAIR_CACHE_MAX } from '@/const.js';
 
 const FALLBACK = '\u2764';
@@ -98,6 +100,7 @@ export class ReactionService {
 		private apDeliverManagerService: ApDeliverManagerService,
 		private notificationService: NotificationService,
 		private perUserReactionsChart: PerUserReactionsChart,
+		private federatedInstanceService: FederatedInstanceService,
 	) {
 	}
 
@@ -121,9 +124,15 @@ export class ReactionService {
 			throw new IdentifiableError('12c35529-3c79-4327-b1cc-e2cf63a71925', 'You cannot react to Renote.');
 		}
 
+		// 絵文字リアクションが未対応と分かっている相手には絵文字を送らず Like にフォールバックする。
+		// 未確認の相手は対応しているものとして扱う。
+		const targetCapability = getEmojiReactionCapability(
+			note.userHost != null ? await this.federatedInstanceService.fetch(note.userHost) : null,
+		);
+
 		let reaction = _reaction ?? FALLBACK;
 
-		if (note.reactionAcceptance === 'likeOnly' || ((note.reactionAcceptance === 'likeOnlyForRemote' || note.reactionAcceptance === 'nonSensitiveOnlyForLocalLikeOnlyForRemote') && (user.host != null))) {
+		if (!targetCapability.supported || note.reactionAcceptance === 'likeOnly' || ((note.reactionAcceptance === 'likeOnlyForRemote' || note.reactionAcceptance === 'nonSensitiveOnlyForLocalLikeOnlyForRemote') && (user.host != null))) {
 			reaction = '\u2764';
 		} else if (_reaction != null) {
 			const custom = reaction.match(isCustomEmojiRegexp);
@@ -183,8 +192,23 @@ export class ReactionService {
 		}
 
 		const policies = await this.roleService.getUserPolicies(user.id);
-		if (existing.length >= policies.reactionLimit) {
-			throw new IdentifiableError('51c42bb4-931a-456b-bff7-e5a8a70dd298');
+		// 受信上限は相手サーバーが広告した値を使い、ユーザーの上限がそれより小さい場合はユーザーの上限を尊重する。
+		const actorCapability = user.host != null
+			? getEmojiReactionCapability(await this.federatedInstanceService.fetch(user.host))
+			: { supported: true, maxPerAccount: null };
+		// リモートの相手で上限が不明な場合は単一リアクション扱い (mkkey と同じ)。
+		const reactionLimit = getEffectiveReactionLimit(policies.reactionLimit, [
+			note.userHost != null ? (targetCapability.maxPerAccount ?? 1) : null,
+			user.host != null ? (actorCapability.maxPerAccount ?? 1) : null,
+		]);
+		if (existing.length >= reactionLimit) {
+			// 複数リアクション不可 (実効上限が1) の場合は、既存のリアクションを置き換える。
+			// 例: 相手サーバーが maxReactionsPerAccount: 1 を広告している、ユーザーのロール上限が1。
+			if (reactionLimit === 1 && existing.length === 1 && existing[0].reaction !== reaction) {
+				await this.delete(user, note, existing[0].reaction);
+			} else {
+				throw new IdentifiableError('51c42bb4-931a-456b-bff7-e5a8a70dd298');
+			}
 		}
 
 		await this.noteReactionsRepository.insert(record);

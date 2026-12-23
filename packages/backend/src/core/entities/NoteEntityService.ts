@@ -22,11 +22,13 @@ import { isQuotePacked, isRenotePacked } from '@/misc/is-renote.js';
 import { ReactionsBufferingService } from '@/core/ReactionsBufferingService.js';
 import { CacheService } from '@/core/CacheService.js';
 import { hiddenReactionsFromPairs, reactionPairsCoverCounts, subtractUserReactions, type MutedReactionExclusion } from '@/misc/hide-muted-user-reactions.js';
+import { getEmojiReactionCapability } from '@/misc/emoji-reaction-capability.js';
 import type { OnModuleInit } from '@nestjs/common';
 import type { CustomEmojiService } from '../CustomEmojiService.js';
 import type { ReactionService } from '../ReactionService.js';
 import type { UserEntityService } from './UserEntityService.js';
 import type { DriveFileEntityService } from './DriveFileEntityService.js';
+import type { FederatedInstanceService } from '../FederatedInstanceService.js';
 
 function collectLoadedNotes(notes: readonly MiNote[]): MiNote[] {
 	const byId = new Map<MiNote['id'], MiNote>();
@@ -75,6 +77,7 @@ export class NoteEntityService implements OnModuleInit {
 	private reactionsBufferingService: ReactionsBufferingService;
 	private idService: IdService;
 	private cacheService: CacheService;
+	private federatedInstanceService: FederatedInstanceService;
 	private noteLoader = new DebounceLoader(this.findNoteOrFail);
 
 	constructor(
@@ -122,6 +125,7 @@ export class NoteEntityService implements OnModuleInit {
 		this.reactionsBufferingService = this.moduleRef.get('ReactionsBufferingService');
 		this.idService = this.moduleRef.get('IdService');
 		this.cacheService = this.moduleRef.get('CacheService');
+		this.federatedInstanceService = this.moduleRef.get('FederatedInstanceService');
 	}
 
 	@bindThis
@@ -585,6 +589,15 @@ export class NoteEntityService implements OnModuleInit {
 		const packedFiles = options?._hint_?.packedFiles;
 		const packedUsers = options?._hint_?.packedUsers;
 
+		// 相手サーバーが絵文字リアクション非対応と分かっている場合は likeOnly 相当として扱う
+		let reactionAcceptance = note.reactionAcceptance;
+		if (note.userHost != null && reactionAcceptance !== 'likeOnly' && this.federatedInstanceService != null) {
+			const instance = await this.federatedInstanceService.fetch(note.userHost);
+			if (!getEmojiReactionCapability(instance).supported) {
+				reactionAcceptance = 'likeOnly';
+			}
+		}
+
 		const packed: Packed<'Note'> = await awaitAll({
 			id: note.id,
 			createdAt: this.idService.parse(note.id).date.toISOString(),
@@ -597,7 +610,7 @@ export class NoteEntityService implements OnModuleInit {
 			cw: note.cw,
 			visibility: note.visibility,
 			localOnly: note.localOnly,
-			reactionAcceptance: note.reactionAcceptance,
+			reactionAcceptance,
 			visibleUserIds: note.visibility === 'specified' ? note.visibleUserIds : undefined,
 			renoteCount: note.renoteCount,
 			repliesCount: note.repliesCount,

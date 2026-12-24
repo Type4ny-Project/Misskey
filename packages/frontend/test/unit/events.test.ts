@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/vue';
 import type * as Misskey from 'misskey-js';
+import MkEventCard from '@/components/MkEventCard.vue';
 import MkEventJoinButton from '@/components/MkEventJoinButton.vue';
 import MkUrlEventCard from '@/components/MkUrlEventCard.vue';
 import { globalEvents } from '@/events.js';
@@ -35,6 +36,15 @@ const event = {
 	description: null, url: null, tags: [], channelId: null, channel: null, imageId: null, imageUrl: null,
 	capacity: null, isCancelled: false, isListed: true, goingCount: 0, interestedCount: 0, participants: [], myParticipation: null,
 	createdById: 'creator', createdBy: { id: 'creator', username: 'creator' },
+	uri: null,
+} as unknown as Misskey.entities.Event;
+
+const remoteEvent = {
+	...event,
+	id: 'remote-event', title: 'Remote event',
+	goingCount: 3,
+	createdById: 'remote-creator', createdBy: { id: 'remote-creator', username: 'remotecreator', host: 'remote.example' },
+	uri: 'https://remote.example/events/1',
 } as unknown as Misskey.entities.Event;
 
 const input = {
@@ -126,6 +136,23 @@ describe('Event join button', () => {
 		await fireEvent.click(view.getByRole('button'));
 		await waitFor(() => expect(fixture.api).toHaveBeenLastCalledWith('events/show', { eventId: 'event' }));
 		expect(fixture.alert).toHaveBeenCalledWith({ type: 'error', text: i18n.ts._events.fullDescription });
+	});
+});
+
+describe('Remote events', () => {
+	test('shows the origin host on an event card', () => {
+		const cardGlobal = { stubs: { ...global.stubs, MkEventJoinButton: true, MkEventParticipants: true } };
+		const view = render(MkEventCard, { props: { event: remoteEvent }, global: cardGlobal });
+		expect(view.getByText('remote.example')).toBeTruthy();
+	});
+
+	test('does not offer to open all participants on the event page', async () => {
+		fixture.api.mockImplementation(async endpoint => endpoint === 'events/show' ? remoteEvent : []);
+		const view = render(EventPage, { props: { eventId: 'remote-event' }, global });
+		await waitFor(() => expect(view.getByText('Remote event')).toBeTruthy());
+		const others = view.getByText('+3');
+		expect(others.closest('button')).toBeNull();
+		expect(view.queryByText(i18n.ts._events.showAll)).toBeNull();
 	});
 });
 

@@ -91,6 +91,7 @@ export class EventEntityService {
 
 			return {
 				id: event.id,
+				uri: event.uri,
 				title: event.title,
 				startAt: event.startAt.toISOString(),
 				endAt: event.endAt ? event.endAt.toISOString() : null,
@@ -113,7 +114,8 @@ export class EventEntityService {
 				approvedBy: approvedById != null ? users.get(approvedById) ?? null : null,
 				channelId: event.channelId,
 				channel: channel != null ? { id: channel.id, name: channel.name, color: channel.color } : null,
-				goingCount: getCount(event.id, 'going'),
+				// 他のサーバーのイベントは、向こうで数えた人数も含める
+				goingCount: event.uri != null ? Math.max(getCount(event.id, 'going'), event.remoteGoingCount ?? 0) : getCount(event.id, 'going'),
 				interestedCount: getCount(event.id, 'interested'),
 				participants: previews.filter(x => x.eventId === event.id).map(x => users.get(x.userId)).filter(x => x != null),
 				myParticipation: myParticipation != null ? { status: myParticipation.status, reminder: myParticipation.reminder } : null,

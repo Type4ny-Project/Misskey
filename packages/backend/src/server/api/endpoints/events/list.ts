@@ -41,6 +41,7 @@ export const paramDef = {
 		includeChannelEvents: { type: 'boolean', default: false },
 		channelId: { type: 'string', format: 'misskey:id', nullable: true },
 		followingChannelsOnly: { type: 'boolean', default: false },
+		origin: { type: 'string', enum: ['combined', 'local', 'remote'], default: 'combined' },
 	},
 	required: [],
 } as const;
@@ -65,6 +66,14 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		super(meta, paramDef, async (ps, me) => {
 			const query = this.queryService.makePaginationQuery(this.eventsRepository.createQueryBuilder('event'), ps.sinceId, ps.untilId)
 				.andWhere('event.status = :status', { status: 'approved' });
+
+			if (ps.origin === 'local') {
+				query.andWhere('event.uri IS NULL');
+			} else if (ps.origin === 'remote') {
+				query.andWhere('event.uri IS NOT NULL');
+			}
+
+			this.queryService.generateEventFilteringQuery(query, me);
 
 			// Include any event whose time range overlaps the requested window.
 			// This keeps long-running or month-spanning events visible in calendar views.

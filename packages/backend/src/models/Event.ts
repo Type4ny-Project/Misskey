@@ -14,6 +14,20 @@ export class MiEvent {
 	@PrimaryColumn(id())
 	public id: string;
 
+	@Index('IDX_event_uri', { unique: true })
+	@Column('varchar', {
+		length: 512,
+		nullable: true,
+		comment: 'The URI of the Event. it will be null when the event is local.',
+	})
+	public uri: string | null;
+
+	@Column('integer', {
+		nullable: true,
+		comment: 'The number of participants reported by the remote server.',
+	})
+	public remoteGoingCount: number | null;
+
 	@Column('varchar', {
 		length: 128,
 		comment: 'The title of the Event.',

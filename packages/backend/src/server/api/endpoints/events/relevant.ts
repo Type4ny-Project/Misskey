@@ -80,6 +80,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			)
 				.andWhere('event.status = :status', { status: 'approved' });
 
+			this.queryService.generateEventFilteringQuery(query, me);
+
 			if (ps.sinceDate != null && ps.untilDate != null) {
 				query.andWhere('(event.startAt <= :untilDate AND COALESCE(event.endAt, event.startAt) >= :sinceDate)', {
 					sinceDate: new Date(ps.sinceDate),

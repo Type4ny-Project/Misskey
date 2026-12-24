@@ -11,6 +11,7 @@ import type { MiEvent } from '@/models/Event.js';
 import type { MiLocalUser, MiUser } from '@/models/User.js';
 import { bindThis } from '@/decorators.js';
 import { ChannelService } from '@/core/ChannelService.js';
+import { EventDeliverService } from '@/core/EventDeliverService.js';
 import { EventParticipationService } from '@/core/EventParticipationService.js';
 import { IdService } from '@/core/IdService.js';
 import { ModerationLogService } from '@/core/ModerationLogService.js';
@@ -36,6 +37,7 @@ export class EventService {
 		private driveFilesRepository: DriveFilesRepository,
 
 		private channelService: ChannelService,
+		private eventDeliverService: EventDeliverService,
 		private eventParticipationService: EventParticipationService,
 		private idService: IdService,
 		private roleService: RoleService,
@@ -159,6 +161,8 @@ export class EventService {
 			await this.eventParticipationService.join(event, params.user, 'going');
 		}
 
+		await this.eventDeliverService.deliverChange(null, event);
+
 		return event;
 	}
 
@@ -187,6 +191,10 @@ export class EventService {
 		// Only the creator or a moderator can update
 		const isModerator = await this.roleService.isModerator(me);
 		if (event.createdById !== me.id && !isModerator) {
+			throw new EventService.AccessDeniedError();
+		}
+		// 他のサーバーのイベントの内容は、そのサーバーだけが変えられる
+		if (event.uri != null) {
 			throw new EventService.AccessDeniedError();
 		}
 
@@ -241,6 +249,8 @@ export class EventService {
 			}
 		}
 
+		await this.eventDeliverService.deliverChange(event, updated);
+
 		return updated;
 	}
 
@@ -263,7 +273,14 @@ export class EventService {
 			await this.eventParticipationService.notifyParticipants(eventId, isCancelled ? 'cancelled' : 'resumed', me.id);
 		}
 
-		return await this.eventsRepository.findOneByOrFail({ id: eventId });
+		return await this.deliverUpdated(event);
+	}
+
+	@bindThis
+	private async deliverUpdated(before: MiEvent): Promise<MiEvent> {
+		const after = await this.eventsRepository.findOneByOrFail({ id: before.id });
+		await this.eventDeliverService.deliverChange(before, after);
+		return after;
 	}
 
 	/** 閲覧できるイベントを取得する。閲覧できない場合は、存在しない場合と区別しない。 */
@@ -296,6 +313,7 @@ export class EventService {
 			throw new EventService.AccessDeniedError();
 		}
 
+		await this.eventDeliverService.deliverChange(event, null);
 		await this.eventsRepository.delete(eventId);
 		this.logModeration(me, 'deleteEvent', event, isModerator);
 	}
@@ -324,7 +342,7 @@ export class EventService {
 		await this.updateStatus(me, event, 'approved', isModerator);
 		this.logModeration(me, 'publishEvent', event, isModerator);
 
-		return await this.eventsRepository.findOneByOrFail({ id: eventId });
+		return await this.deliverUpdated(event);
 	}
 
 	/** イベントを非公開にする。以後は主催者と管理できる人だけが見られる。 */
@@ -349,7 +367,7 @@ export class EventService {
 		await this.updateStatus(me, event, 'rejected', isModerator);
 		this.logModeration(me, 'hideEvent', event, isModerator);
 
-		return await this.eventsRepository.findOneByOrFail({ id: eventId });
+		return await this.deliverUpdated(event);
 	}
 
 	@bindThis

@@ -5,14 +5,15 @@
 
 import { describe, expect, test } from 'vitest';
 import { mock } from 'vitest-mock-extended';
-import type { DataSource } from 'typeorm';
+import type { DataSource, EntityManager } from 'typeorm';
 import { EventParticipationService } from '@/core/EventParticipationService.js';
+import type { EventDeliverService } from '@/core/EventDeliverService.js';
 import type { IdService } from '@/core/IdService.js';
 import type { NotificationService } from '@/core/NotificationService.js';
 import type { UserBlockingService } from '@/core/UserBlockingService.js';
 import type { EventParticipationsRepository, MiEvent } from '@/models/_.js';
-import type { MiEventParticipation } from '@/models/EventParticipation.js';
-import type { MiLocalUser } from '@/models/User.js';
+import { MiEventParticipation } from '@/models/EventParticipation.js';
+import type { MiLocalUser, MiRemoteUser } from '@/models/User.js';
 
 const MINUTE = 1000 * 60;
 const HOUR = MINUTE * 60;
@@ -28,9 +29,36 @@ function createFixture(startsIn: number, reminder: MiEventParticipation['reminde
 		user: { id: 'user', host },
 	} as MiEventParticipation]);
 	participations.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] });
-	const service = new EventParticipationService(mock<DataSource>(), participations, mock<IdService>(), notifications, mock<UserBlockingService>());
+	const service = new EventParticipationService(mock<DataSource>(), participations, mock<IdService>(), notifications, mock<UserBlockingService>(), mock<EventDeliverService>());
 	return { service, participations, notifications };
 }
+
+function createJoinFixture(event: Partial<MiEvent> = {}) {
+	const db = mock<DataSource>();
+	const manager = mock<EntityManager>();
+	const participations = mock<EventParticipationsRepository>();
+	const notifications = mock<NotificationService>();
+	const ids = mock<IdService>();
+	const blocking = mock<UserBlockingService>();
+	const deliver = mock<EventDeliverService>();
+	const remoteEvent = {
+		id: 'event', uri: 'https://remote.example/events/1', createdById: 'host',
+		startAt: new Date('2099-01-01T10:00:00Z'), endAt: null, isCancelled: false, capacity: null,
+		remoteGoingCount: null, status: 'approved', ...event,
+	} as MiEvent;
+	manager.findOne.mockResolvedValue(remoteEvent);
+	manager.findOneBy.mockResolvedValue(null);
+	manager.countBy.mockResolvedValue(0);
+	ids.gen.mockReturnValue('new-id');
+	blocking.checkBlocked.mockResolvedValue(false);
+	participations.delete.mockResolvedValue({ affected: 1, raw: [] });
+	db.transaction.mockImplementation(((run: (entityManager: EntityManager) => Promise<unknown>) => run(manager)) as never);
+	const service = new EventParticipationService(db, participations, ids, notifications, blocking, deliver);
+	return { service, manager, participations, notifications, ids, blocking, deliver, event: remoteEvent };
+}
+
+const localUser = { id: 'user', host: null } as MiLocalUser;
+const remoteUser = { id: 'remote-user', host: 'remote.example' } as MiRemoteUser;
 
 describe('Event reminders', () => {
 	test.each([
@@ -72,5 +100,114 @@ describe('Event reminders', () => {
 			reminder: 'both',
 			nextReminderAt: new Date(startAt.getTime() - HOUR * 24),
 		});
+	});
+});
+
+describe('Event participation', () => {
+	test('a local user joining a remote event as going sends Join after the transaction', async () => {
+		const { service, manager, deliver, event } = createJoinFixture();
+		await service.join(event, localUser, 'going');
+		expect(manager.insert).toHaveBeenCalledWith(MiEventParticipation, expect.objectContaining({
+			id: 'new-id', status: 'going', reminder: 'hour',
+		}));
+		expect(deliver.deliverJoin).toHaveBeenCalledExactlyOnceWith(event, localUser, 'new-id');
+		expect(deliver.deliverLeave).not.toHaveBeenCalled();
+	});
+
+	test('a local user interested in a remote event sends nothing', async () => {
+		const { service, deliver, event } = createJoinFixture();
+		await service.join(event, localUser, 'interested');
+		expect(deliver.deliverJoin).not.toHaveBeenCalled();
+		expect(deliver.deliverLeave).not.toHaveBeenCalled();
+	});
+
+	test('going to interested sends Leave with the existing participation id', async () => {
+		const { service, manager, deliver, event } = createJoinFixture();
+		manager.findOneBy.mockResolvedValue({ id: 'old-id', status: 'going', reminder: 'hour' } as MiEventParticipation);
+		await service.join(event, localUser, 'interested');
+		expect(manager.update).toHaveBeenCalledWith(MiEventParticipation, 'old-id', { status: 'interested' });
+		expect(deliver.deliverLeave).toHaveBeenCalledExactlyOnceWith(event, localUser, 'old-id');
+		expect(deliver.deliverJoin).not.toHaveBeenCalled();
+	});
+
+	test('re-joining from interested replaces the row with a new id and keeps the reminder', async () => {
+		const { service, manager, deliver, event } = createJoinFixture();
+		manager.findOneBy.mockResolvedValue({ id: 'old-id', status: 'interested', reminder: 'both' } as MiEventParticipation);
+		await service.join(event, localUser, 'going');
+		expect(manager.delete).toHaveBeenCalledWith(MiEventParticipation, 'old-id');
+		expect(manager.insert).toHaveBeenCalledWith(MiEventParticipation, expect.objectContaining({
+			id: 'new-id', status: 'going', reminder: 'both',
+		}));
+		expect(deliver.deliverJoin).toHaveBeenCalledExactlyOnceWith(event, localUser, 'new-id');
+	});
+
+	test('no delivery when the status does not change', async () => {
+		const { service, manager, deliver, event } = createJoinFixture();
+		manager.findOneBy.mockResolvedValue({ id: 'old-id', status: 'going', reminder: 'hour' } as MiEventParticipation);
+		await service.join(event, localUser, 'going');
+		expect(manager.update).not.toHaveBeenCalled();
+		expect(manager.insert).not.toHaveBeenCalled();
+		expect(deliver.deliverJoin).not.toHaveBeenCalled();
+		expect(deliver.deliverLeave).not.toHaveBeenCalled();
+	});
+
+	test('a remote user joining gets no reminder and sends nothing', async () => {
+		const { service, manager, deliver, event } = createJoinFixture();
+		await service.join(event, remoteUser, 'going');
+		expect(manager.insert).toHaveBeenCalledWith(MiEventParticipation, expect.objectContaining({
+			status: 'going', reminder: 'none', nextReminderAt: null,
+		}));
+		expect(deliver.deliverJoin).not.toHaveBeenCalled();
+	});
+
+	test.each([
+		{ local: 1, remote: 5, capacity: 3 },
+		{ local: 5, remote: 2, capacity: 3 },
+	])('a remote event is full using the larger of local and remote counts (local $local, remote $remote)', async ({ local, remote, capacity }) => {
+		const { service, manager, deliver, event } = createJoinFixture({ capacity, remoteGoingCount: remote });
+		manager.countBy.mockResolvedValue(local);
+		await expect(service.join(event, localUser, 'going')).rejects.toBeInstanceOf(EventParticipationService.EventFullError);
+		expect(manager.insert).not.toHaveBeenCalled();
+		expect(deliver.deliverJoin).not.toHaveBeenCalled();
+	});
+
+	test('a remote event has room when both counts are below the capacity', async () => {
+		const { service, manager, deliver, event } = createJoinFixture({ capacity: 3, remoteGoingCount: 1 });
+		manager.countBy.mockResolvedValue(1);
+		await service.join(event, localUser, 'going');
+		expect(manager.insert).toHaveBeenCalled();
+		expect(deliver.deliverJoin).toHaveBeenCalled();
+	});
+
+	test('leaving a remote event as a local going user sends Leave', async () => {
+		const { service, participations, deliver, event } = createJoinFixture();
+		participations.findOneBy.mockResolvedValue({ id: 'old-id', status: 'going' } as MiEventParticipation);
+		await service.leave(event, localUser);
+		expect(participations.delete).toHaveBeenCalledWith({ id: 'old-id' });
+		expect(deliver.deliverLeave).toHaveBeenCalledExactlyOnceWith(event, localUser, 'old-id');
+	});
+
+	test.each([
+		{ status: 'interested', host: null, affected: 1 },
+		{ status: 'going', host: 'remote.example', affected: 1 },
+		{ status: 'going', host: null, affected: 0 },
+	])('leaving sends nothing when the row is not a local going participation that was deleted (%j)', async ({ status, host, affected }) => {
+		const { service, participations, deliver, event } = createJoinFixture();
+		participations.findOneBy.mockResolvedValue({ id: 'old-id', status, user: { host } } as MiEventParticipation);
+		participations.delete.mockResolvedValue({ affected, raw: [] });
+		await service.leave(event, host == null ? localUser : remoteUser);
+		expect(deliver.deliverLeave).not.toHaveBeenCalled();
+	});
+
+	test('removeRejected deletes the going participation and notifies once', async () => {
+		const { service, participations, notifications, event } = createJoinFixture();
+		participations.delete.mockResolvedValueOnce({ affected: 1, raw: [] });
+		participations.delete.mockResolvedValue({ affected: 0, raw: [] });
+		await service.removeRejected(event, 'user');
+		expect(participations.delete).toHaveBeenCalledWith({ eventId: 'event', userId: 'user', status: 'going' });
+		expect(notifications.createNotification).toHaveBeenCalledExactlyOnceWith('user', 'event', { eventId: 'event', reason: 'rejected' });
+
+		await service.removeRejected(event, 'user');
+		expect(notifications.createNotification).toHaveBeenCalledTimes(1);
 	});
 });

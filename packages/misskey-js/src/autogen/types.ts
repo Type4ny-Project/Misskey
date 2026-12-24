@@ -5489,7 +5489,7 @@ export type components = {
             type: 'event';
             event: components['schemas']['Event'];
             /** @enum {string} */
-            reason: 'reminder' | 'rescheduled' | 'cancelled' | 'resumed';
+            reason: 'reminder' | 'rescheduled' | 'cancelled' | 'resumed' | 'rejected';
         } | {
             /** Format: id */
             id: string;
@@ -5966,6 +5966,7 @@ export type components = {
             maintainerEmail: string | null;
             isSilenced: boolean;
             isMediaSilenced: boolean;
+            isEventBlocked: boolean;
             /** Format: url */
             iconUrl: string | null;
             /** Format: url */
@@ -6562,6 +6563,7 @@ export type components = {
              * @example xxxxxxxxxx
              */
             id: string;
+            uri: string | null;
             title: string;
             /** Format: date-time */
             startAt: string;
@@ -11444,6 +11446,7 @@ export interface operations {
                         translatorAvailable: boolean;
                         silencedHosts?: string[];
                         mediaSilencedHosts: string[];
+                        eventBlockedHosts: string[];
                         pinnedUsers: string[];
                         hiddenTags: string[];
                         blockedHosts: string[];
@@ -15088,6 +15091,7 @@ export interface operations {
                     notesPerOneAd?: number;
                     silencedHosts?: string[] | null;
                     mediaSilencedHosts?: string[] | null;
+                    eventBlockedHosts?: string[] | null;
                     /** @description [Deprecated] Use "urlPreviewSummaryProxyUrl" instead. */
                     summalyProxy?: string | null;
                     urlPreviewEnabled?: boolean;
@@ -16098,6 +16102,10 @@ export interface operations {
                         /** @enum {string} */
                         type: 'Note';
                         object: components['schemas']['Note'];
+                    } | {
+                        /** @enum {string} */
+                        type: 'Event';
+                        object: components['schemas']['Event'];
                     };
                 };
             };
@@ -26689,6 +26697,11 @@ export interface operations {
                     channelId?: string | null;
                     /** @default false */
                     followingChannelsOnly?: boolean;
+                    /**
+                     * @default combined
+                     * @enum {string}
+                     */
+                    origin?: 'combined' | 'local' | 'remote';
                 };
             };
         };

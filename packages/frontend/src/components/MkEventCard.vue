@@ -21,6 +21,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 				<span v-else-if="isEventLive(event, now)" :class="$style.live"><i class="ti ti-circle-filled" :class="$style.liveIcon"></i> {{ i18n.ts._events.live }}</span>
 				<span><i class="ti ti-clock"></i> {{ formatEventHours(event) }}</span>
 				<span v-if="event.isOnline || event.place"><i :class="event.isOnline ? 'ti ti-device-desktop' : 'ti ti-map-pin'"></i> {{ event.place ?? i18n.ts._events.online }}</span>
+				<span v-if="event.uri != null && event.createdBy.host != null"><i class="ti ti-world"></i> {{ event.createdBy.host }}</span>
 				<span v-if="event.channel && !hideChannel"><i class="ti ti-device-tv"></i> {{ event.channel.name }}</span>
 			</div>
 			<div :class="$style.footer">

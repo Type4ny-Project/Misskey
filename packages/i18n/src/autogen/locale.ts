@@ -1071,6 +1071,10 @@ export interface Locale extends ILocale {
      */
     "mediaSilenceThisInstance": string;
     /**
+     * このサーバーからのイベントをブロック
+     */
+    "blockEventsFromThisInstance": string;
+    /**
      * 操作
      */
     "operations": string;
@@ -1166,6 +1170,14 @@ export interface Locale extends ILocale {
      * メディアサイレンスしたいサーバーのホストを改行で区切って設定します。メディアサイレンスされたサーバーに所属するアカウントによるファイルはすべてセンシティブとして扱われ、カスタム絵文字が使用できないようになります。ブロックしたインスタンスには影響しません。
      */
     "mediaSilencedInstancesDescription": string;
+    /**
+     * イベントをブロックしたサーバー
+     */
+    "eventBlockedInstances": string;
+    /**
+     * イベントをブロックしたいサーバーのホストを改行で区切って設定します。これらのサーバーからのイベントは受信されなくなり、イベント一覧にも表示されません。ノートやフォローには影響しません。
+     */
+    "eventBlockedInstancesDescription": string;
     /**
      * 連合を許可するサーバー
      */
@@ -12671,6 +12683,10 @@ export interface Locale extends ILocale {
              * イベントの中止が取り消されました
              */
             "resumed": string;
+            /**
+             * イベントに参加できませんでした
+             */
+            "rejected": string;
         };
         "_actions": {
             /**
@@ -15299,7 +15315,7 @@ export interface Locale extends ILocale {
          */
         "removeFromList": string;
         /**
-         * サーバーのみんなが見つけられます
+         * サーバーのみんなが見つけられ、他のサーバーにも配信されます
          */
         "listedCaption": string;
         /**

@@ -57,7 +57,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		super(meta, paramDef, async (ps, me) => {
 			try {
 				const event = await this.eventService.getVisibleEvent(ps.eventId, me);
-				await this.eventParticipationService.leave(event.id, me);
+				await this.eventParticipationService.leave(event, me);
 				return await this.eventEntityService.pack(event, me);
 			} catch (e) {
 				if (e instanceof EventService.NoSuchEventError) throw new ApiError(meta.errors.noSuchEvent);

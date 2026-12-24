@@ -11,10 +11,11 @@ import { Brackets, In, IsNull, LessThan, Not } from 'typeorm';
 import { vary } from 'vary';
 import secureJson from 'secure-json-parse';
 import { DI } from '@/di-symbols.js';
-import type { FollowingsRepository, NotesRepository, EmojisRepository, NoteReactionsRepository, UserProfilesRepository, UserNotePiningsRepository, UsersRepository, FollowRequestsRepository, MiMeta } from '@/models/_.js';
+import type { EventsRepository, FollowingsRepository, NotesRepository, EmojisRepository, NoteReactionsRepository, UserProfilesRepository, UserNotePiningsRepository, UsersRepository, FollowRequestsRepository, MiMeta } from '@/models/_.js';
 import * as url from '@/misc/prelude/url.js';
 import type { Config } from '@/config.js';
 import { ApRendererService } from '@/core/activitypub/ApRendererService.js';
+import { EventDeliverService } from '@/core/EventDeliverService.js';
 import { QueueService } from '@/core/QueueService.js';
 import type { MiLocalUser, MiRemoteUser, MiUser } from '@/models/User.js';
 import { UserKeypairService } from '@/core/UserKeypairService.js';
@@ -56,6 +57,9 @@ export class ActivityPubServerService {
 		@Inject(DI.notesRepository)
 		private notesRepository: NotesRepository,
 
+		@Inject(DI.eventsRepository)
+		private eventsRepository: EventsRepository,
+
 		@Inject(DI.noteReactionsRepository)
 		private noteReactionsRepository: NoteReactionsRepository,
 
@@ -74,6 +78,7 @@ export class ActivityPubServerService {
 		private utilityService: UtilityService,
 		private userEntityService: UserEntityService,
 		private apRendererService: ApRendererService,
+		private eventDeliverService: EventDeliverService,
 		private featuredCollectionCacheService: FeaturedCollectionCacheService,
 		private queueService: QueueService,
 		private userKeypairService: UserKeypairService,
@@ -716,6 +721,63 @@ export class ActivityPubServerService {
 			reply.header('Cache-Control', 'public, max-age=180');
 			this.setResponseType(request, reply);
 			return (this.apRendererService.addContext(await this.packActivity(note)));
+		});
+
+		// event
+		fastify.get<{ Params: { event: string; } }>('/events/:event', { constraints: { apOrHtml: 'ap' } }, async (request, reply) => {
+			vary(reply.raw, 'Accept');
+
+			if (this.meta.federation === 'none') {
+				reply.code(403);
+				return;
+			}
+
+			const event = await this.eventsRepository.findOneBy({ id: request.params.event });
+
+			if (event == null) {
+				reply.code(404);
+				return;
+			}
+
+			// リモートだったらリダイレクト
+			if (event.uri != null) {
+				if (this.utilityService.isUriLocal(event.uri)) {
+					reply.code(500);
+					return;
+				}
+				reply.redirect(event.uri);
+				return;
+			}
+
+			if (!(await this.eventDeliverService.isFederated(event))) {
+				reply.code(404);
+				return;
+			}
+
+			reply.header('Cache-Control', 'public, max-age=180');
+			this.setResponseType(request, reply);
+			return this.apRendererService.addContext(await this.apRendererService.renderEvent(event));
+		});
+
+		// event activity
+		fastify.get<{ Params: { event: string; } }>('/events/:event/activity', async (request, reply) => {
+			vary(reply.raw, 'Accept');
+
+			if (this.meta.federation === 'none') {
+				reply.code(403);
+				return;
+			}
+
+			const event = await this.eventsRepository.findOneBy({ id: request.params.event });
+
+			if (event == null || event.uri != null || !(await this.eventDeliverService.isFederated(event))) {
+				reply.code(404);
+				return;
+			}
+
+			reply.header('Cache-Control', 'public, max-age=180');
+			this.setResponseType(request, reply);
+			return this.apRendererService.addContext(await this.apRendererService.renderEventCreate(event));
 		});
 
 		// outbox

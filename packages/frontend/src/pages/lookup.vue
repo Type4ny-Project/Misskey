@@ -57,6 +57,12 @@ function _fetch_() {
 						noteId: res.object.id,
 					},
 				});
+			} else if (res.type === 'Event') {
+				mainRouter.replace('/events/:eventId', {
+					params: {
+						eventId: res.object.id,
+					},
+				});
 			} else {
 				os.alert({
 					type: 'error',

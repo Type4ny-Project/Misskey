@@ -7,6 +7,7 @@ import { describe, expect, test } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 import { EventService } from '@/core/EventService.js';
 import type { EventEntityService } from '@/core/entities/EventEntityService.js';
+import type { EventDeliverService } from '@/core/EventDeliverService.js';
 import type { EventParticipationService } from '@/core/EventParticipationService.js';
 import type { ChannelService } from '@/core/ChannelService.js';
 import type { IdService } from '@/core/IdService.js';
@@ -28,6 +29,7 @@ function createFixture() {
 	const channels = mock<ChannelsRepository>();
 	const channelService = mock<ChannelService>();
 	const driveFiles = mock<DriveFilesRepository>();
+	const deliver = mock<EventDeliverService>();
 	const participation = mock<EventParticipationService>();
 	const moderationLog = mock<ModerationLogService>();
 	const entity = mock<EventEntityService>();
@@ -40,8 +42,8 @@ function createFixture() {
 	roles.isModerator.mockResolvedValue(false);
 	roles.getUserPolicies.mockResolvedValue({ ...DEFAULT_POLICIES });
 	ids.gen.mockReturnValue('event');
-	const service = new EventService(events, channels, driveFiles, channelService, participation, ids, roles, moderationLog);
-	return { events, service, entity, roles, event, channels, channelService, moderationLog, driveFiles, participation };
+	const service = new EventService(events, channels, driveFiles, channelService, deliver, participation, ids, roles, moderationLog);
+	return { events, service, entity, roles, event, channels, channelService, moderationLog, driveFiles, deliver, participation };
 }
 
 describe('Event time range validation', () => {
@@ -205,5 +207,71 @@ describe('Event participation side effects', () => {
 		driveFiles.findOneBy.mockResolvedValue(null);
 		await expect(service.create({ user, title: 'Event', startAt, imageId: 'file' })).rejects.toBeInstanceOf(EventService.NoSuchImageError);
 		expect(events.insertOne).not.toHaveBeenCalled();
+	});
+});
+
+describe('Event federation delivery', () => {
+	const moderator = { id: 'moderator' } as MiLocalUser;
+
+	test('creating an event delivers it with no previous state', async () => {
+		const { service, deliver } = createFixture();
+		await service.create({ user, title: 'Event', startAt });
+		expect(deliver.deliverChange).toHaveBeenCalledExactlyOnceWith(null, expect.objectContaining({ id: 'event' }));
+	});
+
+	test('updating an event delivers the before and after states', async () => {
+		const { service, events, event, deliver } = createFixture();
+		const updated = { ...event, title: 'Updated' };
+		events.findOneByOrFail.mockResolvedValue(updated);
+		await service.update(user, 'event', { title: 'Updated' });
+		expect(deliver.deliverChange).toHaveBeenCalledExactlyOnceWith(event, updated);
+	});
+
+	test('cancelling and resuming deliver the before and after states', async () => {
+		const { service, events, event, deliver } = createFixture();
+		event.status = 'approved';
+		const cancelled = { ...event, isCancelled: true };
+		events.findOneByOrFail.mockResolvedValue(cancelled);
+		await service.setCancelled(user, 'event', true);
+		expect(deliver.deliverChange).toHaveBeenLastCalledWith(event, cancelled);
+
+		const resumed = { ...cancelled, isCancelled: false };
+		events.findOneBy.mockResolvedValue(cancelled);
+		events.findOneByOrFail.mockResolvedValue(resumed);
+		await service.setCancelled(user, 'event', false);
+		expect(deliver.deliverChange).toHaveBeenLastCalledWith(cancelled, resumed);
+	});
+
+	test('hiding and publishing deliver the before and after states', async () => {
+		const { service, events, roles, event, deliver } = createFixture();
+		roles.isModerator.mockResolvedValue(true);
+		event.status = 'approved';
+		const hidden = { ...event, status: 'rejected' as const };
+		events.findOneByOrFail.mockResolvedValue(hidden);
+		await service.reject(moderator, 'event');
+		expect(deliver.deliverChange).toHaveBeenLastCalledWith(event, hidden);
+
+		const published = { ...hidden, status: 'approved' as const };
+		events.findOneBy.mockResolvedValue(hidden);
+		events.findOneByOrFail.mockResolvedValue(published);
+		await service.approve(moderator, 'event');
+		expect(deliver.deliverChange).toHaveBeenLastCalledWith(hidden, published);
+	});
+
+	test('deleting an event delivers it with no new state', async () => {
+		const { service, event, deliver } = createFixture();
+		await service.delete(user, 'event');
+		expect(deliver.deliverChange).toHaveBeenCalledExactlyOnceWith(event, null);
+	});
+
+	test('updating a remote event is refused and mapped to an API error', async () => {
+		const { service, entity, events, event, deliver } = createFixture();
+		event.uri = 'https://remote.example/events/1';
+		await expect(service.update(user, 'event', { title: 'Updated' })).rejects.toBeInstanceOf(EventService.AccessDeniedError);
+		expect(events.update).not.toHaveBeenCalled();
+		expect(deliver.deliverChange).not.toHaveBeenCalled();
+
+		const endpoint = new UpdateEvent(service, entity);
+		await expect(endpoint.exec({ eventId: 'event', title: 'Updated' }, user, null)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
 	});
 });

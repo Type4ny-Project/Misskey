@@ -48,7 +48,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 			<i v-else-if="notification.type === 'scheduledNotePostFailed'" class="ti ti-alert-triangle"></i>
 			<i v-else-if="notification.type === 'achievementEarned'" class="ti ti-medal"></i>
 			<i v-else-if="notification.type === 'loginBonus' || notification.type === 'pointReceived'" class="ti ti-gift"></i>
-			<i v-else-if="notification.type === 'event'" :class="notification.reason === 'cancelled' ? 'ti ti-calendar-off' : 'ti ti-calendar-event'"></i>
+			<i v-else-if="notification.type === 'event'" :class="notification.reason === 'cancelled' || notification.reason === 'rejected' ? 'ti ti-calendar-off' : 'ti ti-calendar-event'"></i>
 			<i v-else-if="notification.type === 'exportCompleted'" class="ti ti-archive"></i>
 			<i v-else-if="notification.type === 'login'" class="ti ti-login-2"></i>
 			<i v-else-if="notification.type === 'createToken'" class="ti ti-key"></i>

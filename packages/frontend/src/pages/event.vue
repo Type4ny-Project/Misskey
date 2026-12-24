@@ -8,6 +8,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 	<div class="_spacer" style="--MI_SPACER-w: 700px;">
 		<Transition :css="prefer.s.animation" :appear="prefer.s.animation" :enterActiveClass="$style.enterActive" :enterFromClass="$style.enterFrom">
 			<div v-if="event" class="_gaps">
+				<MkRemoteCaution v-if="event.uri != null" :href="event.uri"/>
 				<MkInfo v-if="event.status === 'rejected'" warn>{{ i18n.ts._events.hiddenNotice }}</MkInfo>
 				<MkInfo v-else-if="event.status === 'pending'" warn>{{ i18n.ts._events.pending }}</MkInfo>
 				<MkInfo v-if="event.isCancelled" warn>{{ i18n.ts._events.cancelledNotice }}</MkInfo>
@@ -81,7 +82,10 @@ SPDX-License-Identifier: AGPL-3.0-only
 							<MkAvatar :user="user" :class="$style.personAvatar"/>
 							<MkUserName :user="user" :class="$style.personName"/>
 						</MkA>
-						<button v-if="event.goingCount > people.length" key="others" class="_button" :class="$style.person" @click="showParticipants">
+						<div v-if="event.goingCount > people.length && event.uri != null" key="others-remote" :class="$style.person">
+							<div :class="[$style.personAvatar, $style.others]">+{{ event.goingCount - people.length }}</div>
+						</div>
+						<button v-else-if="event.goingCount > people.length" key="others" class="_button" :class="$style.person" @click="showParticipants">
 							<div :class="[$style.personAvatar, $style.others]">+{{ event.goingCount - people.length }}</div>
 							<span :class="$style.personName">{{ i18n.ts._events.showAll }}</span>
 						</button>
@@ -109,6 +113,7 @@ import MkEventJoinButton from '@/components/MkEventJoinButton.vue';
 import MkFoldableSection from '@/components/MkFoldableSection.vue';
 import MkInfo from '@/components/MkInfo.vue';
 import MkKeyValue from '@/components/MkKeyValue.vue';
+import MkRemoteCaution from '@/components/MkRemoteCaution.vue';
 import MkResult from '@/components/global/MkResult.vue';
 import { globalEvents, useGlobalEvent } from '@/events.js';
 import { $i, iAmModerator } from '@/i.js';
@@ -138,7 +143,7 @@ const loadError = ref<string | null>(null);
 const notFound = ref(false);
 const canManageChannel = ref(false);
 
-const isHost = computed(() => $i != null && event.value?.createdById === $i.id);
+const isHost = computed(() => $i != null && event.value?.uri == null && event.value?.createdById === $i.id);
 const canHide = computed(() => (iAmModerator || canManageChannel.value) && event.value?.status !== 'rejected');
 // 非公開にされたイベントは、モデレーターか非公開にした本人だけが戻せる
 const canPublish = computed(() => {
@@ -269,6 +274,15 @@ function showMenu(ev: PointerEvent) {
 		text: i18n.ts.copyLink,
 		action: () => { copyToClipboard(`${url}/events/${props.eventId}`); },
 	}];
+
+	const remoteUri = current.uri;
+	if (remoteUri != null) {
+		menu.push({
+			icon: 'ti ti-external-link',
+			text: i18n.ts.showOnRemote,
+			action: () => { window.open(remoteUri, '_blank', 'noopener'); },
+		});
+	}
 
 	if (isHost.value) {
 		menu.push({ type: 'divider' }, {

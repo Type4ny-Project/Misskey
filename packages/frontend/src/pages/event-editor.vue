@@ -247,6 +247,8 @@ async function submit() {
 		await os.apiWithDialog('notes/create', {
 			text: `${event.title}\n${url}/events/${event.id}`,
 			channelId: event.channelId,
+			// 一覧に載せたイベントは Event として連合されるため、告知ノートは連合させない
+			localOnly: isListed.value,
 		}).catch(() => {}); // イベントは作成済みなので、告知に失敗しても詳細へ進む
 	}
 

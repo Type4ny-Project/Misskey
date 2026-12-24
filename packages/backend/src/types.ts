@@ -63,8 +63,9 @@ export const groupedNotificationTypes = [
  * rescheduled - 日時が変わった
  * cancelled - 中止になった
  * resumed - 中止が取り消された
+ * rejected - 参加が断られた
  */
-export const eventNotificationReasons = ['reminder', 'rescheduled', 'cancelled', 'resumed'] as const;
+export const eventNotificationReasons = ['reminder', 'rescheduled', 'cancelled', 'resumed', 'rejected'] as const;
 
 export const eventParticipationStatuses = ['going', 'interested'] as const;
 

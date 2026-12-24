@@ -14,6 +14,10 @@ export const packedEventSchema = {
 			format: 'id',
 			example: 'xxxxxxxxxx',
 		},
+		uri: {
+			type: 'string',
+			optional: false, nullable: true,
+		},
 		title: {
 			type: 'string',
 			optional: false, nullable: false,

@@ -12,6 +12,7 @@ import { MiEventParticipation } from '@/models/EventParticipation.js';
 import type { MiLocalUser, MiUser } from '@/models/User.js';
 import type { eventNotificationReasons } from '@/types.js';
 import { bindThis } from '@/decorators.js';
+import { EventDeliverService } from '@/core/EventDeliverService.js';
 import { IdService } from '@/core/IdService.js';
 import { NotificationService } from '@/core/NotificationService.js';
 import { UserBlockingService } from '@/core/UserBlockingService.js';
@@ -31,6 +32,10 @@ const REMINDER_GRACE_PERIOD = HOUR;
 
 const REMINDER_BATCH_SIZE = 100;
 
+function isLocalUser(user: MiUser): user is MiLocalUser {
+	return user.host == null;
+}
+
 @Injectable()
 export class EventParticipationService {
 	public static EventClosedError = class extends Error {};
@@ -48,6 +53,7 @@ export class EventParticipationService {
 		private idService: IdService,
 		private notificationService: NotificationService,
 		private userBlockingService: UserBlockingService,
+		private eventDeliverService: EventDeliverService,
 	) {
 	}
 
@@ -57,46 +63,94 @@ export class EventParticipationService {
 	}
 
 	@bindThis
-	public async join(event: MiEvent, me: MiLocalUser, status: MiEventParticipation['status']): Promise<void> {
-		if (await this.userBlockingService.checkBlocked(event.createdById, me.id)) {
+	public async join(event: MiEvent, user: MiUser, status: MiEventParticipation['status']): Promise<void> {
+		if (await this.userBlockingService.checkBlocked(event.createdById, user.id)) {
 			throw new EventParticipationService.BlockedError();
 		}
 
-		await this.db.transaction(async manager => {
+		const outcome = await this.db.transaction(async manager => {
 			// 同時に参加しても定員を超えないよう、イベントごとに順番に処理する
 			const current = await manager.findOne(MiEvent, { where: { id: event.id }, lock: { mode: 'pessimistic_write' } });
 			if (current == null || current.isCancelled || this.isEnded(current)) {
 				throw new EventParticipationService.EventClosedError();
 			}
 
-			const existing = await manager.findOneBy(MiEventParticipation, { eventId: event.id, userId: me.id });
-			if (existing?.status === status) return;
+			const existing = await manager.findOneBy(MiEventParticipation, { eventId: event.id, userId: user.id });
+			if (existing?.status === status) return null;
 
 			if (status === 'going' && current.capacity != null) {
-				const count = await manager.countBy(MiEventParticipation, { eventId: event.id, status: 'going' });
-				if (count >= current.capacity) {
+				const localGoingCount = await manager.countBy(MiEventParticipation, { eventId: event.id, status: 'going' });
+				// 他のサーバーの人数も含めて定員を判定する
+				const goingCount = current.uri != null ? Math.max(localGoingCount, current.remoteGoingCount ?? 0) : localGoingCount;
+				if (goingCount >= current.capacity) {
 					throw new EventParticipationService.EventFullError();
 				}
 			}
 
+			const local = isLocalUser(user);
 			if (existing != null) {
-				await manager.update(MiEventParticipation, existing.id, { status });
-			} else {
-				await manager.insert(MiEventParticipation, {
-					id: this.idService.gen(),
-					eventId: event.id,
-					userId: me.id,
-					status,
-					reminder: 'hour',
-					nextReminderAt: this.getNextReminderAt(current.startAt, 'hour', new Date()),
-				});
+				if (status === 'going') {
+					// 参加のIDはJoinのIDに使うため、一度送ったIDを使い回さないよう入れ替える
+					await manager.delete(MiEventParticipation, existing.id);
+					const id = this.idService.gen();
+					const reminder = existing.reminder;
+					await manager.insert(MiEventParticipation, {
+						id,
+						eventId: event.id,
+						userId: user.id,
+						status,
+						reminder,
+						nextReminderAt: local ? this.getNextReminderAt(current.startAt, reminder, new Date()) : null,
+					});
+					return { participationId: id, previousStatus: existing.status };
+				} else {
+					await manager.update(MiEventParticipation, existing.id, { status });
+					return { participationId: existing.id, previousStatus: existing.status };
+				}
 			}
+
+			const id = this.idService.gen();
+			const reminder: MiEventParticipation['reminder'] = local ? 'hour' : 'none';
+			await manager.insert(MiEventParticipation, {
+				id,
+				eventId: event.id,
+				userId: user.id,
+				status,
+				reminder,
+				nextReminderAt: local ? this.getNextReminderAt(current.startAt, reminder, new Date()) : null,
+			});
+			return { participationId: id, previousStatus: null };
 		});
+
+		if (outcome == null || !isLocalUser(user) || event.uri == null) return;
+
+		if (status === 'going') {
+			await this.eventDeliverService.deliverJoin(event, user, outcome.participationId);
+		} else if (outcome.previousStatus === 'going') {
+			await this.eventDeliverService.deliverLeave(event, user, outcome.participationId);
+		}
 	}
 
 	@bindThis
-	public async leave(eventId: MiEvent['id'], me: MiLocalUser): Promise<void> {
-		await this.eventParticipationsRepository.delete({ eventId, userId: me.id });
+	public async leave(event: MiEvent, user: MiUser): Promise<void> {
+		const existing = await this.eventParticipationsRepository.findOneBy({ eventId: event.id, userId: user.id });
+		if (existing == null) return;
+
+		const { affected } = await this.eventParticipationsRepository.delete({ id: existing.id });
+		if (affected === 0) return;
+
+		if (existing.status === 'going' && event.uri != null && isLocalUser(user)) {
+			await this.eventDeliverService.deliverLeave(event, user, existing.id);
+		}
+	}
+
+	/** 他のサーバーに断られた参加を取り消し、参加者に知らせる */
+	@bindThis
+	public async removeRejected(event: MiEvent, userId: MiUser['id']): Promise<void> {
+		const { affected } = await this.eventParticipationsRepository.delete({ eventId: event.id, userId, status: 'going' });
+		if (affected === 0) return;
+
+		this.notificationService.createNotification(userId, 'event', { eventId: event.id, reason: 'rejected' });
 	}
 
 	@bindThis
@@ -123,7 +177,7 @@ export class EventParticipationService {
 
 	/** 参加予定の人と興味がある人に、イベントの変更を知らせる */
 	@bindThis
-	public async notifyParticipants(eventId: MiEvent['id'], reason: Exclude<typeof eventNotificationReasons[number], 'reminder'>, actorId: MiUser['id']): Promise<void> {
+	public async notifyParticipants(eventId: MiEvent['id'], reason: Exclude<typeof eventNotificationReasons[number], 'reminder' | 'rejected'>, actorId: MiUser['id']): Promise<void> {
 		const participations = await this.eventParticipationsRepository.find({
 			select: { id: true, userId: true },
 			where: { eventId, userId: Not(actorId), user: { host: IsNull() } },

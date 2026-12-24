@@ -7,7 +7,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 <PageWithHeader v-model:tab="tab" :actions="headerActions" :tabs="headerTabs" :swipable="true">
 	<div class="_spacer" style="--MI_SPACER-w: 700px;">
 		<div v-if="tab === 'list'" class="_gaps">
-			<MkTab v-if="$i" v-model="scope" :tabs="scopes"/>
+			<MkTab v-model="scope" :tabs="scopes"/>
 			<MkPagination :key="scope" :paginator="listPaginator">
 				<template #empty><MkResult type="empty" :text="scope === 'following' ? i18n.ts._events.noEventsInFollowingChannels : i18n.ts._events.noEvents"/></template>
 				<template #default="{ items }">
@@ -52,11 +52,12 @@ import { Paginator } from '@/utility/paginator.js';
 const router = useRouter();
 
 const tab = ref('list');
-const scope = ref<'all' | 'following'>('all');
-const scopes = [
+const scope = ref<'all' | 'local' | 'following'>('all');
+const scopes = computed(() => [
 	{ key: 'all' as const, label: i18n.ts.all },
-	{ key: 'following' as const, label: i18n.ts._events.followingChannels },
-];
+	{ key: 'local' as const, label: i18n.ts.local },
+	...($i != null ? [{ key: 'following' as const, label: i18n.ts._events.followingChannels }] : []),
+]);
 
 const now = useLowresTime();
 
@@ -65,6 +66,13 @@ const allPaginator = markRaw(new Paginator('events/list', {
 	offsetMode: true,
 	canFetchDetection: 'limit',
 	params: () => ({ sinceDate: Date.now(), includeChannelEvents: true }),
+}));
+
+const localPaginator = markRaw(new Paginator('events/list', {
+	limit: 30,
+	offsetMode: true,
+	canFetchDetection: 'limit',
+	params: () => ({ sinceDate: Date.now(), includeChannelEvents: true, origin: 'local' }),
 }));
 
 const followingPaginator = markRaw(new Paginator('events/list', {
@@ -80,10 +88,10 @@ const minePaginator = markRaw(new Paginator('events/my-schedule', {
 	canFetchDetection: 'limit',
 }));
 
-const listPaginator = computed(() => scope.value === 'all' ? allPaginator : followingPaginator);
+const listPaginator = computed(() => scope.value === 'all' ? allPaginator : scope.value === 'local' ? localPaginator : followingPaginator);
 
 useGlobalEvent('eventUpdated', updated => {
-	for (const paginator of [allPaginator, followingPaginator, minePaginator]) {
+	for (const paginator of [allPaginator, localPaginator, followingPaginator, minePaginator]) {
 		paginator.updateItem(updated.id, () => updated);
 	}
 });

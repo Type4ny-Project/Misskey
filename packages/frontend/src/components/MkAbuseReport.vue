@@ -11,7 +11,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		<i v-else-if="report.resolved" class="ti ti-slash"></i>
 		<i v-else class="ti ti-exclamation-circle" style="color: var(--MI_THEME-warn)"></i>
 	</template>
-	<template #label><MkAcct :user="report.targetUser"/> (by <MkAcct :user="report.reporter"/>)</template>
+	<template #label><template v-if="report.targetEventId != null"><i class="ti ti-calendar-event"></i> </template><MkAcct :user="report.targetUser"/> (by <MkAcct :user="report.reporter"/>)</template>
 	<template #caption>{{ report.comment }}</template>
 	<template #suffix><MkTime :time="report.createdAt"/></template>
 	<template #footer>
@@ -30,6 +30,25 @@ SPDX-License-Identifier: AGPL-3.0-only
 	</template>
 
 	<div class="_gaps_s">
+		<MkFolder v-if="targetEvent" :defaultOpen="true">
+			<template #icon><i class="ti ti-calendar-event"></i></template>
+			<template #label>{{ targetEvent.title }}</template>
+			<template #suffix>{{ getEventStatusLabel(targetEvent.status) }}</template>
+			<template #footer>
+				<div class="_buttons">
+					<MkButton v-if="targetEvent.status === 'approved'" danger @click="hideEvent"><i class="ti ti-eye-off"></i> {{ i18n.ts._events.hide }}</MkButton>
+					<MkButton v-else @click="publishEvent"><i class="ti ti-eye"></i> {{ i18n.ts._events.publish }}</MkButton>
+					<MkButton danger @click="deleteEvent"><i class="ti ti-trash"></i> {{ i18n.ts.delete }}</MkButton>
+				</div>
+			</template>
+
+			<div class="_gaps_s">
+				<div><i class="ti ti-clock"></i> <MkTime :time="targetEvent.startAt" mode="absolute"/></div>
+				<Mfm v-if="targetEvent.description" :text="targetEvent.description" :linkNavigationBehavior="'window'"/>
+				<MkA :to="`/events/${targetEvent.id}`" class="_link" behavior="window">{{ i18n.ts.details }}</MkA>
+			</div>
+		</MkFolder>
+
 		<MkFolder :withSpacer="false">
 			<template #icon><MkAvatar :user="report.targetUser" style="width: 18px; height: 18px;"/></template>
 			<template #label>{{ i18n.ts.target }}: <MkAcct :user="report.targetUser"/></template>
@@ -91,6 +110,7 @@ import RouterView from '@/components/global/RouterView.vue';
 import MkTextarea from '@/components/MkTextarea.vue';
 import { copyToClipboard } from '@/utility/copy-to-clipboard.js';
 import { createRouter } from '@/router.js';
+import { getEventStatusLabel } from '@/utility/event-status.js';
 
 const props = defineProps<{
 	report: Misskey.entities.AdminAbuseUserReportsResponse[number];
@@ -104,6 +124,8 @@ const targetRouter = createRouter(`/admin/user/${props.report.targetUserId}`);
 targetRouter.init();
 const reporterRouter = createRouter(`/admin/user/${props.report.reporterId}`);
 reporterRouter.init();
+
+const targetEvent = ref(props.report.targetEvent);
 
 const moderationNote = ref(props.report.moderationNote ?? '');
 
@@ -122,6 +144,28 @@ function resolve(resolvedAs: 'accept' | 'reject' | null) {
 	}).then(() => {
 		emit('resolved', props.report.id);
 	});
+}
+
+async function hideEvent() {
+	if (targetEvent.value == null) return;
+	targetEvent.value = await os.apiWithDialog('events/reject', { eventId: targetEvent.value.id });
+}
+
+async function publishEvent() {
+	if (targetEvent.value == null) return;
+	targetEvent.value = await os.apiWithDialog('events/approve', { eventId: targetEvent.value.id });
+}
+
+async function deleteEvent() {
+	if (targetEvent.value == null) return;
+	const { canceled } = await os.confirm({
+		type: 'warning',
+		text: i18n.ts._events.confirmDelete,
+	});
+	if (canceled) return;
+
+	await os.apiWithDialog('events/delete', { eventId: targetEvent.value.id });
+	targetEvent.value = null;
 }
 
 function forward() {

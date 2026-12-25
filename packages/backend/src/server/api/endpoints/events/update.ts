@@ -34,6 +34,11 @@ export const meta = {
 			code: 'ACCESS_DENIED',
 			id: 'e7f1a3b4-5c2d-9e6f-8a4b-1d3c5e7f9a2b',
 		},
+		noSuchImage: {
+			message: 'No such image, or the image is marked as sensitive.',
+			code: 'NO_SUCH_IMAGE',
+			id: '72f6062e-6efb-48c9-aef7-8c3a8dc939d2',
+		},
 		noSuchChannel: {
 			message: 'No such channel.',
 			code: 'NO_SUCH_CHANNEL',
@@ -60,6 +65,13 @@ export const paramDef = {
 		color: { type: 'string', nullable: true, pattern: '^#[0-9a-fA-F]{6}$' },
 		tags: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 64 }, maxItems: 16, uniqueItems: true },
 		channelId: { type: 'string', format: 'misskey:id', nullable: true },
+		isAllDay: { type: 'boolean' },
+		isOnline: { type: 'boolean' },
+		place: { type: 'string', nullable: true, maxLength: 256 },
+		imageId: { type: 'string', format: 'misskey:id', nullable: true },
+		capacity: { type: 'integer', nullable: true, minimum: 1, maximum: 100000 },
+		isListed: { type: 'boolean' },
+		localOnly: { type: 'boolean' },
 	},
 	required: ['eventId'],
 } as const;
@@ -81,6 +93,13 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 					color: ps.color,
 					tags: ps.tags,
 					channelId: ps.channelId,
+					isAllDay: ps.isAllDay,
+					isOnline: ps.isOnline,
+					place: ps.place,
+					imageId: ps.imageId,
+					capacity: ps.capacity,
+					isListed: ps.isListed,
+					localOnly: ps.localOnly,
 				});
 			} catch (e) {
 				if (e instanceof EventService.InvalidEventTimeRangeError) {
@@ -91,6 +110,9 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				}
 				if (e instanceof EventService.AccessDeniedError) {
 					throw new ApiError(meta.errors.accessDenied);
+				}
+				if (e instanceof EventService.NoSuchImageError) {
+					throw new ApiError(meta.errors.noSuchImage);
 				}
 				if (e instanceof EventService.NoSuchChannelError) {
 					throw new ApiError(meta.errors.noSuchChannel);

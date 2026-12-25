@@ -7,7 +7,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { In } from 'typeorm';
 import { DI } from '@/di-symbols.js';
-import type { FollowRequestsRepository, NotesRepository, MiUser, UsersRepository } from '@/models/_.js';
+import type { EventsRepository, FollowRequestsRepository, NotesRepository, MiUser, UsersRepository } from '@/models/_.js';
 import { awaitAll } from '@/misc/prelude/await-all.js';
 import type { MiGroupedNotification, MiNotification } from '@/models/Notification.js';
 import type { MiNote } from '@/models/Note.js';
@@ -20,6 +20,7 @@ import { ChatEntityService } from './ChatEntityService.js';
 import type { OnModuleInit } from '@nestjs/common';
 import type { UserEntityService } from './UserEntityService.js';
 import type { NoteEntityService } from './NoteEntityService.js';
+import type { EventEntityService } from './EventEntityService.js';
 
 const NOTE_REQUIRED_NOTIFICATION_TYPES = new Set([
 	'note',
@@ -40,6 +41,7 @@ export class NotificationEntityService implements OnModuleInit {
 	private noteEntityService: NoteEntityService;
 	private roleEntityService: RoleEntityService;
 	private chatEntityService: ChatEntityService;
+	private eventEntityService: EventEntityService;
 
 	constructor(
 		private moduleRef: ModuleRef,
@@ -53,6 +55,9 @@ export class NotificationEntityService implements OnModuleInit {
 		@Inject(DI.followRequestsRepository)
 		private followRequestsRepository: FollowRequestsRepository,
 
+		@Inject(DI.eventsRepository)
+		private eventsRepository: EventsRepository,
+
 		private cacheService: CacheService,
 	) {
 	}
@@ -62,6 +67,7 @@ export class NotificationEntityService implements OnModuleInit {
 		this.noteEntityService = this.moduleRef.get('NoteEntityService');
 		this.roleEntityService = this.moduleRef.get('RoleEntityService');
 		this.chatEntityService = this.moduleRef.get('ChatEntityService');
+		this.eventEntityService = this.moduleRef.get('EventEntityService');
 	}
 
 	/**
@@ -163,6 +169,13 @@ export class NotificationEntityService implements OnModuleInit {
 			return null;
 		}
 
+		const needsEvent = notification.type === 'event';
+		const event = needsEvent ? await this.eventsRepository.findOneBy({ id: notification.eventId }) : null;
+		// if the event has been deleted or hidden, don't show this notification
+		if (needsEvent && (event == null || (event.status !== 'approved' && event.createdById !== meId))) {
+			return null;
+		}
+
 		return await awaitAll({
 			id: notification.id,
 			createdAt: new Date(notification.createdAt).toISOString(),
@@ -178,6 +191,10 @@ export class NotificationEntityService implements OnModuleInit {
 			} : {}),
 			...(notification.type === 'chatRoomInvitationReceived' ? {
 				invitation: chatRoomInvitation,
+			} : {}),
+			...(notification.type === 'event' ? {
+				event: this.eventEntityService.pack(event!, { id: meId }),
+				reason: notification.reason,
 			} : {}),
 			...(notification.type === 'followRequestAccepted' ? {
 				message: notification.message,

@@ -7,15 +7,19 @@ import { Inject, Injectable } from '@nestjs/common';
 import ms from 'ms';
 import { Endpoint } from '@/server/api/endpoint-base.js';
 import type { MiNote } from '@/models/Note.js';
+import type { MiEvent } from '@/models/Event.js';
 import type { MiLocalUser, MiUser } from '@/models/User.js';
-import { isActor, isPost, getApId } from '@/core/activitypub/type.js';
+import { isActor, isEvent, isPost, getApId } from '@/core/activitypub/type.js';
 import type { SchemaType } from '@/misc/json-schema.js';
 import { ApResolverService } from '@/core/activitypub/ApResolverService.js';
 import { ApDbResolverService } from '@/core/activitypub/ApDbResolverService.js';
 import { ApPersonService } from '@/core/activitypub/models/ApPersonService.js';
+import { ApEventService } from '@/core/activitypub/models/ApEventService.js';
 import { ApNoteService } from '@/core/activitypub/models/ApNoteService.js';
+import { EventService } from '@/core/EventService.js';
 import { UserEntityService } from '@/core/entities/UserEntityService.js';
 import { NoteEntityService } from '@/core/entities/NoteEntityService.js';
+import { EventEntityService } from '@/core/entities/EventEntityService.js';
 import { UtilityService } from '@/core/UtilityService.js';
 import { bindThis } from '@/decorators.js';
 import { IdentifiableError } from '@/misc/identifiable-error.js';
@@ -94,6 +98,21 @@ export const meta = {
 					},
 				},
 			},
+			{
+				type: 'object',
+				properties: {
+					type: {
+						type: 'string',
+						optional: false, nullable: false,
+						enum: ['Event'],
+					},
+					object: {
+						type: 'object',
+						optional: false, nullable: false,
+						ref: 'Event',
+					},
+				},
+			},
 		],
 	},
 } as const;
@@ -115,7 +134,10 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		private apResolverService: ApResolverService,
 		private apDbResolverService: ApDbResolverService,
 		private apPersonService: ApPersonService,
+		private apEventService: ApEventService,
 		private apNoteService: ApNoteService,
+		private eventService: EventService,
+		private eventEntityService: EventEntityService,
 	) {
 		super(meta, paramDef, async (ps, me) => {
 			const object = await this.fetchAny(ps.uri, me);
@@ -128,7 +150,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 	}
 
 	/***
-	 * URIからUserかNoteを解決する
+	 * URIからUserかNote、Eventを解決する
 	 */
 	@bindThis
 	private async fetchAny(uri: string, me: MiLocalUser | null | undefined): Promise<SchemaType<typeof meta['res']> | null> {
@@ -136,10 +158,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			throw new ApiError(meta.errors.federationNotAllowed);
 		}
 
-		let local = await this.mergePack(me, ...await Promise.all([
-			this.apDbResolverService.getUserFromApId(uri),
-			this.apDbResolverService.getNoteFromApId(uri),
-		]));
+		let local = await this.findLocal(me, uri);
 		if (local != null) return local;
 
 		const host = this.utilityService.extractDbHost(uri);
@@ -182,13 +201,20 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			throw new ApiError(meta.errors.responseInvalid);
 		}
 
+		if (isEvent(object)) {
+			const event = await this.apEventService.resolveEvent(getApId(object));
+			if (event != null && await this.eventService.canViewEvent(event, me ?? null)) {
+				return {
+					type: 'Event',
+					object: await this.eventEntityService.pack(event, me),
+				};
+			}
+		}
+
 		// /@user のような正規id以外で取得できるURIが指定されていた場合、ここで初めて正規URIが確定する
 		// これはDBに存在する可能性があるため再度DB検索
 		if (uri !== object.id) {
-			local = await this.mergePack(me, ...await Promise.all([
-				this.apDbResolverService.getUserFromApId(object.id),
-				this.apDbResolverService.getNoteFromApId(object.id),
-			]));
+			local = await this.findLocal(me, object.id);
 			if (local != null) return local;
 		}
 
@@ -197,15 +223,31 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			me,
 			isActor(object) ? await this.apPersonService.createPerson(getApId(object)) : null,
 			isPost(object) ? await this.apNoteService.createNote(getApId(object), undefined, undefined, true) : null,
+			null,
 		);
 	}
 
 	@bindThis
-	private async mergePack(me: MiLocalUser | null | undefined, user: MiUser | null | undefined, note: MiNote | null | undefined): Promise<SchemaType<typeof meta.res> | null> {
+	private async findLocal(me: MiLocalUser | null | undefined, uri: string): Promise<SchemaType<typeof meta.res> | null> {
+		const [user, note, event] = await Promise.all([
+			this.apDbResolverService.getUserFromApId(uri),
+			this.apDbResolverService.getNoteFromApId(uri),
+			this.apEventService.getEventFromApId(uri),
+		]);
+		return await this.mergePack(me, user, note, event);
+	}
+
+	@bindThis
+	private async mergePack(me: MiLocalUser | null | undefined, user: MiUser | null | undefined, note: MiNote | null | undefined, event: MiEvent | null | undefined): Promise<SchemaType<typeof meta.res> | null> {
 		if (user != null) {
 			return {
 				type: 'User',
 				object: await this.userEntityService.pack(user, me, { schema: 'UserDetailedNotMe' }),
+			};
+		} else if (event != null && await this.eventService.canViewEvent(event, me ?? null)) {
+			return {
+				type: 'Event',
+				object: await this.eventEntityService.pack(event, me),
 			};
 		} else if (note != null) {
 			try {

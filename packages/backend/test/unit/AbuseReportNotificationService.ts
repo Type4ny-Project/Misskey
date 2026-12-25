@@ -368,6 +368,8 @@ describe('AbuseReportNotificationService', () => {
 					id: idService.gen(),
 					targetUserId: alice.id,
 					targetUser: alice,
+					targetEventId: null,
+					targetEvent: null,
 					reporterId: bob.id,
 					reporter: bob,
 					assigneeId: null,

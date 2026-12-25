@@ -124,7 +124,7 @@ export const navbarItemDef = reactive<{
 		to: '/my/clips',
 	},
 	events: {
-		title: i18n.ts._events.eventCalendar,
+		title: i18n.ts._events.events,
 		icon: 'ti ti-calendar-event',
 		to: '/events',
 	},

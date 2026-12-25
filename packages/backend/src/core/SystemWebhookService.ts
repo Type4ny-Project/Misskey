@@ -25,6 +25,7 @@ export type AbuseReportPayload = {
 	targetUserId: string;
 	targetUser: Packed<'UserLite'> | null;
 	targetUserHost: string | null;
+	targetEventId: string | null;
 	reporterId: string;
 	reporter: Packed<'UserLite'> | null;
 	reporterHost: string | null;

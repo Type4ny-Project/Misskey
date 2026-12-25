@@ -36,7 +36,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 							</div>
 							<div :class="$style.eventTitle">{{ event.title }}</div>
 						</div>
-						<span :class="[$style.statusBadge, $style[`status_${event.status}`]]">{{ i18n.ts._events[event.status] }}</span>
+						<span :class="[$style.statusBadge, $style[`status_${event.status}`]]">{{ getEventStatusLabel(event.status) }}</span>
 					</div>
 
 					<div v-if="event.color" :class="$style.colorRow">
@@ -63,10 +63,10 @@ SPDX-License-Identifier: AGPL-3.0-only
 							<i class="ti ti-external-link"></i> {{ i18n.ts.details }}
 						</MkButton>
 						<MkButton v-if="event.status !== 'approved'" primary @click="approveEvent(event.id)">
-							<i class="ti ti-check"></i> {{ i18n.ts._events.approve }}
+							<i class="ti ti-eye"></i> {{ i18n.ts._events.publish }}
 						</MkButton>
 						<MkButton v-if="event.status !== 'rejected'" danger @click="rejectEvent(event.id)">
-							<i class="ti ti-x"></i> {{ i18n.ts._events.reject }}
+							<i class="ti ti-eye-off"></i> {{ i18n.ts._events.hide }}
 						</MkButton>
 					</div>
 				</div>
@@ -87,6 +87,7 @@ import { i18n } from '@/i18n.js';
 import { definePage } from '@/page.js';
 import { useRouter } from '@/router.js';
 import { misskeyApi } from '@/utility/misskey-api.js';
+import { getEventStatusLabel } from '@/utility/event-status.js';
 import * as os from '@/os.js';
 
 type EventAdminStatusFilter = 'all' | 'pending' | 'approved' | 'rejected';
@@ -100,15 +101,15 @@ const scopeItems = [
 type EventAdminScopeFilter = GetMkSelectValueTypesFromDef<typeof scopeItems>;
 
 const statusItems = [
-	{ label: i18n.ts._events.pending, value: 'pending' },
-	{ label: i18n.ts._events.approved, value: 'approved' },
-	{ label: i18n.ts._events.rejected, value: 'rejected' },
 	{ label: i18n.ts.all, value: 'all' },
+	{ label: i18n.ts._events.published, value: 'approved' },
+	{ label: i18n.ts._events.hidden, value: 'rejected' },
+	{ label: i18n.ts._events.pending, value: 'pending' },
 ] as const satisfies MkSelectItem[];
 
 const router = useRouter();
 
-const status = ref<EventAdminStatusFilter>('pending');
+const status = ref<EventAdminStatusFilter>('all');
 const scope = ref<EventAdminScopeFilter>('all');
 const loading = ref(true);
 const events = ref<Misskey.entities.Event[]>([]);
@@ -139,14 +140,12 @@ function openEvent(eventId: string) {
 }
 
 async function approveEvent(eventId: string) {
-	await misskeyApi('events/approve', { eventId });
-	os.alert({ type: 'success', text: i18n.ts._events.eventApproved });
+	await os.apiWithDialog('events/approve', { eventId });
 	fetchEvents();
 }
 
 async function rejectEvent(eventId: string) {
-	await misskeyApi('events/reject', { eventId });
-	os.alert({ type: 'success', text: i18n.ts._events.eventRejected });
+	await os.apiWithDialog('events/reject', { eventId });
 	fetchEvents();
 }
 
@@ -171,8 +170,8 @@ watch([status, scope], () => {
 }, { immediate: true });
 
 definePage(() => ({
-	title: i18n.ts._events.approvalQueue,
-	icon: 'ti ti-checklist',
+	title: i18n.ts._events.eventManagement,
+	icon: 'ti ti-calendar-event',
 }));
 </script>
 

@@ -15,6 +15,7 @@ import { InboxProcessorService } from './processors/InboxProcessorService.js';
 import { UserWebhookDeliverProcessorService } from './processors/UserWebhookDeliverProcessorService.js';
 import { SystemWebhookDeliverProcessorService } from './processors/SystemWebhookDeliverProcessorService.js';
 import { CheckExpiredMutingsProcessorService } from './processors/CheckExpiredMutingsProcessorService.js';
+import { SendEventRemindersProcessorService } from './processors/SendEventRemindersProcessorService.js';
 import { ArchiveAnnouncementProcessorService } from './processors/ArchiveAnnouncementProcessorService.js';
 import { BakeBufferedReactionsProcessorService } from './processors/BakeBufferedReactionsProcessorService.js';
 import { CleanChartsProcessorService } from './processors/CleanChartsProcessorService.js';
@@ -57,6 +58,7 @@ import { NotifyWeeklyStatsReadyProcessorService } from './processors/NotifyWeekl
 		ResyncChartsProcessorService,
 		CleanChartsProcessorService,
 		CheckExpiredMutingsProcessorService,
+		SendEventRemindersProcessorService,
 		ArchiveAnnouncementProcessorService,
 		BakeBufferedReactionsProcessorService,
 		CleanProcessorService,
@@ -88,6 +90,7 @@ import { NotifyWeeklyStatsReadyProcessorService } from './processors/NotifyWeekl
 		InboxProcessorService,
 		AggregateRetentionProcessorService,
 		CheckExpiredMutingsProcessorService,
+		SendEventRemindersProcessorService,
 		CheckModeratorsActivityProcessorService,
 		NotifyWeeklyStatsReadyProcessorService,
 		CleanRemoteNotesProcessorService,

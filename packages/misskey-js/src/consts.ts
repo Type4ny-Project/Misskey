@@ -5,6 +5,7 @@ import type {
 	Announcement,
 	EmojiDetailed,
 	Flash,
+	Event,
 	GalleryPost,
 	InviteCode,
 	MetaDetailed,
@@ -38,6 +39,7 @@ export const notificationTypes = [
 	'login',
 	'createToken',
 	'pointReceived',
+	'event',
 ] as const;
 
 export const noteVisibilities = ['public', 'home', 'followers', 'specified'] as const;
@@ -194,6 +196,9 @@ export const moderationLogTypes = [
 	'deletePage',
 	'deleteFlash',
 	'deleteGalleryPost',
+	'publishEvent',
+	'hideEvent',
+	'deleteEvent',
 	'deleteChatRoom',
 	'updateProxyAccountDescription',
 ] as const;
@@ -557,6 +562,24 @@ export type ModerationLogPayloads = {
 		postUserId: string;
 		postUserUsername: string;
 		post: GalleryPost;
+	};
+	publishEvent: {
+		eventId: string;
+		eventTitle: string;
+		eventUserId: string;
+		event: Event;
+	};
+	hideEvent: {
+		eventId: string;
+		eventTitle: string;
+		eventUserId: string;
+		event: Event;
+	};
+	deleteEvent: {
+		eventId: string;
+		eventTitle: string;
+		eventUserId: string;
+		event: Event;
 	};
 	deleteChatRoom: {
 		roomId: string;

@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+import { eventParticipationStatuses, eventReminders } from '@/types.js';
+
 export const packedEventSchema = {
 	type: 'object',
 	properties: {
@@ -11,6 +13,10 @@ export const packedEventSchema = {
 			optional: false, nullable: false,
 			format: 'id',
 			example: 'xxxxxxxxxx',
+		},
+		uri: {
+			type: 'string',
+			optional: false, nullable: true,
 		},
 		title: {
 			type: 'string',
@@ -25,6 +31,18 @@ export const packedEventSchema = {
 			type: 'string',
 			optional: false, nullable: true,
 			format: 'date-time',
+		},
+		isAllDay: {
+			type: 'boolean',
+			optional: false, nullable: false,
+		},
+		isOnline: {
+			type: 'boolean',
+			optional: false, nullable: false,
+		},
+		place: {
+			type: 'string',
+			optional: false, nullable: true,
 		},
 		description: {
 			type: 'string',
@@ -44,6 +62,32 @@ export const packedEventSchema = {
 			items: {
 				type: 'string',
 			},
+		},
+		imageId: {
+			type: 'string',
+			optional: false, nullable: true,
+			format: 'id',
+		},
+		imageUrl: {
+			type: 'string',
+			optional: false, nullable: true,
+			format: 'url',
+		},
+		capacity: {
+			type: 'integer',
+			optional: false, nullable: true,
+		},
+		isCancelled: {
+			type: 'boolean',
+			optional: false, nullable: false,
+		},
+		isListed: {
+			type: 'boolean',
+			optional: false, nullable: false,
+		},
+		localOnly: {
+			type: 'boolean',
+			optional: false, nullable: false,
 		},
 		createdById: {
 			type: 'string',
@@ -91,6 +135,40 @@ export const packedEventSchema = {
 				color: {
 					type: 'string',
 					optional: false, nullable: false,
+				},
+			},
+		},
+		goingCount: {
+			type: 'integer',
+			optional: false, nullable: false,
+		},
+		interestedCount: {
+			type: 'integer',
+			optional: false, nullable: false,
+		},
+		participants: {
+			type: 'array',
+			description: 'The first few users who are going.',
+			optional: false, nullable: false,
+			items: {
+				type: 'object',
+				ref: 'UserLite',
+				optional: false, nullable: false,
+			},
+		},
+		myParticipation: {
+			type: 'object',
+			optional: false, nullable: true,
+			properties: {
+				status: {
+					type: 'string',
+					optional: false, nullable: false,
+					enum: eventParticipationStatuses,
+				},
+				reminder: {
+					type: 'string',
+					optional: false, nullable: false,
+					enum: eventReminders,
 				},
 			},
 		},

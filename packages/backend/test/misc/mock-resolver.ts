@@ -12,6 +12,8 @@ import type { HttpRequestService } from '@/core/HttpRequestService.js';
 import type { LoggerService } from '@/core/LoggerService.js';
 import type { UtilityService } from '@/core/UtilityService.js';
 import type {
+	EventParticipationsRepository,
+	EventsRepository,
 	FollowRequestsRepository,
 	MiMeta,
 	NoteReactionsRepository,
@@ -22,6 +24,7 @@ import type {
 import { SystemAccountService } from '@/core/SystemAccountService.js';
 import { bindThis } from '@/decorators.js';
 import { Resolver } from '@/core/activitypub/ApResolverService.js';
+import type { EventDeliverService } from '@/core/EventDeliverService.js';
 
 type MockResponse = {
 	type: string;
@@ -41,12 +44,15 @@ export class MockResolver extends Resolver {
 			{} as PollsRepository,
 			{} as NoteReactionsRepository,
 			{} as FollowRequestsRepository,
+			{} as EventsRepository,
+			{} as EventParticipationsRepository,
 			{} as UtilityService,
 			{} as SystemAccountService,
 			{} as ApRequestService,
 			{} as HttpRequestService,
 			{} as ApRendererService,
 			{} as ApDbResolverService,
+			{} as EventDeliverService,
 			loggerService,
 		);
 	}

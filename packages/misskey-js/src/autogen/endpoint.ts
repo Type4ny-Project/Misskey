@@ -421,19 +421,34 @@ import type {
 	EndpointsResponse,
 	EventsApproveRequest,
 	EventsApproveResponse,
+	EventsCancelRequest,
+	EventsCancelResponse,
 	EventsCreateRequest,
 	EventsCreateResponse,
 	EventsDeleteRequest,
+	EventsJoinRequest,
+	EventsJoinResponse,
+	EventsLeaveRequest,
+	EventsLeaveResponse,
 	EventsListRequest,
 	EventsListResponse,
+	EventsMyScheduleRequest,
+	EventsMyScheduleResponse,
 	EventsMySubmissionsRequest,
 	EventsMySubmissionsResponse,
+	EventsParticipantsRequest,
+	EventsParticipantsResponse,
 	EventsPendingRequest,
 	EventsPendingResponse,
 	EventsRejectRequest,
 	EventsRejectResponse,
 	EventsRelevantRequest,
 	EventsRelevantResponse,
+	EventsReportRequest,
+	EventsResumeRequest,
+	EventsResumeResponse,
+	EventsSetReminderRequest,
+	EventsSetReminderResponse,
 	EventsShowRequest,
 	EventsShowResponse,
 	EventsUpdateRequest,
@@ -1065,13 +1080,21 @@ export type Endpoints = {
 	'endpoint': { req: EndpointRequest; res: EndpointResponse };
 	'endpoints': { req: EmptyRequest; res: EndpointsResponse };
 	'events/approve': { req: EventsApproveRequest; res: EventsApproveResponse };
+	'events/cancel': { req: EventsCancelRequest; res: EventsCancelResponse };
 	'events/create': { req: EventsCreateRequest; res: EventsCreateResponse };
 	'events/delete': { req: EventsDeleteRequest; res: EmptyResponse };
+	'events/join': { req: EventsJoinRequest; res: EventsJoinResponse };
+	'events/leave': { req: EventsLeaveRequest; res: EventsLeaveResponse };
 	'events/list': { req: EventsListRequest; res: EventsListResponse };
+	'events/my-schedule': { req: EventsMyScheduleRequest; res: EventsMyScheduleResponse };
 	'events/my-submissions': { req: EventsMySubmissionsRequest; res: EventsMySubmissionsResponse };
+	'events/participants': { req: EventsParticipantsRequest; res: EventsParticipantsResponse };
 	'events/pending': { req: EventsPendingRequest; res: EventsPendingResponse };
 	'events/reject': { req: EventsRejectRequest; res: EventsRejectResponse };
 	'events/relevant': { req: EventsRelevantRequest; res: EventsRelevantResponse };
+	'events/report': { req: EventsReportRequest; res: EmptyResponse };
+	'events/resume': { req: EventsResumeRequest; res: EventsResumeResponse };
+	'events/set-reminder': { req: EventsSetReminderRequest; res: EventsSetReminderResponse };
 	'events/show': { req: EventsShowRequest; res: EventsShowResponse };
 	'events/update': { req: EventsUpdateRequest; res: EventsUpdateResponse };
 	'export-custom-emojis': { req: EmptyRequest; res: EmptyResponse };

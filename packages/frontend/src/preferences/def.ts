@@ -207,6 +207,7 @@ export const PREF_DEF = definePreferences({
 			'explore',
 			'announcements',
 			'channels',
+			'events',
 			'calls',
 			'search',
 			'-',

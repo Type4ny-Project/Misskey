@@ -94,6 +94,28 @@ describe('Event', () => {
 		strictEqual(events.some(event => event.uri === uri), false);
 	});
 
+	test('Local-only event is not delivered, and making an event local-only removes it from b', async () => {
+		// 1日に作れるイベントの数に上限があるため、主催者を分ける
+		const erin = await createAccount('a.test');
+		const erinInB = await resolveRemoteUser('a.test', erin.id, bob);
+		await bob.client.request('following/create', { userId: erinInB.id });
+		await waitForFollowRelation(bob, erin, 1);
+
+		const startAt = Date.now() + 24 * HOUR;
+		const localOnly = await erin.client.request('events/create', { title: 'Local event', startAt, localOnly: true });
+		const shared = await erin.client.request('events/create', { title: 'Shared event', startAt });
+		const sharedUri = `https://a.test/events/${shared.id}`;
+		// 後から作ったイベントが届いた時点で、先に作ったローカルのみのイベントは届いていない
+		await waitForEventInB(startAt, sharedUri);
+		strictEqual((await listRemoteEvents(startAt)).some(event => event.uri === `https://a.test/events/${localOnly.id}`), false);
+		await rejects(async () => await bob.client.request('ap/show', { uri: `https://a.test/events/${localOnly.id}` }));
+
+		await erin.client.request('events/update', { eventId: shared.id, localOnly: true });
+		await vi.waitFor(async () => {
+			strictEqual((await listRemoteEvents(startAt)).some(event => event.uri === sharedUri), false);
+		}, WAIT_FOR_FEDERATION);
+	});
+
 	test('Remote participation is delivered to the host', async () => {
 		const joined = await bob.client.request('events/join', { eventId: eventInB.id });
 		strictEqual(joined.myParticipation?.status, 'going');

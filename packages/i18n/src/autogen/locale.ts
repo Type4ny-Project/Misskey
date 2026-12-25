@@ -15315,9 +15315,17 @@ export interface Locale extends ILocale {
          */
         "removeFromList": string;
         /**
-         * サーバーのみんなが見つけられ、他のサーバーにも配信されます
+         * サーバーのみんなが見つけられます
          */
         "listedCaption": string;
+        /**
+         * 他のサーバーには配信されません
+         */
+        "localOnlyCaption": string;
+        /**
+         * 他のサーバーにも配信されます
+         */
+        "federatedCaption": string;
         /**
          * URLを知っている人だけが見られます
          */

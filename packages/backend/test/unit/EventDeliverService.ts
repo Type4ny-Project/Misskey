@@ -37,6 +37,7 @@ function makeEvent(overrides: Partial<MiEvent> = {}): MiEvent {
 		capacity: null,
 		isCancelled: false,
 		isListed: true,
+		localOnly: false,
 		createdById: 'creator',
 		createdBy: null,
 		status: 'approved',
@@ -97,6 +98,7 @@ describe('Event federation eligibility', () => {
 	test.each([
 		['rejected', { status: 'rejected' as const }],
 		['unlisted', { isListed: false }],
+		['local only', { localOnly: true }],
 		['remote', { uri: 'https://remote.example/events/1' }],
 	])('does not federate a %s event', async (_, overrides) => {
 		const { service } = createFixture();
@@ -109,9 +111,12 @@ describe('Event federation eligibility', () => {
 		expect(await service.isFederated(makeEvent())).toBe(false);
 	});
 
-	test('does not federate an event in an unlisted channel', async () => {
+	test.each([
+		['unlisted', { isUnlisted: true, isLocalOnly: false }],
+		['local only', { isUnlisted: false, isLocalOnly: true }],
+	])('does not federate an event in a channel that is %s', async (_, channel) => {
 		const { service, channels } = createFixture();
-		channels.findOneBy.mockResolvedValue({ id: 'channel1', isUnlisted: true } as MiChannel);
+		channels.findOneBy.mockResolvedValue({ id: 'channel1', ...channel } as MiChannel);
 		expect(await service.isFederated(makeEvent({ channelId: 'channel1' }))).toBe(false);
 		expect(channels.findOneBy).toHaveBeenCalledWith({ id: 'channel1' });
 	});
@@ -129,6 +134,7 @@ describe('Event change delivery', () => {
 		{ label: 'update', before: makeEvent({ title: 'old' }), after: makeEvent({ title: 'new' }), type: 'Update', objectType: 'Event' },
 		{ label: 'delete', before: makeEvent(), after: null, type: 'Delete', objectType: 'Tombstone' },
 		{ label: 'hide', before: makeEvent(), after: makeEvent({ status: 'rejected' as const }), type: 'Delete', objectType: 'Tombstone' },
+		{ label: 'make local only', before: makeEvent(), after: makeEvent({ localOnly: true }), type: 'Delete', objectType: 'Tombstone' },
 		{ label: 'publish', before: makeEvent({ status: 'rejected' as const }), after: makeEvent(), type: 'Create', objectType: 'Event' },
 	])('sends $type on $label', async ({ before, after, type, objectType }) => {
 		const { service, deliverManager, manager } = createFixture();

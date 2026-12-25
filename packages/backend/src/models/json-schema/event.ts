@@ -85,6 +85,10 @@ export const packedEventSchema = {
 			type: 'boolean',
 			optional: false, nullable: false,
 		},
+		localOnly: {
+			type: 'boolean',
+			optional: false, nullable: false,
+		},
 		createdById: {
 			type: 'string',
 			optional: false, nullable: false,

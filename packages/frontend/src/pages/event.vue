@@ -23,6 +23,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 								<MkAvatar :user="event.createdBy" :class="$style.hostAvatar"/>
 								<MkUserName :user="event.createdBy"/>
 								<MkAcct :user="event.createdBy" :class="$style.acct"/>
+								<span v-if="event.localOnly" :title="i18n.ts.localOnly"><i class="ti ti-rocket-off"></i></span>
 							</MkA>
 						</div>
 

@@ -125,6 +125,12 @@ export class MiEvent {
 	})
 	public isListed: boolean;
 
+	@Column('boolean', {
+		default: false,
+		comment: 'Whether the Event is not federated.',
+	})
+	public localOnly: boolean;
+
 	@Index()
 	@Column({
 		...id(),

@@ -77,6 +77,11 @@ SPDX-License-Identifier: AGPL-3.0-only
 				<template #caption>{{ isListed ? i18n.ts._events.listedCaption : selectedChannelId != null ? i18n.ts._events.unlistedInChannelCaption : i18n.ts._events.unlistedCaption }}</template>
 			</MkSwitch>
 
+			<MkSwitch v-if="isListed" v-model="localOnly">
+				<template #label>{{ i18n.ts.localOnly }}</template>
+				<template #caption>{{ localOnly ? i18n.ts._events.localOnlyCaption : i18n.ts._events.federatedCaption }}</template>
+			</MkSwitch>
+
 			<div class="_buttons">
 				<MkButton primary rounded :disabled="!canSubmit" @click="submit"><i class="ti ti-check"></i> {{ eventId != null ? i18n.ts.save : i18n.ts.create }}</MkButton>
 			</div>
@@ -138,6 +143,7 @@ const eventUrl = ref('');
 const tags = ref('');
 const announce = ref(true);
 const isListed = ref(true);
+const localOnly = ref(false);
 
 const channelItems = computed(() => [
 	{ value: null, label: i18n.ts._events.noChannel },
@@ -180,6 +186,7 @@ async function load(eventId: string) {
 	eventUrl.value = event.url ?? '';
 	tags.value = event.tags.join(', ');
 	isListed.value = event.isListed;
+	localOnly.value = event.localOnly;
 }
 
 async function init() {
@@ -232,6 +239,7 @@ async function submit() {
 		url: eventUrl.value.trim() || null,
 		tags: [...new Set(tags.value.split(',').map(tag => tag.trim()).filter(tag => tag !== ''))],
 		isListed: isListed.value,
+		localOnly: localOnly.value,
 	};
 
 	const customErrors = {
@@ -248,7 +256,7 @@ async function submit() {
 			text: `${event.title}\n${url}/events/${event.id}`,
 			channelId: event.channelId,
 			// 一覧に載せたイベントは Event として連合されるため、告知ノートは連合させない
-			localOnly: isListed.value,
+			localOnly: isListed.value || localOnly.value,
 		}).catch(() => {}); // イベントは作成済みなので、告知に失敗しても詳細へ進む
 	}
 

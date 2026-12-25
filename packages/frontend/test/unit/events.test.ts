@@ -34,7 +34,7 @@ const event = {
 	id: 'event', title: 'Existing event', status: 'approved',
 	startAt: '2126-10-04T10:00:00', endAt: '2126-10-04T11:00:00', isAllDay: false, isOnline: false, place: null,
 	description: null, url: null, tags: [], channelId: null, channel: null, imageId: null, imageUrl: null,
-	capacity: null, isCancelled: false, isListed: true, goingCount: 0, interestedCount: 0, participants: [], myParticipation: null,
+	capacity: null, isCancelled: false, isListed: true, localOnly: false, goingCount: 0, interestedCount: 0, participants: [], myParticipation: null,
 	createdById: 'creator', createdBy: { id: 'creator', username: 'creator' },
 	uri: null,
 } as unknown as Misskey.entities.Event;

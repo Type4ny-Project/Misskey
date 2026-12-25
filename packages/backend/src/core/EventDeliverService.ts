@@ -45,12 +45,12 @@ export class EventDeliverService {
 	public async isFederated(event: MiEvent): Promise<boolean> {
 		if (event.uri != null) return false;
 		if (event.status !== 'approved') return false;
-		if (!event.isListed) return false;
+		if (!event.isListed || event.localOnly) return false;
 		if (this.meta.federation === 'none') return false;
 
 		if (event.channelId != null) {
 			const channel = await this.channelsRepository.findOneBy({ id: event.channelId });
-			if (channel != null && channel.isUnlisted) return false;
+			if (channel != null && (channel.isUnlisted || channel.isLocalOnly)) return false;
 		}
 
 		return true;

@@ -107,6 +107,7 @@ export class EventEntityService {
 				capacity: event.capacity,
 				isCancelled: event.isCancelled,
 				isListed: event.isListed,
+				localOnly: event.localOnly,
 				createdById: event.createdById,
 				createdBy: users.get(event.createdById)!,
 				status: event.status,

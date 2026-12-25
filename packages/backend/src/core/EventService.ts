@@ -105,6 +105,7 @@ export class EventService {
 		imageId?: string | null;
 		capacity?: number | null;
 		isListed?: boolean;
+		localOnly?: boolean;
 	}): Promise<MiEvent> {
 		if (params.endAt != null && params.endAt < params.startAt) {
 			throw new EventService.InvalidEventTimeRangeError();
@@ -152,6 +153,7 @@ export class EventService {
 			imageId: params.imageId ?? null,
 			capacity: params.capacity ?? null,
 			isListed: params.isListed ?? true,
+			localOnly: params.localOnly ?? false,
 			createdAt: now,
 			updatedAt: now,
 		});
@@ -182,6 +184,7 @@ export class EventService {
 		imageId?: string | null;
 		capacity?: number | null;
 		isListed?: boolean;
+		localOnly?: boolean;
 	}): Promise<MiEvent> {
 		const event = await this.eventsRepository.findOneBy({ id: eventId });
 		if (!event) {
@@ -235,6 +238,7 @@ export class EventService {
 		if (params.imageId !== undefined) set.imageId = params.imageId;
 		if (params.capacity !== undefined) set.capacity = params.capacity;
 		if (params.isListed !== undefined) set.isListed = params.isListed;
+		if (params.localOnly !== undefined) set.localOnly = params.localOnly;
 
 		await this.eventsRepository.update(eventId, set);
 		const updated = await this.eventsRepository.findOneByOrFail({ id: eventId });

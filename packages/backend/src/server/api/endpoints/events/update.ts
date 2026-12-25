@@ -71,6 +71,7 @@ export const paramDef = {
 		imageId: { type: 'string', format: 'misskey:id', nullable: true },
 		capacity: { type: 'integer', nullable: true, minimum: 1, maximum: 100000 },
 		isListed: { type: 'boolean' },
+		localOnly: { type: 'boolean' },
 	},
 	required: ['eventId'],
 } as const;
@@ -98,6 +99,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 					imageId: ps.imageId,
 					capacity: ps.capacity,
 					isListed: ps.isListed,
+					localOnly: ps.localOnly,
 				});
 			} catch (e) {
 				if (e instanceof EventService.InvalidEventTimeRangeError) {

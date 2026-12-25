@@ -6583,6 +6583,7 @@ export type components = {
             capacity: number | null;
             isCancelled: boolean;
             isListed: boolean;
+            localOnly: boolean;
             /** Format: id */
             createdById: string;
             createdBy: components['schemas']['UserLite'];
@@ -26399,6 +26400,7 @@ export interface operations {
                     imageId?: string | null;
                     capacity?: number | null;
                     isListed?: boolean;
+                    localOnly?: boolean;
                 };
             };
         };
@@ -27506,6 +27508,7 @@ export interface operations {
                     imageId?: string | null;
                     capacity?: number | null;
                     isListed?: boolean;
+                    localOnly?: boolean;
                 };
             };
         };

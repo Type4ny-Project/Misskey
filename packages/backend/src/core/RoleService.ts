@@ -30,7 +30,10 @@ import { ModerationLogService } from '@/core/ModerationLogService.js';
 import type { Packed } from '@/misc/json-schema.js';
 import { FanoutTimelineService } from '@/core/FanoutTimelineService.js';
 import { NotificationService } from '@/core/NotificationService.js';
+import Logger from '@/logger.js';
 import type { OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
+
+const logger = new Logger('role');
 
 // misskey-js の rolePolicies と同期すべし
 export type RolePolicies = {
@@ -665,6 +668,15 @@ export class RoleService implements OnApplicationShutdown, OnModuleInit {
 		return users;
 	}
 
+	private async updateLastUsedAt(roleId: MiRole['id'], lastUsedAt: Date): Promise<void> {
+		try {
+			await this.rolesRepository.update(roleId, { lastUsedAt });
+		} catch {
+			// 割り当ての変更は確定済み。利用日時の更新失敗で通知や監査ログを止めない。
+			logger.warn('Failed to update role lastUsedAt');
+		}
+	}
+
 	@bindThis
 	public async assign(userId: MiUser['id'], roleId: MiRole['id'], expiresAt: Date | null = null, moderator?: MiUser): Promise<void> {
 		const now = Date.now();
@@ -694,13 +706,12 @@ export class RoleService implements OnApplicationShutdown, OnModuleInit {
 			userId: userId,
 		});
 
-		this.rolesRepository.update(roleId, {
-			lastUsedAt: new Date(),
-		});
-
 		this.globalEventService.publishInternalEvent('userRoleAssigned', created);
 
-		const user = await this.usersRepository.findOneByOrFail({ id: userId });
+		const [user] = await Promise.all([
+			this.usersRepository.findOneByOrFail({ id: userId }),
+			this.updateLastUsedAt(roleId, new Date()),
+		]);
 
 		if (role.isPublic && user.host === null) {
 			this.notificationService.createNotification(userId, 'roleAssigned', {
@@ -737,11 +748,8 @@ export class RoleService implements OnApplicationShutdown, OnModuleInit {
 
 		await this.roleAssignmentsRepository.delete(existing.id);
 
-		this.rolesRepository.update(roleId, {
-			lastUsedAt: now,
-		});
-
 		this.globalEventService.publishInternalEvent('userRoleUnassigned', existing);
+		await this.updateLastUsedAt(roleId, now);
 
 		if (moderator) {
 			const [user, role] = await Promise.all([

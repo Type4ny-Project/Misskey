@@ -39,6 +39,12 @@ export type FanoutTimelineName = (
 	| `roleTimeline:${string}` // any notes are included
 );
 
+export class TimelineReadError extends Error {
+	constructor() {
+		super('Could not read the complete timeline from Redis.');
+	}
+}
+
 @Injectable()
 export class FanoutTimelineService {
 	constructor(
@@ -88,24 +94,32 @@ export class FanoutTimelineService {
 	}
 
 	@bindThis
-	public getMulti(name: FanoutTimelineName[], untilId?: string | null, sinceId?: string | null): Promise<string[][]> {
+	public async getMergedIds(names: FanoutTimelineName[], untilId?: string | null, sinceId?: string | null): Promise<string[]> {
 		const pipeline = this.redisForTimelines.pipeline();
-		for (const n of name) {
+		for (const n of names) {
 			pipeline.lrange('list:' + n, 0, -1);
 		}
-		return pipeline.exec().then(res => {
-			if (res == null) return [];
-			const tls = res.map(r => r[1] as string[]);
-			return tls.map(ids =>
-				(untilId && sinceId)
-					? ids.filter(id => id < untilId && id > sinceId).sort((a, b) => a > b ? -1 : 1)
-					: untilId
-						? ids.filter(id => id < untilId).sort((a, b) => a > b ? -1 : 1)
-						: sinceId
-							? ids.filter(id => id > sinceId).sort((a, b) => a < b ? -1 : 1)
-							: ids.sort((a, b) => a > b ? -1 : 1),
-			);
-		});
+
+		// exec 自体が成功しても、各 LRANGE は個別に失敗し得る。不完全な結果を
+		// キャッシュの空振りとして扱うと、共有 Redis の障害時に DB へ負荷が集中する。
+		const replies = await pipeline.exec().catch(() => { throw new TimelineReadError(); });
+		if (replies == null || replies.length !== names.length) throw new TimelineReadError();
+
+		const ids = new Set<string>();
+		for (const reply of replies) {
+			if (!Array.isArray(reply)) throw new TimelineReadError();
+			const [error, list] = reply;
+			if (error || !Array.isArray(list)) throw new TimelineReadError();
+			for (const id of list) {
+				if (typeof id !== 'string') throw new TimelineReadError();
+				if (untilId && id >= untilId) continue;
+				if (sinceId && id <= sinceId) continue;
+				ids.add(id);
+			}
+		}
+		// 各リストには遅れて届いた投稿が混ざる。重複を除いた後に一度だけ並べる。
+		const sorted = Array.from(ids).sort();
+		return sinceId && !untilId ? sorted : sorted.reverse();
 	}
 
 	@bindThis

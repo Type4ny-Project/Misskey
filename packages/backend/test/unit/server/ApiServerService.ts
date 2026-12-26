@@ -15,6 +15,8 @@ vi.mock('@/server/api/endpoint-registry.js', () => ({
 	endpointRegistry: [
 		{ name: 'emoji', meta: { allowGet: true }, params: {} },
 		{ name: 'notes/create', meta: {}, params: {} },
+		{ name: 'notes/search', meta: {}, params: {} },
+		{ name: 'users/search-by-username-and-host', meta: {}, params: {} },
 		{ name: 'drive/files/create', meta: { requireFile: true }, params: {} },
 	].map(endpoint => ({
 		...endpoint,
@@ -38,8 +40,8 @@ describe('ApiServerService routing', () => {
 		create.mockReset();
 		handleRequest.mockReset();
 		fastify = Fastify();
-		const manager = new LogManager({ write: vi.fn(), writeAccess }, { isQuiet: () => false });
-		manager.configure({ access: { statusClasses: ['2xx', '4xx'] } });
+		const manager = new LogManager({ write: vi.fn(), writeAccess }, { isQuiet: () => false, getNodeEnv: () => 'development' });
+		manager.configure({ access: { statusClasses: ['2xx', '4xx'], bodies: { request: true, response: true } } });
 		registerHttpAccessLog(fastify, manager);
 
 		const apiCallService: Pick<ApiCallService, 'handleRequest' | 'handleMultipartRequest'> = {
@@ -66,6 +68,25 @@ describe('ApiServerService routing', () => {
 
 	afterEach(async () => {
 		await fastify.close();
+	});
+
+	test.each(['notes/search', 'notes/%73earch', 'users/search-by-username-and-host'])('keeps %s bodies out of access logs even with body capture enabled', async name => {
+		const response = await fastify.inject({ method: 'POST', url: `/api/${name}`, payload: { query: 'private search' } });
+		expect(response.json().input.query).toBe('private search');
+		const entry = writeAccess.mock.lastCall![0];
+		expect(entry.route).toBe(`/api/${decodeURIComponent(name)}`);
+		expect(entry.statusCode).toBe(200);
+		expect(entry).not.toHaveProperty('requestBody');
+		expect(entry).not.toHaveProperty('responseBody');
+		expect(JSON.stringify(entry)).not.toContain('private search');
+	});
+
+	test('keeps configured body logging for ordinary API calls', async () => {
+		await fastify.inject({ method: 'POST', url: '/api/emoji', payload: { name: 'ordinary' } });
+		expect(writeAccess).toHaveBeenLastCalledWith(expect.objectContaining({
+			requestBody: { name: 'ordinary' },
+			responseBody: { handler: 'emoji', input: { name: 'ordinary' } },
+		}));
 	});
 
 	test('does not instantiate handlers during registration or before execution', async () => {

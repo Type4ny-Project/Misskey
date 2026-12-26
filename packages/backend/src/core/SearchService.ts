@@ -15,6 +15,7 @@ import { sqlLikeEscape } from '@/misc/sql-like-escape.js';
 import { isUserRelated } from '@/misc/is-user-related.js';
 import { CacheService } from '@/core/CacheService.js';
 import { QueryService } from '@/core/QueryService.js';
+import { getNoteSearchPage, withNoteRelations } from '@/core/NoteSearchQuery.js';
 import { IdService } from '@/core/IdService.js';
 import { LoggerService } from '@/core/LoggerService.js';
 import type { Index, Meilisearch } from 'meilisearch';
@@ -84,7 +85,7 @@ export class SearchService {
 
 	constructor(
 		@Inject(DI.config)
-		private config: Config,
+		config: Config,
 
 		@Inject(DI.meilisearch)
 		private meilisearch: Meilisearch | null,
@@ -187,9 +188,7 @@ export class SearchService {
 		switch (this.provider) {
 			case 'sqlLike':
 			case 'sqlPgroonga': {
-				// ほとんど内容に差がないのでsqlLikeとsqlPgroongaを同じ処理にしている.
-				// 今後の拡張で差が出る用であれば関数を分ける.
-				return this.searchNoteByLike(q, me, opts, pagination);
+				return this.searchNoteBySql(q, me, opts, pagination);
 			}
 			case 'meilisearch': {
 				return this.searchNoteByMeilisearch(q, me, opts, pagination);
@@ -202,31 +201,21 @@ export class SearchService {
 	}
 
 	@bindThis
-	private async searchNoteByLike(
+	private async searchNoteBySql(
 		q: string,
 		me: MiUser | null,
 		opts: SearchOpts,
 		pagination: SearchPagination,
 	): Promise<MiNote[]> {
-		const query = this.queryService.makePaginationQuery(this.notesRepository.createQueryBuilder('note'), pagination.sinceId, pagination.untilId);
+		const range = this.queryService.makePaginationQuery(this.notesRepository.createQueryBuilder('note'), pagination.sinceId, pagination.untilId);
+		// ローカル投稿のみを公開する場合、先頭候補と全範囲の双方を先に絞る。
+		if (me == null) this.queryService.generateUgcVisibilityQueryForVisitor(range);
+		const query = withNoteRelations(range.clone());
 
 		if (opts.userId) {
 			query.andWhere('note.userId = :userId', { userId: opts.userId });
 		} else if (opts.channelId) {
 			query.andWhere('note.channelId = :channelId', { channelId: opts.channelId });
-		}
-
-		query
-			.innerJoinAndSelect('note.user', 'user')
-			.leftJoinAndSelect('note.reply', 'reply')
-			.leftJoinAndSelect('note.renote', 'renote')
-			.leftJoinAndSelect('reply.user', 'replyUser')
-			.leftJoinAndSelect('renote.user', 'renoteUser');
-
-		if (this.config.fulltextSearch?.provider === 'sqlPgroonga') {
-			query.andWhere('note.text &@~ :q', { q });
-		} else {
-			query.andWhere('LOWER(note.text) LIKE :q', { q: `%${ sqlLikeEscape(q.toLowerCase()) }%` });
 		}
 
 		if (opts.host) {
@@ -248,8 +237,17 @@ export class SearchService {
 		}
 
 		this.queryService.generateVisibilityQuery(query, me);
-		if (me == null) this.queryService.generateUgcVisibilityQueryForVisitor(query);
 		this.queryService.generateBaseNoteFilteringQuery(query, me);
+
+		if (this.provider === 'sqlPgroonga') {
+			// 投稿者・チャンネルなどで絞った検索は、対応する索引も使える元の形を保つ。
+			if (!opts.userId && !opts.channelId && !opts.host && opts.rangeStartAt == null && opts.rangeEndAt == null) {
+				return getNoteSearchPage(this.notesRepository, range, query, pagination.limit, { text: q });
+			}
+			query.andWhere('note.text &@~ :q', { q });
+		} else {
+			query.andWhere('LOWER(note.text) LIKE :q', { q: `%${ sqlLikeEscape(q.toLowerCase()) }%` });
+		}
 
 		return query.limit(pagination.limit).getMany();
 	}

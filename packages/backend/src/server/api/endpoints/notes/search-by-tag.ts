@@ -10,6 +10,7 @@ import { safeForSql } from '@/misc/safe-for-sql.js';
 import { normalizeTag } from '@/misc/normalize-tag.js';
 import { Endpoint } from '@/server/api/endpoint-base.js';
 import { QueryService } from '@/core/QueryService.js';
+import { getNoteSearchPage, withNoteRelations } from '@/core/NoteSearchQuery.js';
 import { NoteEntityService } from '@/core/entities/NoteEntityService.js';
 import { DI } from '@/di-symbols.js';
 
@@ -90,22 +91,19 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		private noteEntityService: NoteEntityService,
 		private queryService: QueryService,
 	) {
-		super(meta, paramDef, async (ps, me) => {
-			const query = this.queryService.makePaginationQuery(this.notesRepository.createQueryBuilder('note'), ps.sinceId, ps.untilId, ps.sinceDate, ps.untilDate)
-				.innerJoinAndSelect('note.user', 'user')
-				.leftJoinAndSelect('note.reply', 'reply')
-				.leftJoinAndSelect('note.renote', 'renote')
-				.leftJoinAndSelect('reply.user', 'replyUser')
-				.leftJoinAndSelect('renote.user', 'renoteUser');
+		super(meta, paramDef, async (ps, me, _token, _file, _cleanup, _ip, _headers, request) => {
+			const range = this.queryService.makePaginationQuery(this.notesRepository.createQueryBuilder('note'), ps.sinceId, ps.untilId, ps.sinceDate, ps.untilDate);
+			if (me == null) this.queryService.generateUgcVisibilityQueryForVisitor(range);
+			const query = withNoteRelations(range.clone());
 
 			this.queryService.generateVisibilityQuery(query, me);
-			if (me == null) this.queryService.generateUgcVisibilityQueryForVisitor(query);
 			this.queryService.generateBaseNoteFilteringQuery(query, me);
 
+			let singleTag: string | undefined;
 			try {
 				if ('tag' in ps) {
-					if (!safeForSql(normalizeTag(ps.tag))) throw new Error('Injection');
-					query.andWhere(':tag <@ note.tags', { tag: [normalizeTag(ps.tag)] });
+					singleTag = normalizeTag(ps.tag);
+					if (!safeForSql(singleTag)) throw new Error('Injection');
 				} else {
 					query.andWhere(new Brackets(qb => {
 						for (const tags of ps.query) {
@@ -151,9 +149,12 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				}
 			}
 
-			// Search notes
-			const notes = await query.limit(ps.limit).getMany();
+			if (request?.socket.destroyed) return [];
+			const notes = singleTag == null
+				? await query.limit(ps.limit).getMany()
+				: await getNoteSearchPage(this.notesRepository, range, query, ps.limit, { tag: singleTag });
 
+			if (request?.socket.destroyed) return [];
 			return await this.noteEntityService.packMany(notes, me);
 		});
 	}

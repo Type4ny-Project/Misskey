@@ -13,6 +13,7 @@ import { DI } from '@/di-symbols.js';
 import { UserEntityService } from '@/core/entities/UserEntityService.js';
 import { bindThis } from '@/decorators.js';
 import { endpointRegistry, type EndpointHandler, type RegisteredEndpoint } from './endpoint-registry.js';
+import { isSearchEndpoint } from './search-logging.js';
 import type { IEndpoint } from './endpoints.js';
 import { ApiCallService } from './ApiCallService.js';
 import { SignupApiService } from './SignupApiService.js';
@@ -198,6 +199,10 @@ export class ApiServerService {
 				getAccessLogRoute: request => {
 					const endpoint = getEndpoint(request);
 					return endpoint && fastify.prefix + '/' + endpoint.name;
+				},
+				omitAccessLogBodies: request => {
+					const endpoint = getEndpoint(request);
+					return !endpoint || isSearchEndpoint(endpoint.name);
 				},
 			},
 			handler: async (request, reply) => {

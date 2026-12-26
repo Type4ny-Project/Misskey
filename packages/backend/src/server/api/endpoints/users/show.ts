@@ -10,7 +10,8 @@ import type { MiUser } from '@/models/User.js';
 import { Endpoint } from '@/server/api/endpoint-base.js';
 import { UserEntityService } from '@/core/entities/UserEntityService.js';
 import { ApNoteService } from '@/core/activitypub/models/ApNoteService.js';
-import { RemoteUserResolveService } from '@/core/RemoteUserResolveService.js';
+import { RemoteUserResolveService, WebfingerLookupError } from '@/core/RemoteUserResolveService.js';
+import { IdentifiableError } from '@/misc/identifiable-error.js';
 import { DI } from '@/di-symbols.js';
 import PerUserPvChart from '@/core/chart/charts/per-user-pv.js';
 import { RoleService } from '@/core/RoleService.js';
@@ -175,8 +176,17 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 						throw new ApiError(meta.errors.noSuchUser);
 					}
 
-					user = await this.remoteUserResolveService.resolveUser(ps.username, ps.host).catch(err => {
-						this.apiLoggerService.logger.warn(`failed to resolve remote user: ${err}`);
+					user = await this.remoteUserResolveService.resolveUser(ps.username, ps.host).catch((err: unknown) => {
+						// ブロック理由やアカウントの存在は外部に開示しない。
+						if (err instanceof IdentifiableError && err.id === '09d79f9e-64f1-4316-9cfa-e75c4d091574') {
+							throw new ApiError(meta.errors.noSuchUser);
+						}
+						if (err instanceof WebfingerLookupError && err.reason !== 'internal') {
+							if (err.reason === 'not-found') throw new ApiError(meta.errors.noSuchUser);
+							this.apiLoggerService.logger.warn(`failed to resolve remote user: WebFinger ${err.reason}`);
+							throw new ApiError({ ...meta.errors.failedToResolveRemoteUser, httpStatusCode: 502 });
+						}
+						this.apiLoggerService.logger.warn(`failed to resolve remote user: ${err instanceof Error ? err.name : 'unknown'}`);
 						throw new ApiError(meta.errors.failedToResolveRemoteUser);
 					});
 				} else {

@@ -4,7 +4,9 @@
  */
 
 import { describe, expect, test, vi } from 'vitest';
+import { AbortError, FetchError } from 'node-fetch';
 import { RemoteUserResolveService } from '@/core/RemoteUserResolveService.js';
+import { StatusError } from '@/misc/status-error.js';
 import type { Config } from '@/config.js';
 import type { UsersRepository } from '@/models/_.js';
 import type { MiRemoteUser } from '@/models/User.js';
@@ -81,6 +83,36 @@ const selfLink = {
 };
 
 describe('RemoteUserResolveService', () => {
+	test.each([
+		[new StatusError('Not Found', 404), 'not-found'],
+		[new StatusError('Gone', 410), 'not-found'],
+		[new StatusError('Too Many Requests', 429), 'upstream'],
+		[new StatusError('Service Unavailable', 503), 'upstream'],
+		[new AbortError('request timed out'), 'upstream'],
+		[new FetchError('connection reset', 'system'), 'upstream'],
+		[new SyntaxError('invalid response at port 404'), 'upstream'],
+		[Object.assign(new Error('DNS'), { code: 'EAI_AGAIN' }), 'dns'],
+		[Object.assign(new Error('DNS'), { code: 'ENOTFOUND' }), 'dns'],
+	] as const)('classifies WebFinger failure %s without parsing error messages', async (cause, reason) => {
+		const { service, createPerson } = createService({
+			user: null,
+			webfinger: async () => { throw cause; },
+		});
+		await expect(service.resolveUser('alice', 'remote.example')).rejects.toMatchObject({ reason, cause });
+		expect(createPerson).not.toHaveBeenCalled();
+	});
+
+	test('does not convert an unexpected WebFinger exception into a remote failure', async () => {
+		const cause = new TypeError('unexpected error 404');
+		const { service } = createService({ user: null, webfinger: async () => { throw cause; } });
+		await expect(service.resolveUser('alice', 'remote.example')).rejects.toMatchObject({ reason: 'internal', cause });
+	});
+
+	test('treats a missing self link as a bad upstream response', async () => {
+		const { service } = createService({ user: null, webfinger: async () => ({ subject: '', links: [] }) });
+		await expect(service.resolveUser('alice', 'remote.example')).rejects.toMatchObject({ reason: 'upstream' });
+	});
+
 	test('returns the existing user when WebFinger fails during resync', async () => {
 		const user = createRemoteUser();
 		const { service, update, updatePerson, logger } = createService({

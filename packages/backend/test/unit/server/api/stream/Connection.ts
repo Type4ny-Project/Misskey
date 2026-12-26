@@ -22,7 +22,11 @@ describe('Connection.connectChannel', () => {
 
 	beforeAll(async () => {
 		app = await Test.createTestingModule({
-			providers: [Connection, RoleService, HashtagChannel, { provide: DI.meta, useValue: { rootUserId: 'root' } }],
+			providers: [
+				Connection, RoleService, HashtagChannel,
+				{ provide: DI.config, useValue: {} },
+				{ provide: DI.meta, useValue: { rootUserId: 'root' } },
+			],
 		}).useMocker(() => mock()).compile();
 	});
 

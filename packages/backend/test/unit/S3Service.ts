@@ -14,6 +14,7 @@ import { afterAll, beforeAll, beforeEach, describe, test, expect } from 'vitest'
 import { Test } from '@nestjs/testing';
 import { HttpRequestService } from '@/core/HttpRequestService.js';
 import { S3Service } from '@/core/S3Service.js';
+import { DI } from '@/di-symbols.js';
 import type { MiMeta } from '@/models/Meta.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -56,7 +57,11 @@ describe('S3Service', () => {
 
 	beforeAll(async () => {
 		const module = await Test.createTestingModule({
-			providers: [S3Service, { provide: HttpRequestService, useValue: { getAgentByUrl: () => undefined } }],
+			providers: [
+				S3Service,
+				{ provide: DI.config, useValue: {} },
+				{ provide: HttpRequestService, useValue: { getAgentByUrl: () => undefined } },
+			],
 		}).compile();
 		service = module.get(S3Service);
 		server.listen(0, '127.0.0.1');

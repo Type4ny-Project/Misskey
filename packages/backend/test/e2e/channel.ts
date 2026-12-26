@@ -124,7 +124,6 @@ describe('Channel', () => {
 		});
 
 		test('rejects pin changes from other users', async () => {
-			const bob = await signup({ username: 'bob' });
 			const updated = await api('channels/update', { channelId, pinnedNoteIds: [] }, bob);
 
 			assert.strictEqual(updated.status, 400);

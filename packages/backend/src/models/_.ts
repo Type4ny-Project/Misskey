@@ -42,6 +42,7 @@ import { MiDriveFolder } from '@/models/DriveFolder.js';
 import { MiEmoji } from '@/models/Emoji.js';
 import { MiEmojiRequest } from '@/models/EmojiRequest.js';
 import { MiEvent } from '@/models/Event.js';
+import { MiEventParticipation } from '@/models/EventParticipation.js';
 import { MiFlash } from '@/models/Flash.js';
 import { MiFlashLike } from '@/models/FlashLike.js';
 import { MiFollowing } from '@/models/Following.js';
@@ -215,6 +216,7 @@ export {
 	MiBubbleGameRecord,
 	MiReversiGame,
 	MiEvent,
+	MiEventParticipation,
 };
 
 export type AbuseUserReportsRepository = Repository<MiAbuseUserReport> & MiRepository<MiAbuseUserReport>;
@@ -304,3 +306,4 @@ export type ChatApprovalsRepository = Repository<MiChatApproval> & MiRepository<
 export type BubbleGameRecordsRepository = Repository<MiBubbleGameRecord> & MiRepository<MiBubbleGameRecord>;
 export type ReversiGamesRepository = Repository<MiReversiGame> & MiRepository<MiReversiGame>;
 export type EventsRepository = Repository<MiEvent> & MiRepository<MiEvent>;
+export type EventParticipationsRepository = Repository<MiEventParticipation> & MiRepository<MiEventParticipation>;

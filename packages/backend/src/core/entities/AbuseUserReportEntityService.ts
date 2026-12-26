@@ -4,13 +4,15 @@
  */
 
 import { Inject, Injectable } from '@nestjs/common';
+import { In } from 'typeorm';
 import { DI } from '@/di-symbols.js';
-import type { AbuseUserReportsRepository } from '@/models/_.js';
+import type { AbuseUserReportsRepository, EventsRepository } from '@/models/_.js';
 import { awaitAll } from '@/misc/prelude/await-all.js';
 import type { MiAbuseUserReport } from '@/models/AbuseUserReport.js';
 import { bindThis } from '@/decorators.js';
 import { IdService } from '@/core/IdService.js';
 import type { Packed } from '@/misc/json-schema.js';
+import { EventEntityService } from './EventEntityService.js';
 import { UserEntityService } from './UserEntityService.js';
 
 @Injectable()
@@ -19,7 +21,11 @@ export class AbuseUserReportEntityService {
 		@Inject(DI.abuseUserReportsRepository)
 		private abuseUserReportsRepository: AbuseUserReportsRepository,
 
+		@Inject(DI.eventsRepository)
+		private eventsRepository: EventsRepository,
+
 		private userEntityService: UserEntityService,
+		private eventEntityService: EventEntityService,
 		private idService: IdService,
 	) {
 	}
@@ -31,6 +37,8 @@ export class AbuseUserReportEntityService {
 			packedReporter?: Packed<'UserDetailedNotMe'>,
 			packedTargetUser?: Packed<'UserDetailedNotMe'>,
 			packedAssignee?: Packed<'UserDetailedNotMe'>,
+			/** 取得済みで、イベントがもう存在しない場合はnull */
+			packedTargetEvent?: Packed<'Event'> | null,
 		},
 	) {
 		const report = typeof src === 'object' ? src : await this.abuseUserReportsRepository.findOneByOrFail({ id: src });
@@ -42,6 +50,10 @@ export class AbuseUserReportEntityService {
 			resolved: report.resolved,
 			reporterId: report.reporterId,
 			targetUserId: report.targetUserId,
+			targetEventId: report.targetEventId,
+			targetEvent: report.targetEventId == null ? null
+				: hint?.packedTargetEvent !== undefined ? hint.packedTargetEvent
+				: this.eventEntityService.pack(report.targetEvent ?? report.targetEventId),
 			assigneeId: report.assigneeId,
 			reporter: hint?.packedReporter ?? this.userEntityService.pack(report.reporter ?? report.reporterId, null, {
 				schema: 'UserDetailedNotMe',
@@ -70,12 +82,19 @@ export class AbuseUserReportEntityService {
 			null,
 			{ schema: 'UserDetailedNotMe' },
 		).then(users => new Map(users.map(u => [u.id, u])));
+		const _targetEventIds = [...new Set(reports.map(({ targetEventId }) => targetEventId).filter(x => x != null))];
+		const _eventMap = _targetEventIds.length > 0
+			? await this.eventsRepository.findBy({ id: In(_targetEventIds) })
+				.then(events => this.eventEntityService.packMany(events))
+				.then(events => new Map(events.map(event => [event.id, event])))
+			: new Map<string, Packed<'Event'>>();
 		return Promise.all(
 			reports.map(report => {
 				const packedReporter = _userMap.get(report.reporterId);
 				const packedTargetUser = _userMap.get(report.targetUserId);
 				const packedAssignee = report.assigneeId != null ? _userMap.get(report.assigneeId) : undefined;
-				return this.pack(report, { packedReporter, packedTargetUser, packedAssignee });
+				const packedTargetEvent = report.targetEventId != null ? _eventMap.get(report.targetEventId) ?? null : null;
+				return this.pack(report, { packedReporter, packedTargetUser, packedAssignee, packedTargetEvent });
 			}),
 		);
 	}

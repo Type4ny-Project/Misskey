@@ -19,12 +19,13 @@ import type { MiNoteReaction } from '@/models/NoteReaction.js';
 import type { MiEmoji } from '@/models/Emoji.js';
 import type { MiPoll } from '@/models/Poll.js';
 import type { MiPollVote } from '@/models/PollVote.js';
+import type { MiEvent } from '@/models/Event.js';
 import { UserKeypairService } from '@/core/UserKeypairService.js';
 import { MfmService } from '@/core/MfmService.js';
 import { UserEntityService } from '@/core/entities/UserEntityService.js';
 import { DriveFileEntityService } from '@/core/entities/DriveFileEntityService.js';
 import type { MiUserKeypair } from '@/models/UserKeypair.js';
-import type { UsersRepository, UserProfilesRepository, NotesRepository, DriveFilesRepository, PollsRepository, EmojisRepository, MiMeta } from '@/models/_.js';
+import type { EventParticipationsRepository, UsersRepository, UserProfilesRepository, NotesRepository, DriveFilesRepository, PollsRepository, EmojisRepository, MiMeta } from '@/models/_.js';
 import { bindThis } from '@/decorators.js';
 import { CustomEmojiService } from '@/core/CustomEmojiService.js';
 import { IdService } from '@/core/IdService.js';
@@ -33,7 +34,7 @@ import { escapeHtml } from '@/misc/escape-html.js';
 import { JsonLdService } from './JsonLdService.js';
 import { ApMfmService } from './ApMfmService.js';
 import { CONTEXT } from './misc/contexts.js';
-import type { IAccept, IActivity, IAdd, IAnnounce, IApDocument, IApEmoji, IApHashtag, IApImage, IApMention, IBlock, ICreate, IDelete, IFlag, IFollow, IKey, ILike, IMove, IObject, IPost, IQuestion, IReject, IRemove, ITombstone, IUndo, IUpdate } from './type.js';
+import type { IAccept, IActivity, IAdd, IAnnounce, IApDocument, IApEmoji, IApHashtag, IApImage, IApMention, IBlock, ICreate, IDelete, IEvent, IFlag, IFollow, IJoin, IKey, ILeave, ILike, IMove, IObject, IPost, IQuestion, IReject, IRemove, ITombstone, IUndo, IUpdate } from './type.js';
 
 @Injectable()
 export class ApRendererService {
@@ -61,6 +62,9 @@ export class ApRendererService {
 
 		@Inject(DI.emojisRepository)
 		private emojisRepository: EmojisRepository,
+
+		@Inject(DI.eventParticipationsRepository)
+		private eventParticipationsRepository: EventParticipationsRepository,
 
 		private customEmojiService: CustomEmojiService,
 		private userEntityService: UserEntityService,
@@ -166,6 +170,94 @@ export class ApRendererService {
 			actor: this.userEntityService.genLocalUserUri(user.id),
 			object,
 			published: new Date().toISOString(),
+		};
+	}
+
+	@bindThis
+	public async renderEvent(event: MiEvent): Promise<IEvent> {
+		const id = `${this.config.url}/events/${event.id}`;
+		const attributedTo = this.userEntityService.genLocalUserUri(event.createdById);
+
+		let content: string | undefined;
+		if (event.description != null) {
+			content = this.apMfmService.getNoteHtml({ text: event.description, mentionedRemoteUsers: '[]' }, null).content ?? undefined;
+		}
+
+		const attachment: any[] = [];
+		if (event.imageId != null) {
+			const file = await this.driveFilesRepository.findOneBy({ id: event.imageId });
+			if (file != null && !file.isSensitive) {
+				attachment.push(this.renderDocument(file));
+			}
+		}
+		if (event.url != null) {
+			attachment.push({ type: 'Link', name: 'URL', href: event.url });
+		}
+
+		const goingCount = await this.eventParticipationsRepository.countBy({ eventId: event.id, status: 'going' });
+
+		return {
+			type: 'Event',
+			id,
+			attributedTo,
+			name: event.title,
+			// Misskeyではノートとして表示され、nameは使われないため、本文にタイトルを含める
+			_misskey_content: event.description != null ? `${event.title}\n\n${event.description}` : event.title,
+			...(event.description != null ? { content, _misskey_eventDescription: event.description } : {}),
+			startTime: event.startAt.toISOString(),
+			...(event.endAt != null ? { endTime: event.endAt.toISOString() } : {}),
+			_misskey_isAllDay: event.isAllDay,
+			...(event.place != null ? { location: { type: 'Place', name: event.place } } : {}),
+			isOnline: event.isOnline,
+			'ical:status': event.isCancelled ? 'CANCELLED' : 'CONFIRMED',
+			...(event.capacity != null ? { maximumAttendeeCapacity: event.capacity } : {}),
+			participantCount: goingCount,
+			joinMode: 'free',
+			url: id,
+			published: event.createdAt.toISOString(),
+			updated: event.updatedAt.toISOString(),
+			to: ['https://www.w3.org/ns/activitystreams#Public'],
+			cc: [`${attributedTo}/followers`],
+			tag: event.tags.map(tag => this.renderHashtag(tag)),
+			attachment,
+		};
+	}
+
+	@bindThis
+	public async renderEventCreate(event: MiEvent): Promise<ICreate> {
+		const object = await this.renderEvent(event);
+
+		const activity: ICreate = {
+			id: `${this.config.url}/events/${event.id}/activity`,
+			actor: this.userEntityService.genLocalUserUri(event.createdById),
+			type: 'Create',
+			published: event.createdAt.toISOString(),
+			object,
+		};
+
+		if (object.to) activity.to = object.to;
+		if (object.cc) activity.cc = object.cc;
+
+		return activity;
+	}
+
+	@bindThis
+	public renderJoin(params: { participationId: string; userId: MiUser['id']; eventUri: string; }): IJoin {
+		return {
+			type: 'Join',
+			id: `${this.config.url}/event-participations/${params.participationId}`,
+			actor: this.userEntityService.genLocalUserUri(params.userId),
+			object: params.eventUri,
+		};
+	}
+
+	@bindThis
+	public renderLeave(params: { participationId: string; userId: MiUser['id']; eventUri: string; }): ILeave {
+		return {
+			type: 'Leave',
+			id: `${this.config.url}/event-participations/${params.participationId}/leave`,
+			actor: this.userEntityService.genLocalUserUri(params.userId),
+			object: params.eventUri,
 		};
 	}
 

@@ -19,12 +19,14 @@ SPDX-License-Identifier: AGPL-3.0-only
 					'createAvatarDecoration',
 					'createSystemWebhook',
 					'createAbuseReportNotificationRecipient',
+					'publishEvent',
 				].includes(log.type),
 				[$style.logYellow]: [
 					'markSensitiveDriveFile',
 					'resetPassword',
 					'unsetMfa',
 					'suspendRemoteInstance',
+					'hideEvent',
 				].includes(log.type),
 				[$style.logRed]: [
 					'inboxRejected',
@@ -44,6 +46,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 					'deletePage',
 					'deleteFlash',
 					'deleteGalleryPost',
+					'deleteEvent',
 					'deleteChatRoom',
 				].includes(log.type)
 			}"
@@ -88,6 +91,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		<span v-else-if="log.type === 'deletePage'">: @{{ log.info.pageUserUsername }}</span>
 		<span v-else-if="log.type === 'deleteFlash'">: @{{ log.info.flashUserUsername }}</span>
 		<span v-else-if="log.type === 'deleteGalleryPost'">: @{{ log.info.postUserUsername }}</span>
+		<span v-else-if="log.type === 'publishEvent' || log.type === 'hideEvent' || log.type === 'deleteEvent'">: {{ log.info.eventTitle }}</span>
 		<span v-else-if="log.type === 'deleteChatRoom'">: @{{ log.info.room.name }}</span>
 	</template>
 	<template #icon>
@@ -136,6 +140,9 @@ SPDX-License-Identifier: AGPL-3.0-only
 		<i v-else-if="log.type === 'deletePage'" class="ti ti-trash"></i>
 		<i v-else-if="log.type === 'deleteFlash'" class="ti ti-trash"></i>
 		<i v-else-if="log.type === 'deleteGalleryPost'" class="ti ti-trash"></i>
+		<i v-else-if="log.type === 'publishEvent'" class="ti ti-eye"></i>
+		<i v-else-if="log.type === 'hideEvent'" class="ti ti-eye-off"></i>
+		<i v-else-if="log.type === 'deleteEvent'" class="ti ti-trash"></i>
 		<i v-else-if="log.type === 'deleteChatRoom'" class="ti ti-trash"></i>
 	</template>
 	<template #suffix>

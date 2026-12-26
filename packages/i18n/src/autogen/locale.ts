@@ -1071,6 +1071,10 @@ export interface Locale extends ILocale {
      */
     "mediaSilenceThisInstance": string;
     /**
+     * このサーバーからのイベントをブロック
+     */
+    "blockEventsFromThisInstance": string;
+    /**
      * 操作
      */
     "operations": string;
@@ -1166,6 +1170,14 @@ export interface Locale extends ILocale {
      * メディアサイレンスしたいサーバーのホストを改行で区切って設定します。メディアサイレンスされたサーバーに所属するアカウントによるファイルはすべてセンシティブとして扱われ、カスタム絵文字が使用できないようになります。ブロックしたインスタンスには影響しません。
      */
     "mediaSilencedInstancesDescription": string;
+    /**
+     * イベントをブロックしたサーバー
+     */
+    "eventBlockedInstances": string;
+    /**
+     * イベントをブロックしたいサーバーのホストを改行で区切って設定します。これらのサーバーからのイベントは受信されなくなり、イベント一覧にも表示されません。ノートやフォローには影響しません。
+     */
+    "eventBlockedInstancesDescription": string;
     /**
      * 連合を許可するサーバー
      */
@@ -11536,6 +11548,10 @@ export interface Locale extends ILocale {
          * 通話
          */
         "calls": string;
+        /**
+         * 参加予定のイベント
+         */
+        "upcomingEvents": string;
     };
     "_widgetOptions": {
         /**
@@ -12638,6 +12654,10 @@ export interface Locale extends ILocale {
              */
             "createToken": string;
             /**
+             * 参加するイベントのお知らせ
+             */
+            "event": string;
+            /**
              * 通知のテスト
              */
             "test": string;
@@ -12645,6 +12665,28 @@ export interface Locale extends ILocale {
              * 連携アプリからの通知
              */
             "app": string;
+        };
+        "_event": {
+            /**
+             * もうすぐイベントが始まります
+             */
+            "reminder": string;
+            /**
+             * イベントの日時が変わりました
+             */
+            "rescheduled": string;
+            /**
+             * イベントが中止になりました
+             */
+            "cancelled": string;
+            /**
+             * イベントの中止が取り消されました
+             */
+            "resumed": string;
+            /**
+             * イベントに参加できませんでした
+             */
+            "rejected": string;
         };
         "_actions": {
             /**
@@ -13224,6 +13266,18 @@ export interface Locale extends ILocale {
          * ギャラリーの投稿を削除
          */
         "deleteGalleryPost": string;
+        /**
+         * イベントを公開
+         */
+        "publishEvent": string;
+        /**
+         * イベントを非公開
+         */
+        "hideEvent": string;
+        /**
+         * イベントを削除
+         */
+        "deleteEvent": string;
         /**
          * ダイレクトメッセージのグループを削除
          */
@@ -14993,10 +15047,6 @@ export interface Locale extends ILocale {
          */
         "events": string;
         /**
-         * イベントカレンダー
-         */
-        "eventCalendar": string;
-        /**
          * イベント作成
          */
         "createEvent": string;
@@ -15013,13 +15063,9 @@ export interface Locale extends ILocale {
          */
         "eventNotFound": string;
         /**
-         * 自分の投稿
+         * イベント管理
          */
-        "mySubmissions": string;
-        /**
-         * 承認待ち
-         */
-        "approvalQueue": string;
+        "eventManagement": string;
         /**
          * タイトル
          */
@@ -15037,10 +15083,6 @@ export interface Locale extends ILocale {
          */
         "endBeforeStart": string;
         /**
-         * 説明
-         */
-        "description": string;
-        /**
          * URL
          */
         "url": string;
@@ -15049,37 +15091,41 @@ export interface Locale extends ILocale {
          */
         "tags": string;
         /**
-         * チャンネル
-         */
-        "channel": string;
-        /**
-         * ステータス
-         */
-        "status": string;
-        /**
          * 承認待ち
          */
         "pending": string;
         /**
-         * 承認済み
+         * 公開中
          */
-        "approved": string;
+        "published": string;
         /**
-         * 却下
+         * 非公開
          */
-        "rejected": string;
+        "hidden": string;
         /**
-         * 承認
+         * 公開する
          */
-        "approve": string;
+        "publish": string;
         /**
-         * 却下
+         * 非公開にする
          */
-        "reject": string;
+        "hide": string;
         /**
-         * ノートする
+         * このイベントは管理者によって非公開にされています。ほかの人には表示されません。
          */
-        "noteIt": string;
+        "hiddenNotice": string;
+        /**
+         * このイベントを非公開にしますか？主催者と管理者以外には表示されなくなります。
+         */
+        "confirmHide": string;
+        /**
+         * イベントを通報
+         */
+        "reportEvent": string;
+        /**
+         * このイベントのどこに問題があるかを書いてください。モデレーターだけが読みます。
+         */
+        "reportEventCaption": string;
         /**
          * イベントはありません
          */
@@ -15089,37 +15135,9 @@ export interface Locale extends ILocale {
          */
         "noEventsOnThisDay": string;
         /**
-         * イベントを投稿
-         */
-        "submitEvent": string;
-        /**
-         * イベントを投稿しました。承認をお待ちください。
-         */
-        "eventSubmitted": string;
-        /**
-         * イベントを承認しました
-         */
-        "eventApproved": string;
-        /**
-         * イベントを却下しました
-         */
-        "eventRejected": string;
-        /**
-         * イベントを削除しました
-         */
-        "eventDeleted": string;
-        /**
-         * イベントを更新しました
-         */
-        "eventUpdated": string;
-        /**
          * このイベントを削除しますか？
          */
         "confirmDelete": string;
-        /**
-         * すべてのイベント
-         */
-        "allEvents": string;
         /**
          * 今日
          */
@@ -15153,14 +15171,6 @@ export interface Locale extends ILocale {
          */
         "sat": string;
         /**
-         * 年
-         */
-        "year": string;
-        /**
-         * 月
-         */
-        "month": string;
-        /**
          * カンマ区切りで入力
          */
         "tagsCaption": string;
@@ -15172,6 +15182,248 @@ export interface Locale extends ILocale {
          * エラーが発生しました
          */
         "unknownError": string;
+        /**
+         * 一覧
+         */
+        "list": string;
+        /**
+         * カレンダー
+         */
+        "calendar": string;
+        /**
+         * 自分の予定
+         */
+        "mySchedule": string;
+        /**
+         * フォロー中のチャンネル
+         */
+        "followingChannels": string;
+        /**
+         * 開催中
+         */
+        "live": string;
+        /**
+         * 1週間以内
+         */
+        "withinAWeek": string;
+        /**
+         * それ以降
+         */
+        "later": string;
+        /**
+         * 次の予定
+         */
+        "nextEvent": string;
+        /**
+         * 前の月
+         */
+        "previousMonth": string;
+        /**
+         * 次の月
+         */
+        "nextMonth": string;
+        /**
+         * {day}、{n}件
+         */
+        "dayWithCount": ParameterizedString<"day" | "n">;
+        /**
+         * 参加する予定はまだありません
+         */
+        "noSchedule": string;
+        /**
+         * フォロー中のチャンネルに予定はありません
+         */
+        "noEventsInFollowingChannels": string;
+        /**
+         * 日時
+         */
+        "when": string;
+        /**
+         * 終日
+         */
+        "allDay": string;
+        /**
+         * 開催方法
+         */
+        "venue": string;
+        /**
+         * オンライン
+         */
+        "online": string;
+        /**
+         * 現地
+         */
+        "onsite": string;
+        /**
+         * 場所
+         */
+        "place": string;
+        /**
+         * 例：チャンネルの通話、配信のURL
+         */
+        "placeholderOnline": string;
+        /**
+         * 例：秋葉原駅 電気街口
+         */
+        "placeholderOnsite": string;
+        /**
+         * なし（単発のイベント）
+         */
+        "noChannel": string;
+        /**
+         * 画像を設定
+         */
+        "setImage": string;
+        /**
+         * 画像を外す
+         */
+        "removeImage": string;
+        /**
+         * この画像は使えません。画像ファイルであることと、センシティブに設定されていないことを確認してください。
+         */
+        "unusableImage": string;
+        /**
+         * 定員
+         */
+        "capacity": string;
+        /**
+         * 空欄にすると、人数を制限しません
+         */
+        "capacityCaption": string;
+        /**
+         * （定員{n}人）
+         */
+        "capacitySuffix": ParameterizedString<"n">;
+        /**
+         * ノートで告知する
+         */
+        "announce": string;
+        /**
+         * {name}に投稿します
+         */
+        "announceToChannel": ParameterizedString<"name">;
+        /**
+         * 自分のタイムラインに投稿します
+         */
+        "announceToTimeline": string;
+        /**
+         * イベント一覧に載せる
+         */
+        "addToList": string;
+        /**
+         * イベント一覧に載せない
+         */
+        "removeFromList": string;
+        /**
+         * サーバーのみんなが見つけられます
+         */
+        "listedCaption": string;
+        /**
+         * 他のサーバーには配信されません
+         */
+        "localOnlyCaption": string;
+        /**
+         * 他のサーバーにも配信されます
+         */
+        "federatedCaption": string;
+        /**
+         * URLを知っている人だけが見られます
+         */
+        "unlistedCaption": string;
+        /**
+         * チャンネルの予定とURLからだけ見られます
+         */
+        "unlistedInChannelCaption": string;
+        /**
+         * このイベントは、イベント一覧には載っていません
+         */
+        "unlistedNotice": string;
+        /**
+         * 参加する
+         */
+        "join": string;
+        /**
+         * 参加予定
+         */
+        "going": string;
+        /**
+         * 興味あり
+         */
+        "interested": string;
+        /**
+         * 満員
+         */
+        "full": string;
+        /**
+         * 定員に達したため、参加できませんでした
+         */
+        "fullDescription": string;
+        /**
+         * このイベントは中止されたか、すでに終了しています
+         */
+        "closedDescription": string;
+        /**
+         * このイベントには参加できません
+         */
+        "cannotJoin": string;
+        /**
+         * {n}人が参加
+         */
+        "goingCount": ParameterizedString<"n">;
+        /**
+         * 参加者
+         */
+        "participants": string;
+        /**
+         * 参加者 {n}人
+         */
+        "participantsWithCount": ParameterizedString<"n">;
+        /**
+         * すべて見る
+         */
+        "showAll": string;
+        /**
+         * 中止
+         */
+        "cancelled": string;
+        /**
+         * このイベントは中止になりました
+         */
+        "cancelledNotice": string;
+        /**
+         * イベントを中止
+         */
+        "cancelEvent": string;
+        /**
+         * 中止を取り消す
+         */
+        "resumeEvent": string;
+        /**
+         * このイベントを中止しますか？参加予定の人に通知されます。
+         */
+        "confirmCancel": string;
+        /**
+         * 中止を取り消しますか？参加予定の人に通知されます。
+         */
+        "confirmResume": string;
+        "_reminder": {
+            /**
+             * 1時間前に通知
+             */
+            "hour": string;
+            /**
+             * 前日と1時間前に通知
+             */
+            "both": string;
+            /**
+             * 開始時に通知
+             */
+            "start": string;
+            /**
+             * 通知しない
+             */
+            "none": string;
+        };
     };
     "_userStats": {
         /**

@@ -7,6 +7,8 @@ import { Inject, Injectable, Scope } from '@nestjs/common';
 import { IsNull, Not } from 'typeorm';
 import type { MiLocalUser, MiRemoteUser } from '@/models/User.js';
 import type {
+	EventParticipationsRepository,
+	EventsRepository,
 	FollowRequestsRepository,
 	MiMeta,
 	NoteReactionsRepository,
@@ -22,6 +24,7 @@ import { bindThis } from '@/decorators.js';
 import { LoggerService } from '@/core/LoggerService.js';
 import type Logger from '@/logger.js';
 import { SystemAccountService } from '@/core/SystemAccountService.js';
+import { EventDeliverService } from '@/core/EventDeliverService.js';
 import { IdentifiableError } from '@/misc/identifiable-error.js';
 import type { ICollection, IObject, IOrderedCollection } from './type.js';
 import { isCollectionOrOrderedCollection } from './type.js';
@@ -61,12 +64,19 @@ export class Resolver {
 		@Inject(DI.followRequestsRepository)
 		private followRequestsRepository: FollowRequestsRepository,
 
+		@Inject(DI.eventsRepository)
+		private eventsRepository: EventsRepository,
+
+		@Inject(DI.eventParticipationsRepository)
+		private eventParticipationsRepository: EventParticipationsRepository,
+
 		private utilityService: UtilityService,
 		private systemAccountService: SystemAccountService,
 		private apRequestService: ApRequestService,
 		private httpRequestService: HttpRequestService,
 		private apRendererService: ApRendererService,
 		private apDbResolverService: ApDbResolverService,
+		private eventDeliverService: EventDeliverService,
 		private loggerService: LoggerService,
 	) {
 		this.history = new Set();
@@ -162,6 +172,37 @@ export class Resolver {
 						} else {
 							return this.apRendererService.renderNote(note);
 						}
+					});
+			case 'events':
+				return this.eventsRepository.findOneBy({ id: parsed.id })
+					.then(async event => {
+						if (event == null || !(await this.eventDeliverService.isFederated(event))) {
+							throw new IdentifiableError('9e8f3d4c-5b7a-4c6e-8f1d-2a3b4c5d6e7f', 'resolveLocal: event not found');
+						}
+						if (parsed.rest === 'activity') {
+							return this.apRendererService.addContext(await this.apRendererService.renderEventCreate(event));
+						} else {
+							return this.apRendererService.renderEvent(event);
+						}
+					});
+			case 'event-participations':
+				return this.eventParticipationsRepository.findOneBy({ id: parsed.id, status: 'going' })
+					.then(async participation => {
+						if (participation == null) {
+							throw new IdentifiableError('1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d', 'resolveLocal: event participation not found');
+						}
+						const [user, event] = await Promise.all([
+							this.usersRepository.findOneBy({ id: participation.userId, host: IsNull() }),
+							this.eventsRepository.findOneBy({ id: participation.eventId, uri: Not(IsNull()) }),
+						]);
+						if (user == null || event == null || event.uri == null) {
+							throw new IdentifiableError('1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d', 'resolveLocal: event participation not found');
+						}
+						return this.apRendererService.addContext(this.apRendererService.renderJoin({
+							participationId: participation.id,
+							userId: user.id,
+							eventUri: event.uri,
+						}));
 					});
 			case 'users':
 				return this.usersRepository.findOneByOrFail({ id: parsed.id })

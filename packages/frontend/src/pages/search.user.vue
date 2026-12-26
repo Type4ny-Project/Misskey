@@ -95,6 +95,12 @@ async function search() {
 						noteId: res.object.id,
 					},
 				});
+			} else if (res.type === 'Event') {
+				router.push('/events/:eventId', {
+					params: {
+						eventId: res.object.id,
+					},
+				});
 			}
 
 			return;

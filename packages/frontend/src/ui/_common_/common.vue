@@ -108,7 +108,6 @@ import { isSafeMode } from '@@/js/config.js';
 import XNotification from './notification.vue';
 import XNavbar from './navbar.vue';
 import { swInject } from './sw-inject.js';
-import { useEventTimingNotifier } from '@/composables/use-event-timing-notifier.js';
 import { globalEvents } from '@/events.js';
 import { $i } from '@/i.js';
 import { i18n } from '@/i18n.js';
@@ -130,8 +129,6 @@ const widgetsShowing = defineModel<boolean>('widgetsShowing');
 const dev = _DEV_;
 
 const notifications = ref<Misskey.entities.Notification[]>([]);
-
-useEventTimingNotifier();
 
 function onNotification(notification: Misskey.entities.Notification, isClient = false) {
 	if (window.document.visibilityState === 'visible') {

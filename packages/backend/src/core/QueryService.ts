@@ -112,6 +112,67 @@ export class QueryService {
 	}
 
 	@bindThis
+	public generateEventFilteringQuery(
+		q: SelectQueryBuilder<any>,
+		me: { id: MiUser['id'] } | null,
+	): void {
+		const eventAlias = q.alias;
+		q.leftJoin(`${eventAlias}.createdBy`, 'user');
+		q.andWhere('user.isSuspended = FALSE');
+
+		const blockedHosts = [...(this.meta.blockedHosts ?? []), ...(this.meta.eventBlockedHosts ?? [])];
+		if (blockedHosts.length > 0) {
+			q.setParameters({ eventFilterBlockedHosts: blockedHosts.flatMap(x => [x, `%.${x}`]) });
+			q.andWhere(new Brackets(qb => {
+				qb
+					.where('user.host IS NULL')
+					.orWhere('user.host NOT ILIKE ALL((SELECT :eventFilterBlockedHosts::text[])::text[])');
+			}));
+		}
+
+		if (me == null) return;
+
+		q.setParameters({ eventFilterMeId: me.id });
+
+		const mutingQuery = this.mutingsRepository.createQueryBuilder('muting')
+			.select('muting.muteeId')
+			.where('muting.muterId = :muterId', { muterId: me.id });
+		q.andWhere(new Brackets(qb => {
+			qb
+				.where(`${eventAlias}.createdById = :eventFilterMeId`)
+				.orWhere(`user.id NOT IN (${ mutingQuery.getQuery() })`);
+		}));
+		q.setParameters(mutingQuery.getParameters());
+
+		const blockingQuery = this.blockingsRepository.createQueryBuilder('blocking')
+			.select('blocking.blockeeId')
+			.where('blocking.blockerId = :blockerId', { blockerId: me.id });
+		const blockedQuery = this.blockingsRepository.createQueryBuilder('blocking')
+			.select('blocking.blockerId')
+			.where('blocking.blockeeId = :blockeeId', { blockeeId: me.id });
+		q.andWhere(new Brackets(qb => {
+			qb
+				.where(`${eventAlias}.createdById = :eventFilterMeId`)
+				.orWhere(new Brackets(qb => qb
+					.where(`user.id NOT IN (${ blockingQuery.getQuery() })`)
+					.andWhere(`user.id NOT IN (${ blockedQuery.getQuery() })`)));
+		}));
+		q.setParameters(blockingQuery.getParameters());
+		q.setParameters(blockedQuery.getParameters());
+
+		const mutingInstanceQuery = this.userProfilesRepository.createQueryBuilder('user_profile')
+			.select('user_profile.mutedInstances')
+			.where('user_profile.userId = :muterId', { muterId: me.id });
+		q.andWhere(new Brackets(qb => {
+			qb
+				.where(`${eventAlias}.createdById = :eventFilterMeId`)
+				.orWhere('user.host IS NULL')
+				.orWhere(`NOT ((${ mutingInstanceQuery.getQuery() })::jsonb ? user.host)`);
+		}));
+		q.setParameters(mutingInstanceQuery.getParameters());
+	}
+
+	@bindThis
 	public generateUgcVisibilityQueryForVisitor(q: SelectQueryBuilder<any>): void {
 		if (this.meta.ugcVisibilityForVisitor === 'none') {
 			q.andWhere('1=0');

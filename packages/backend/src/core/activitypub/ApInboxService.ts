@@ -32,7 +32,8 @@ import type { MiRemoteUser } from '@/models/User.js';
 import { GlobalEventService } from '@/core/GlobalEventService.js';
 import { AbuseReportService } from '@/core/AbuseReportService.js';
 import { IdentifiableError } from '@/misc/identifiable-error.js';
-import { getApHrefNullable, getApId, getApIds, getApType, isAccept, isActor, isAdd, isAnnounce, isBlock, isCollection, isCollectionOrOrderedCollection, isCreate, isDelete, isFlag, isFollow, isLike, isMove, isPost, isReject, isRemove, isTombstone, isUndo, isUpdate, validActor, validPost } from './type.js';
+import { getApHrefNullable, getApId, getApIds, getApType, isAccept, isActor, isAdd, isAnnounce, isBlock, isCollection, isCollectionOrOrderedCollection, isCreate, isDelete, isEvent, isFlag, isFollow, isJoin, isLeave, isLike, isMove, isPost, isReject, isRemove, isTombstone, isUndo, isUpdate, validActor, validPost } from './type.js';
+import { ApEventService } from './models/ApEventService.js';
 import { ApNoteService } from './models/ApNoteService.js';
 import { ApLoggerService } from './ApLoggerService.js';
 import { ApDbResolverService } from './ApDbResolverService.js';
@@ -52,6 +53,9 @@ export class ApInboxService {
 	constructor(
 		@Inject(DI.config)
 		private config: Config,
+
+		@Inject(DI.meta)
+		private meta: MiMeta,
 
 		@Inject(DI.redis)
 		private redisClient: Redis.Redis,
@@ -84,6 +88,7 @@ export class ApInboxService {
 		private noteCreateService: NoteCreateService,
 		private noteDeleteService: NoteDeleteService,
 		private apResolverService: ApResolverService,
+		private apEventService: ApEventService,
 		private apNoteService: ApNoteService,
 		private apPersonService: ApPersonService,
 		private apQuestionService: ApQuestionService,
@@ -202,6 +207,10 @@ export class ApInboxService {
 			return await this.block(actor, activity);
 		} else if (isFlag(activity)) {
 			return await this.flag(actor, activity);
+		} else if (isJoin(activity)) {
+			return await this.apEventService.join(actor, activity);
+		} else if (isLeave(activity)) {
+			return await this.apEventService.leave(actor, activity);
 		} else if (isMove(activity)) {
 			return await this.move(actor, activity, resolver);
 		} else {
@@ -262,6 +271,8 @@ export class ApInboxService {
 		});
 
 		if (isFollow(object)) return await this.acceptFollow(actor, object);
+		// 参加は申し込んだ時点で反映しているため、何もしない
+		if (isJoin(object)) return 'ok';
 
 		return `skip: Unknown Accept type: ${getApType(object)}`;
 	}
@@ -328,6 +339,11 @@ export class ApInboxService {
 			throw e;
 		});
 
+		// グループが主催するイベントは、グループからのAnnounceで届く
+		if (isEvent(target)) {
+			if (this.isEventFromBlockedHost(target)) return 'skip: events from this host are blocked';
+			await this.apEventService.resolveEvent(getApId(target));
+		}
 		if (isPost(target)) return await this.announceNote(actor, activity, target);
 
 		return `skip: unknown object type ${getApType(target)}`;
@@ -460,9 +476,23 @@ export class ApInboxService {
 		});
 
 		if (isPost(object)) {
+			// イベントはイベントとして登録したうえで、タイムラインにも流れるようノートとしても扱う
+			if (isEvent(object)) {
+				if (this.isEventFromBlockedHost(object)) return 'skip: events from this host are blocked';
+				await this.apEventService.createEvent(actor, object);
+			}
 			await this.createNote(resolver, actor, object, false, activity);
 		} else {
 			return `Unknown type: ${getApType(object)}`;
+		}
+	}
+
+	private isEventFromBlockedHost(object: IObject): boolean {
+		try {
+			const host = this.utilityService.extractDbHost(getApId(object));
+			return this.utilityService.isEventBlockedHost(this.meta.eventBlockedHosts, host);
+		} catch {
+			return false;
 		}
 	}
 
@@ -536,6 +566,8 @@ export class ApInboxService {
 		}
 
 		if (validPost.includes(formerType)) {
+			// typeが分からない削除もあるため、イベントかどうかはURIで調べる
+			await this.apEventService.deleteEvent(actor, uri);
 			return await this.deleteNote(actor, uri);
 		} else if (validActor.includes(formerType)) {
 			return await this.deleteActor(actor, uri);
@@ -628,6 +660,7 @@ export class ApInboxService {
 		});
 
 		if (isFollow(object)) return await this.rejectFollow(actor, object);
+		if (isJoin(object)) return await this.apEventService.rejectJoin(actor, object);
 
 		return `skip: Unknown Reject type: ${getApType(object)}`;
 	}
@@ -700,6 +733,7 @@ export class ApInboxService {
 		if (isLike(object)) return await this.undoLike(actor, object);
 		if (isAnnounce(object)) return await this.undoAnnounce(actor, object);
 		if (isAccept(object)) return await this.undoAccept(actor, object);
+		if (isJoin(object)) return await this.apEventService.leave(actor, object);
 
 		return `skip: unknown object type ${getApType(object)}`;
 	}
@@ -834,6 +868,8 @@ export class ApInboxService {
 		} else if (getApType(object) === 'Question') {
 			await this.apQuestionService.updateQuestion(object, actor, resolver).catch(err => console.error(err));
 			return 'ok: Question updated';
+		} else if (isEvent(object)) {
+			return await this.apEventService.updateEvent(actor, object);
 		} else if (getApType(object) === 'Note') {
 			await this.updateNote(resolver, actor, object, false, activity);
 			return 'ok: Note updated';

@@ -213,6 +213,7 @@ export function federationInstance(): entities.FederationInstance {
 		suspensionState: 'none',
 		isBlocked: false,
 		isMediaSilenced: false,
+		isEventBlocked: false,
 		softwareName: 'misskey',
 		softwareVersion: '2024.5.0',
 		openRegistrations: false,

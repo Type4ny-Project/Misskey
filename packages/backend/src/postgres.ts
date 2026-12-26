@@ -96,6 +96,7 @@ import { MiReversiGame } from '@/models/ReversiGame.js';
 import { MiChatApproval } from '@/models/ChatApproval.js';
 import { MiSystemAccount } from '@/models/SystemAccount.js';
 import { MiEvent } from '@/models/Event.js';
+import { MiEventParticipation } from '@/models/EventParticipation.js';
 
 pg.types.setTypeParser(20, Number);
 
@@ -272,6 +273,7 @@ export const entities = [
 	MiBubbleGameRecord,
 	MiReversiGame,
 	MiEvent,
+	MiEventParticipation,
 	...charts,
 ];
 

@@ -101,5 +101,6 @@ export const DI = {
 	reversiGamesRepository: Symbol('reversiGamesRepository'),
 	noteDraftsRepository: Symbol('noteDraftsRepository'),
 	eventsRepository: Symbol('eventsRepository'),
+	eventParticipationsRepository: Symbol('eventParticipationsRepository'),
 	//#endregion
 };

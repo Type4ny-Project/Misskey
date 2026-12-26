@@ -36,6 +36,7 @@ export default function(app: App) {
 	app.component('WidgetClicker', defineAsyncComponent(() => import('./WidgetClicker.vue')));
 	app.component('WidgetBirthdayFollowings', defineAsyncComponent(() => import('./WidgetBirthdayFollowings.vue')));
 	app.component('WidgetChat', defineAsyncComponent(() => import('./WidgetChat.vue')));
+	app.component('WidgetUpcomingEvents', defineAsyncComponent(() => import('./WidgetUpcomingEvents.vue')));
 	app.component('WidgetCalls', defineAsyncComponent(() => import('./WidgetCalls.vue')));
 }
 
@@ -79,6 +80,7 @@ export const widgets = [
 	'birthdayFollowings',
 	'chat',
 	'calls',
+	'upcomingEvents',
 
 	...federationWidgets,
 ] as const;

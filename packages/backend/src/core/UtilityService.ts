@@ -67,6 +67,12 @@ export class UtilityService {
 	}
 
 	@bindThis
+	public isEventBlockedHost(blockedHosts: string[] | undefined, host: string | null): boolean {
+		if (!blockedHosts || host == null) return false;
+		return blockedHosts.some(x => `.${host.toLowerCase()}`.endsWith(`.${x}`));
+	}
+
+	@bindThis
 	public concatNoteContentsForKeyWordCheck(content: {
 		cw?: string | null;
 		text?: string | null;

@@ -46,6 +46,7 @@ export class AbuseReportService {
 	public async report(params: {
 		targetUserId: MiAbuseUserReport['targetUserId'],
 		targetUserHost: MiAbuseUserReport['targetUserHost'],
+		targetEventId?: MiAbuseUserReport['targetEventId'],
 		reporterId: MiAbuseUserReport['reporterId'],
 		reporterHost: MiAbuseUserReport['reporterHost'],
 		comment: string,
@@ -55,6 +56,7 @@ export class AbuseReportService {
 				id: this.idService.gen(),
 				targetUserId: param.targetUserId,
 				targetUserHost: param.targetUserHost,
+				targetEventId: param.targetEventId ?? null,
 				reporterId: param.reporterId,
 				reporterHost: param.reporterHost,
 				comment: param.comment,

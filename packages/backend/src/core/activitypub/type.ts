@@ -26,8 +26,8 @@ export interface IObject {
 	inReplyTo?: any;
 	replies?: ICollection;
 	content?: string | null;
-	startTime?: Date;
-	endTime?: Date;
+	startTime?: Date | string;
+	endTime?: Date | string;
 	icon?: any;
 	image?: any;
 	mediaType?: string;
@@ -136,6 +136,33 @@ export interface IPost extends IObject {
 	quoteUrl?: string;
 	updated?: string;
 }
+
+export interface IPlace extends IObject {
+	type: 'Place';
+	address?: string | Obj;
+}
+
+export interface IEvent extends IObject {
+	type: 'Event';
+	location?: IPlace | IObject | string | (IPlace | IObject | string)[];
+	updated?: string;
+	source?: {
+		content: string;
+		mediaType: string;
+	};
+	_misskey_content?: string;
+	_misskey_eventDescription?: string;
+	_misskey_isAllDay?: boolean;
+	// Mobilizon
+	maximumAttendeeCapacity?: number | null;
+	participantCount?: number | null;
+	joinMode?: string;
+	isOnline?: boolean;
+	'ical:status'?: string;
+}
+
+export const isEvent = (object: IObject): object is IEvent =>
+	getApType(object) === 'Event';
 
 export interface IQuestion extends IObject {
 	type: 'Note' | 'Question';
@@ -296,6 +323,17 @@ export interface IRead extends IActivity {
 export interface IUndo extends IActivity {
 	type: 'Undo';
 }
+
+export interface IJoin extends IActivity {
+	type: 'Join';
+}
+
+export interface ILeave extends IActivity {
+	type: 'Leave';
+}
+
+export const isJoin = (object: IObject): object is IJoin => getApType(object) === 'Join';
+export const isLeave = (object: IObject): object is ILeave => getApType(object) === 'Leave';
 
 export interface IFollow extends IActivity {
 	type: 'Follow';

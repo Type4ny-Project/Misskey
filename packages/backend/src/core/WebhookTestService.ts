@@ -344,6 +344,8 @@ export class WebhookTestService {
 			id: 'dummy-abuse-report1',
 			targetUserId: 'dummy-target-user',
 			targetUser: null,
+			targetEventId: null,
+			targetEvent: null,
 			reporterId: 'dummy-reporter-user',
 			reporter: null,
 			assigneeId: null,

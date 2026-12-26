@@ -23,6 +23,7 @@
  * login - ログイン
  * createToken - トークン作成
  * app - アプリ通知
+ * event - 参加予定または興味ありにしたイベントの開催が近い・変更された
  * test - テスト通知（サーバー側）
  */
 export const notificationTypes = [
@@ -45,6 +46,7 @@ export const notificationTypes = [
 	'login',
 	'createToken',
 	'pointReceived',
+	'event',
 	'app',
 	'test',
 	'loginBonus',
@@ -55,6 +57,25 @@ export const groupedNotificationTypes = [
 	'reaction:grouped',
 	'renote:grouped',
 ] as const;
+
+/**
+ * reminder - 開催が近い
+ * rescheduled - 日時が変わった
+ * cancelled - 中止になった
+ * resumed - 中止が取り消された
+ * rejected - 参加が断られた
+ */
+export const eventNotificationReasons = ['reminder', 'rescheduled', 'cancelled', 'resumed', 'rejected'] as const;
+
+export const eventParticipationStatuses = ['going', 'interested'] as const;
+
+/**
+ * none - 知らせない
+ * start - 開始時
+ * hour - 1時間前
+ * both - 前日と1時間前
+ */
+export const eventReminders = ['none', 'start', 'hour', 'both'] as const;
 
 export const obsoleteNotificationTypes = ['pollVote', 'groupInvited'] as const;
 
@@ -139,6 +160,9 @@ export const moderationLogTypes = [
 	'deletePage',
 	'deleteFlash',
 	'deleteGalleryPost',
+	'publishEvent',
+	'hideEvent',
+	'deleteEvent',
 	'deleteChatRoom',
 	'updateProxyAccountDescription',
 ] as const;
@@ -412,6 +436,24 @@ export type ModerationLogPayloads = {
 		postUserId: string;
 		postUserUsername: string;
 		post: any;
+	};
+	publishEvent: {
+		eventId: string;
+		eventTitle: string;
+		eventUserId: string;
+		event: any;
+	};
+	hideEvent: {
+		eventId: string;
+		eventTitle: string;
+		eventUserId: string;
+		event: any;
+	};
+	deleteEvent: {
+		eventId: string;
+		eventTitle: string;
+		eventUserId: string;
+		event: any;
 	};
 	deleteChatRoom: {
 		roomId: string;

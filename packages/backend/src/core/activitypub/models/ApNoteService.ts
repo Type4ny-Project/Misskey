@@ -228,6 +228,11 @@ export class ApNoteService {
 		const object = await resolver.resolve(value);
 
 		const entryUri = getApId(value);
+		// URLの照会や返信元の取得からも、イベントが投稿として取り込まれないようにする
+		if (getApType(object) === 'Event' && this.utilityService.isEventBlockedHost(this.meta.eventBlockedHosts, this.utilityService.extractDbHost(entryUri))) {
+			return null;
+		}
+
 		const err = this.validateNote(object, entryUri, actor);
 		if (err) {
 			this.logger.error(err.message, {
@@ -286,6 +291,10 @@ export class ApNoteService {
 			text = note._misskey_content;
 		} else if (typeof note.content === 'string') {
 			text = this.apMfmService.htmlToMfm(note.content, { tag: note.tag, hasQuote: !!(note._misskey_quote ?? note.quoteUrl) });
+		}
+		// イベントの名前は本文に含まれないことが多く、本文だけでは何の投稿か分からないため補う
+		if (getApType(note) === 'Event' && note._misskey_content == null && typeof note.name === 'string') {
+			text = [note.name, text].filter(x => x != null && x !== '').join('\n\n');
 		}
 
 		const poll = await this.apQuestionService.extractPollFromQuestion(note, resolver).catch(() => undefined);

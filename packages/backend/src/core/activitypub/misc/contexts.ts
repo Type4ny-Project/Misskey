@@ -570,7 +570,25 @@ const extension_context_definition = {
 		'@id': 'misskey:freeText',
 		'@type': 'schema:text',
 	},
+	'_misskey_eventDescription': 'misskey:_misskey_eventDescription',
+	'_misskey_isAllDay': 'misskey:_misskey_isAllDay',
 	'isCat': 'misskey:isCat',
+	// Mobilizon
+	mz: 'https://joinmobilizon.org/ns#',
+	ical: 'http://www.w3.org/2002/12/cal/ical#',
+	maximumAttendeeCapacity: 'schema:maximumAttendeeCapacity',
+	participantCount: {
+		'@id': 'mz:participantCount',
+		'@type': 'schema:Integer',
+	},
+	isOnline: {
+		'@id': 'mz:isOnline',
+		'@type': 'schema:Boolean',
+	},
+	joinMode: {
+		'@id': 'mz:joinMode',
+		'@type': 'mz:joinModeType',
+	},
 	// vcard
 	vcard: 'http://www.w3.org/2006/vcard/ns#',
 } satisfies Context;

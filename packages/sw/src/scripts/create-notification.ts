@@ -245,6 +245,14 @@ async function composeNotification(data: PushNotificationDataMap[keyof PushNotif
 					}];
 				}
 
+				case 'event':
+					return [i18n.ts._notification._event[data.body.reason], {
+						body: data.body.event.title,
+						icon: data.body.event.createdBy.avatarUrl ?? undefined,
+						badge: iconUrl('bell'),
+						data,
+					}];
+
 				case 'pollEnded':
 					return [i18n.ts._notification.pollEnded, {
 						body: data.body.note.text ?? '',

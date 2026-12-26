@@ -80,6 +80,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			)
 				.andWhere('event.status = :status', { status: 'approved' });
 
+			this.queryService.generateEventFilteringQuery(query, me);
+
 			if (ps.sinceDate != null && ps.untilDate != null) {
 				query.andWhere('(event.startAt <= :untilDate AND COALESCE(event.endAt, event.startAt) >= :sinceDate)', {
 					sinceDate: new Date(ps.sinceDate),
@@ -96,7 +98,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			}
 
 			query.andWhere(new Brackets(qb => {
-				qb.where('event.channelId IS NULL');
+				qb.where('event.channelId IS NULL AND event.isListed = TRUE');
 
 				if (channelIds.length > 0) {
 					qb.orWhere('event.channelId IN (:...channelIds)', { channelIds });

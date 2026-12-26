@@ -48,6 +48,12 @@ export async function lookup(router?: Router) {
 					noteId: res.object.id,
 				},
 			});
+		} else if (res.type === 'Event') {
+			_router.push('/events/:eventId', {
+				params: {
+					eventId: res.object.id,
+				},
+			});
 		}
 
 		return;

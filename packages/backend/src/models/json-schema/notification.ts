@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { notificationTypes, userExportableEntities } from '@/types.js';
+import { eventNotificationReasons, notificationTypes, userExportableEntities } from '@/types.js';
 
 const baseSchema = {
 	type: 'object',
@@ -235,6 +235,26 @@ export const packedNotificationSchema = {
 				type: 'object',
 				ref: 'NoteDraft',
 				optional: false, nullable: false,
+			},
+		},
+	}, {
+		type: 'object',
+		properties: {
+			...baseSchema.properties,
+			type: {
+				type: 'string',
+				optional: false, nullable: false,
+				enum: ['event'],
+			},
+			event: {
+				type: 'object',
+				ref: 'Event',
+				optional: false, nullable: false,
+			},
+			reason: {
+				type: 'string',
+				optional: false, nullable: false,
+				enum: eventNotificationReasons,
 			},
 		},
 	}, {

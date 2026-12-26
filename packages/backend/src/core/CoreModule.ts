@@ -89,6 +89,8 @@ import { PointService } from './PointService.js';
 import { InboxRuleService } from './InboxRuleService.js';
 import { LoginBonusService } from './LoginBonusService.js';
 import { EventService } from './EventService.js';
+import { EventDeliverService } from './EventDeliverService.js';
+import { EventParticipationService } from './EventParticipationService.js';
 import { CallsLiveConnectionService } from './calls/CallsLiveConnectionService.js';
 import { CallsRoomService } from './calls/CallsRoomService.js';
 import { CloudflareRealtimeClient } from './calls/CloudflareRealtimeClient.js';
@@ -173,6 +175,7 @@ import { RemoteUserResolveService } from './RemoteUserResolveService.js';
 import { WebfingerService } from './WebfingerService.js';
 import { ApImageService } from './activitypub/models/ApImageService.js';
 import { ApMentionService } from './activitypub/models/ApMentionService.js';
+import { ApEventService } from './activitypub/models/ApEventService.js';
 import { ApNoteService } from './activitypub/models/ApNoteService.js';
 import { ApPersonService } from './activitypub/models/ApPersonService.js';
 import { ApQuestionService } from './activitypub/models/ApQuestionService.js';
@@ -264,6 +267,7 @@ const $PageService: Provider = { provide: 'PageService', useExisting: PageServic
 const $PointService: Provider = { provide: 'PointService', useExisting: PointService };
 const $InboxRuleService: Provider = { provide: 'InboxRuleService', useExisting: InboxRuleService };
 const $LoginBonusService: Provider = { provide: 'LoginBonusService', useExisting: LoginBonusService };
+const $EventParticipationService: Provider = { provide: 'EventParticipationService', useExisting: EventParticipationService };
 const $EventService: Provider = { provide: 'EventService', useExisting: EventService };
 
 const $ChartLoggerService: Provider = { provide: 'ChartLoggerService', useExisting: ChartLoggerService };
@@ -429,6 +433,8 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		InboxRuleService,
 		LoginBonusService,
 		EventService,
+		EventDeliverService,
+		EventParticipationService,
 		CallsRoomService,
 		CallsLiveConnectionService,
 		CloudflareRealtimeClient,
@@ -516,6 +522,7 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		WebfingerService,
 		ApImageService,
 		ApMentionService,
+		ApEventService,
 		ApNoteService,
 		ApPersonService,
 		ApQuestionService,
@@ -604,6 +611,7 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		$LoginBonusService,
 
 		$EventService,
+		$EventParticipationService,
 		$ChartLoggerService,
 		$FederationChart,
 		$NotesChart,
@@ -766,6 +774,8 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		LoginBonusService,
 
 		EventService,
+		EventDeliverService,
+		EventParticipationService,
 		CallsRoomService,
 		CallsLiveConnectionService,
 		CloudflareRealtimeClient,
@@ -851,6 +861,7 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		WebfingerService,
 		ApImageService,
 		ApMentionService,
+		ApEventService,
 		ApNoteService,
 		ApPersonService,
 		ApQuestionService,
@@ -936,6 +947,7 @@ const $ApQuestionService: Provider = { provide: 'ApQuestionService', useExisting
 		$InboxRuleService,
 		$LoginBonusService,
 		$EventService,
+		$EventParticipationService,
 
 		$FederationChart,
 		$NotesChart,

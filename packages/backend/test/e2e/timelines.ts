@@ -3010,7 +3010,8 @@ describe('Timelines', () => {
 				const note3 = await post(alice, { text: '3' });
 
 				const res = await api('users/notes', { userId: alice.id, sinceId: noteSince.id });
-				assert.deepStrictEqual(res.body, [note1, note2, note3]);
+				// 作成時はログイン済みだが、ここで取得するのは未ログイン閲覧者向けのノート。
+				assert.deepStrictEqual(res.body, [note1, note2, note3].map(note => ({ ...note, reactionLimit: null })));
 			});
 
 			test('FTT: sinceId にキャッシュより古いノートを指定しても、sinceId と untilId による絞り込みが正しく動作する', async () => {
@@ -3024,7 +3025,7 @@ describe('Timelines', () => {
 				await post(alice, { text: '4' });
 
 				const res = await api('users/notes', { userId: alice.id, sinceId: noteSince.id, untilId: noteUntil.id });
-				assert.deepStrictEqual(res.body, [note3, note2, note1]);
+				assert.deepStrictEqual(res.body, [note3, note2, note1].map(note => ({ ...note, reactionLimit: null })));
 			});
 
 			describe('Channel', () => {

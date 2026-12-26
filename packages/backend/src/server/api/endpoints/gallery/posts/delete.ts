@@ -9,6 +9,7 @@ import type { GalleryPostsRepository, UsersRepository } from '@/models/_.js';
 import { DI } from '@/di-symbols.js';
 import { ModerationLogService } from '@/core/ModerationLogService.js';
 import { RoleService } from '@/core/RoleService.js';
+import { GalleryPostService } from '@/core/GalleryPostService.js';
 import { ApiError } from '../../../error.js';
 
 export const meta = {
@@ -52,6 +53,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 
 		private moderationLogService: ModerationLogService,
 		private roleService: RoleService,
+		private galleryPostService: GalleryPostService,
 	) {
 		super(meta, paramDef, async (ps, me) => {
 			const post = await this.galleryPostsRepository.findOneBy({ id: ps.postId });
@@ -66,12 +68,17 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 
 			await this.galleryPostsRepository.delete(post.id);
 
+			const postUser = await this.usersRepository.findOneBy({ id: post.userId });
+			if (postUser != null) {
+				await this.galleryPostService.deliverDelete(postUser, post);
+			}
+
 			if (post.userId !== me.id) {
-				const user = await this.usersRepository.findOneByOrFail({ id: post.userId });
+				if (postUser == null) throw new Error('post user not found');
 				this.moderationLogService.log(me, 'deleteGalleryPost', {
 					postId: post.id,
 					postUserId: post.userId,
-					postUserUsername: user.username,
+					postUserUsername: postUser.username,
 					post,
 				});
 			}

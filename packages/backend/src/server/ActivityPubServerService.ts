@@ -11,7 +11,7 @@ import { Brackets, In, IsNull, LessThan, Not } from 'typeorm';
 import { vary } from 'vary';
 import secureJson from 'secure-json-parse';
 import { DI } from '@/di-symbols.js';
-import type { FollowingsRepository, NotesRepository, EmojisRepository, NoteReactionsRepository, UserProfilesRepository, UserNotePiningsRepository, UsersRepository, FollowRequestsRepository, MiMeta } from '@/models/_.js';
+import type { FollowingsRepository, GalleryPostsRepository, NotesRepository, EmojisRepository, NoteReactionsRepository, UserProfilesRepository, UserNotePiningsRepository, UsersRepository, FollowRequestsRepository, MiMeta } from '@/models/_.js';
 import * as url from '@/misc/prelude/url.js';
 import type { Config } from '@/config.js';
 import { ApRendererService } from '@/core/activitypub/ApRendererService.js';
@@ -55,6 +55,9 @@ export class ActivityPubServerService {
 
 		@Inject(DI.notesRepository)
 		private notesRepository: NotesRepository,
+
+		@Inject(DI.galleryPostsRepository)
+		private galleryPostsRepository: GalleryPostsRepository,
 
 		@Inject(DI.noteReactionsRepository)
 		private noteReactionsRepository: NoteReactionsRepository,
@@ -716,6 +719,64 @@ export class ActivityPubServerService {
 			reply.header('Cache-Control', 'public, max-age=180');
 			this.setResponseType(request, reply);
 			return (this.apRendererService.addContext(await this.packActivity(note)));
+		});
+
+		// gallery post
+		fastify.get<{ Params: { post: string; } }>('/gallery/posts/:post', { constraints: { apOrHtml: 'ap' } }, async (request, reply) => {
+			vary(reply.raw, 'Accept');
+
+			if (this.meta.federation === 'none') {
+				reply.code(403);
+				return;
+			}
+
+			const post = await this.galleryPostsRepository.findOne({
+				where: { id: request.params.post },
+				relations: { user: true },
+			});
+
+			if (post == null) {
+				reply.code(404);
+				return;
+			}
+
+			// リモートだったらリダイレクト
+			if (post.user != null && post.user.host != null) {
+				if (post.uri == null || this.utilityService.isSelfHost(post.user.host)) {
+					reply.code(500);
+					return;
+				}
+				reply.redirect(post.uri);
+				return;
+			}
+
+			reply.header('Cache-Control', 'public, max-age=180');
+			this.setResponseType(request, reply);
+			return this.apRendererService.addContext(await this.apRendererService.renderGalleryPost(post));
+		});
+
+		// gallery post activity
+		fastify.get<{ Params: { post: string; } }>('/gallery/posts/:post/activity', async (request, reply) => {
+			vary(reply.raw, 'Accept');
+
+			if (this.meta.federation === 'none') {
+				reply.code(403);
+				return;
+			}
+
+			const post = await this.galleryPostsRepository.findOne({
+				where: { id: request.params.post },
+				relations: { user: true },
+			});
+
+			if (post == null || post.user?.host != null) {
+				reply.code(404);
+				return;
+			}
+
+			reply.header('Cache-Control', 'public, max-age=180');
+			this.setResponseType(request, reply);
+			return this.apRendererService.addContext(await this.apRendererService.renderGalleryCreate(post));
 		});
 
 		// outbox

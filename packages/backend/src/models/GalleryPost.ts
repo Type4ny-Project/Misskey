@@ -19,6 +19,13 @@ export class MiGalleryPost {
 	})
 	public updatedAt: Date;
 
+	@Index('IDX_gallery_post_uri', { unique: true })
+	@Column('varchar', {
+		length: 512, nullable: true,
+		comment: 'The URI of a GalleryPost. it will be null when the post is local.',
+	})
+	public uri: string | null;
+
 	@Column('varchar', {
 		length: 256,
 	})

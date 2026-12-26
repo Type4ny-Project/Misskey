@@ -11,6 +11,7 @@ import { MiGalleryPost } from '@/models/GalleryPost.js';
 import type { MiDriveFile } from '@/models/DriveFile.js';
 import { IdService } from '@/core/IdService.js';
 import { GalleryPostEntityService } from '@/core/entities/GalleryPostEntityService.js';
+import { GalleryPostService } from '@/core/GalleryPostService.js';
 import { DI } from '@/di-symbols.js';
 
 export const meta = {
@@ -61,6 +62,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		private driveFilesRepository: DriveFilesRepository,
 
 		private galleryPostEntityService: GalleryPostEntityService,
+		private galleryPostService: GalleryPostService,
 		private idService: IdService,
 	) {
 		super(meta, paramDef, async (ps, me) => {
@@ -77,6 +79,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 
 			const post = await this.galleryPostsRepository.insertOne(new MiGalleryPost({
 				id: this.idService.gen(),
+				uri: null,
 				updatedAt: new Date(),
 				title: ps.title,
 				description: ps.description,
@@ -84,6 +87,8 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				isSensitive: ps.isSensitive,
 				fileIds: files.map(file => file.id),
 			}));
+
+			await this.galleryPostService.deliverCreate(me, post);
 
 			return await this.galleryPostEntityService.pack(post, me);
 		});

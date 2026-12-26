@@ -15,6 +15,7 @@ import { NotePiningService } from '@/core/NotePiningService.js';
 import { UserBlockingService } from '@/core/UserBlockingService.js';
 import { NoteDeleteService } from '@/core/NoteDeleteService.js';
 import { NoteCreateService } from '@/core/NoteCreateService.js';
+import { GalleryPostService } from '@/core/GalleryPostService.js';
 import { acquireApObjectLock } from '@/misc/distributed-lock.js';
 import { concat, toArray, toSingle, unique } from '@/misc/prelude/array.js';
 import type Logger from '@/logger.js';
@@ -91,6 +92,7 @@ export class ApInboxService {
 		private globalEventService: GlobalEventService,
 		private apLoggerService: ApLoggerService,
 		private apDbResolverService: ApDbResolverService,
+		private galleryPostService: GalleryPostService,
 	) {
 		this.logger = this.apLoggerService.logger;
 	}
@@ -229,6 +231,12 @@ export class ApInboxService {
 	@bindThis
 	private async like(actor: MiRemoteUser, activity: ILike): Promise<string> {
 		const targetUri = getApId(activity.object);
+
+		const galleryPost = await this.galleryPostService.findByUri(targetUri);
+		if (galleryPost != null) {
+			await this.galleryPostService.likeFromAp(actor, galleryPost, activity);
+			return 'ok';
+		}
 
 		const note = await this.apNoteService.fetchNote(targetUri);
 		if (!note) return `skip: target note not found ${targetUri}`;
@@ -488,6 +496,14 @@ export class ApInboxService {
 
 		try {
 			if (await this.apDbResolverService.hasNoteFromApId(note)) return 'skip: note exists';
+			if (await this.galleryPostService.findByUri(uri) != null) return 'skip: gallery post exists';
+
+			if (note._misskey_gallery === true) {
+				if (!isPost(note)) return 'skip: invalid gallery post type';
+				const created = await this.galleryPostService.createFromAp(actor, note);
+				if (created == null) return 'skip: invalid gallery post';
+				return 'ok';
+			}
 
 			await this.apNoteService.createNote(note, actor, resolver, silent);
 			return 'ok';
@@ -570,6 +586,12 @@ export class ApInboxService {
 		const unlock = await acquireApObjectLock(this.redisClient, uri);
 
 		try {
+			const galleryPost = await this.galleryPostService.findByUri(uri);
+			if (galleryPost != null) {
+				const deleted = await this.galleryPostService.deleteFromAp(actor, uri);
+				return deleted ? 'ok: gallery post deleted' : 'skip: gallery post delete denied';
+			}
+
 			const note = await this.apDbResolverService.getNoteFromApId(uri);
 
 			if (note == null) {
@@ -799,6 +821,12 @@ export class ApInboxService {
 	private async undoLike(actor: MiRemoteUser, activity: ILike): Promise<string> {
 		const targetUri = getApId(activity.object);
 
+		const galleryPost = await this.galleryPostService.findByUri(targetUri);
+		if (galleryPost != null) {
+			await this.galleryPostService.undoLikeFromAp(actor, galleryPost);
+			return 'ok';
+		}
+
 		const note = await this.apNoteService.fetchNote(targetUri);
 		if (!note) return `skip: target note not found ${targetUri}`;
 
@@ -861,6 +889,13 @@ export class ApInboxService {
 		const unlock = await acquireApObjectLock(this.redisClient, uri);
 
 		try {
+			const galleryPost = await this.galleryPostService.findByUri(uri);
+			if (galleryPost != null) {
+				if (!isPost(note)) return 'skip: invalid gallery post';
+				const updated = await this.galleryPostService.updateFromAp(actor, note);
+				return updated != null ? 'ok: gallery post updated' : 'skip: gallery post update failed';
+			}
+
 			//const exist = await this.apNoteService.fetchNote(note);
 			//if (exist) return 'skip: note exists';
 			await this.apNoteService.updateNote(note, resolver, silent);

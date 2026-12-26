@@ -391,6 +391,7 @@ export class WebhookTestService {
 			channel: note.channel,
 			localOnly: note.localOnly,
 			reactionAcceptance: note.reactionAcceptance,
+			reactionLimit: null,
 			reactionEmojis: {},
 			reactions: {},
 			reactionCount: 0,

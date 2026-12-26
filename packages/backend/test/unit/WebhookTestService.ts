@@ -130,6 +130,7 @@ describe('WebhookTestService', () => {
 			expect((calls[0] as any).id).toBe('dummy-webhook');
 			expect(calls[1]).toBe('note');
 			expect((calls[2] as UserWebhookPayload<'note'>).note.id).toBe('dummy-note-1');
+			expect((calls[2] as UserWebhookPayload<'note'>).note.reactionLimit).toBeNull();
 		});
 
 		test('reply', async () => {

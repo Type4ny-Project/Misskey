@@ -172,7 +172,9 @@ describe('ReactionService', () => {
 		test('上限到達時は古いリアクションを削除して新しいリアクションに置き換える', async () => {
 			const inserted: Array<{ reaction: string }> = [];
 			const deleteReaction = vi.fn().mockResolvedValue(undefined);
-			const service: ReactionService = Object.assign(Object.create(ReactionService.prototype), {
+			const service: ReactionService = Object.assign(Object.create(ReactionService.prototype, {
+				delete: { value: deleteReaction },
+			}), {
 				meta: { enableReactionsBuffering: false, enableChartsForRemoteUser: false, mediaSilencedHosts: [] },
 				noteEntityService: { isVisibleForMe: () => true },
 				federatedInstanceService: { fetch: vi.fn().mockResolvedValue(null) },
@@ -182,7 +184,6 @@ describe('ReactionService', () => {
 					insert: vi.fn(async (record: { reaction: string }) => { inserted.push(record); }),
 				},
 				roleService: { getUserPolicies: () => ({ reactionLimit: 2 }) },
-				delete: deleteReaction,
 				notesRepository: {
 					createQueryBuilder: () => ({
 						update: () => ({

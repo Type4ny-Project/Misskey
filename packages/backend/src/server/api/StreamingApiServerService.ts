@@ -21,6 +21,7 @@ import { ContextIdFactory, ModuleRef } from '@nestjs/core';
 @Injectable()
 export class StreamingApiServerService {
 	#wss: WebSocket.WebSocketServer;
+	#closing = false;
 	#connections = new Map<WebSocket.WebSocket, number>();
 	#cleanConnectionsIntervalId: NodeJS.Timeout | null = null;
 	#activeUsers = new Map<MiLocalUser['id'], { connections: number; intervalId: NodeJS.Timeout; }>();
@@ -37,6 +38,7 @@ export class StreamingApiServerService {
 
 	@bindThis
 	public attach(server: http.Server): void {
+		this.#closing = false;
 		this.#wss = new WebSocket.WebSocketServer({
 			noServer: true,
 			maxPayload: 1024 * 1024, // 1MiB
@@ -44,6 +46,10 @@ export class StreamingApiServerService {
 		});
 
 		server.on('upgrade', async (request, socket, head) => {
+			if (this.#closing) {
+				socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+				return;
+			}
 			if (request.url == null) {
 				socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
 				socket.destroy();
@@ -95,6 +101,12 @@ export class StreamingApiServerService {
 			const stream = await this.moduleRef.create(MainStreamConnection, contextId);
 
 			await stream.init();
+
+			if (this.#closing || socket.destroyed) {
+				stream.dispose();
+				if (!socket.destroyed) socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+				return;
+			}
 
 			this.#wss.handleUpgrade(request, socket, head, (ws) => {
 				this.#wss.emit('connection', ws, request, {
@@ -186,12 +198,22 @@ export class StreamingApiServerService {
 
 	@bindThis
 	public detach(): Promise<void> {
+		this.#closing = true;
 		if (this.#cleanConnectionsIntervalId) {
 			clearInterval(this.#cleanConnectionsIntervalId);
 			this.#cleanConnectionsIntervalId = null;
 		}
 		return new Promise((resolve) => {
-			this.#wss.close(() => resolve());
+			// noServer モードでは close() だけだと全クライアントが切断するまで待ち続ける。
+			const wss = this.#wss;
+			const timeout = setTimeout(() => {
+				for (const client of wss.clients) client.terminate();
+			}, 1_000);
+			wss.close(() => {
+				clearTimeout(timeout);
+				resolve();
+			});
+			for (const client of wss.clients) client.close(1001, 'Server shutting down');
 		});
 	}
 }

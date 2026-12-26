@@ -8,6 +8,7 @@ import { init } from 'slacc';
 import { NestLogger } from '@/NestLogger.js';
 import { envOption } from '@/env.js';
 import type { Config } from '@/config.js';
+import type { ShutdownTask } from './shutdown-handler.js';
 
 let slaccInitialized = false;
 
@@ -21,7 +22,7 @@ export function initExtraThreadPool(config: Config) {
 	slaccInitialized = true;
 }
 
-export async function server() {
+export async function server(onListening?: (close: ShutdownTask) => void) {
 	const { MainModule } = await import('../MainModule.js');
 	const { ServerService } = await import('../server/ServerService.js');
 
@@ -31,6 +32,7 @@ export async function server() {
 
 	const serverService = app.get(ServerService);
 	await serverService.launch();
+	onListening?.(() => serverService.dispose());
 
 	if (process.env.NODE_ENV !== 'test' && !envOption.noDaemons) {
 		const { ChartManagementService } = await import('../core/chart/ChartManagementService.js');

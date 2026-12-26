@@ -34,6 +34,7 @@ import { ClientServerService } from './web/ClientServerService.js';
 import { OpenApiServerService } from './api/openapi/OpenApiServerService.js';
 import { OAuth2ProviderService } from './oauth/OAuth2ProviderService.js';
 import { registerHttpAccessLog } from './http-access-log.js';
+import { registerHttpDrain } from './http-drain.js';
 
 const _dirname = fileURLToPath(new URL('.', import.meta.url));
 
@@ -89,6 +90,7 @@ export class ServerService implements OnApplicationShutdown {
 		// Node.js requires headersTimeout > keepAliveTimeout.
 		fastify.server.headersTimeout = 100_000;
 		this.#fastify = fastify;
+		registerHttpDrain(fastify);
 		registerHttpAccessLog(fastify);
 
 		// HSTS
@@ -339,8 +341,8 @@ export class ServerService implements OnApplicationShutdown {
 
 	@bindThis
 	public async dispose(): Promise<void> {
-		await this.streamingApiServerService.detach();
-		await this.#fastify.close();
+		// 長時間接続の終了待ちと同時に HTTP の新規受付を止め、処理中の応答を待つ。
+		await Promise.all([this.#fastify.close(), this.streamingApiServerService.detach()]);
 	}
 
 	/**

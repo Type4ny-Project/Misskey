@@ -16,7 +16,7 @@ import { showMachineInfo } from '@/misc/show-machine-info.js';
 import { envOption } from '@/env.js';
 import { initTelemetry, shutdownTelemetry } from '@/core/telemetry/telemetry-registry.js';
 import { initExtraThreadPool, jobQueue, server } from './common.js';
-import { installShutdownSignalHandlers } from './shutdown-handler.js';
+import { createHttpShutdown, installShutdownSignalHandlers } from './shutdown-handler.js';
 
 const logger = new Logger('core', 'cyan');
 const bootLogger = logger.createSubLogger('boot', 'magenta');
@@ -87,8 +87,9 @@ export async function masterMain() {
 		bootLogger.error(e instanceof Error ? e : new Error(String(e)), null, true);
 		process.exit(1);
 	}
+	const http = createHttpShutdown();
 	installShutdownSignalHandlers({
-		shutdownTasks: [shutdownTelemetry, shutdownLogging],
+		shutdownTasks: [http.run, shutdownTelemetry, shutdownLogging],
 		onRegistered: message => bootLogger.info(message),
 	});
 
@@ -104,10 +105,11 @@ export async function masterMain() {
 			// ワーカープロセス側でlistenすると、メインプロセスでポートへの着信を受け入れてワーカープロセスへの分配を行う動作をする。
 			// そのため、メインプロセスでも直接listenするとポートの競合が発生して起動に失敗してしまう。
 			// see: https://nodejs.org/api/cluster.html#cluster
+			http.register(stopHttpWorkers);
 		} else if (envOption.onlyQueue) {
 			await jobQueue();
 		} else {
-			await server();
+			await server(http.register);
 		}
 
 		await spawnWorkers(config.clusterLimit);
@@ -115,11 +117,11 @@ export async function masterMain() {
 		// clusterモジュール無効時
 
 		if (envOption.onlyServer) {
-			await server();
+			await server(http.register);
 		} else if (envOption.onlyQueue) {
 			await jobQueue();
 		} else {
-			await server();
+			await server(http.register);
 			await jobQueue();
 		}
 	}
@@ -187,6 +189,17 @@ async function connectDb(): Promise<void> {
 	}
 }
 */
+
+// onlyServer のクラスタ構成に限り、待ち受けている子にも終了処理を依頼する。
+async function stopHttpWorkers(): Promise<void> {
+	await Promise.all(Object.values(cluster.workers ?? {}).map(worker => {
+		if (!worker || worker.isDead()) return;
+		return new Promise<void>(resolve => {
+			worker.once('exit', () => resolve());
+			if (!worker.process.kill('SIGTERM')) resolve();
+		});
+	}));
+}
 
 async function spawnWorkers(limit = 1) {
 	const workers = Math.min(limit, os.cpus().length);

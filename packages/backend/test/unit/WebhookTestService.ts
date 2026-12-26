@@ -16,6 +16,7 @@ import { IdService } from '@/core/IdService.js';
 import { DI } from '@/di-symbols.js';
 import { QueueService } from '@/core/QueueService.js';
 import { CustomEmojiService } from '@/core/CustomEmojiService.js';
+import { RoleService } from '@/core/RoleService.js';
 
 describe('WebhookTestService', () => {
 	let app: TestingModule;
@@ -28,6 +29,7 @@ describe('WebhookTestService', () => {
 	let queueService: Mocked<QueueService>;
 	let userWebhookService: Mocked<UserWebhookService>;
 	let systemWebhookService: Mocked<SystemWebhookService>;
+	const getUserPolicies = vi.fn().mockResolvedValue({ reactionLimit: 3 });
 	let idService: IdService;
 
 	let root: MiUser;
@@ -58,6 +60,7 @@ describe('WebhookTestService', () => {
 			providers: [
 				WebhookTestService,
 				IdService,
+				{ provide: RoleService, useValue: { getUserPolicies } },
 				{
 					provide: CustomEmojiService, useFactory: () => ({
 						populateEmojis: vi.fn(),
@@ -107,6 +110,7 @@ describe('WebhookTestService', () => {
 	});
 
 	afterEach(async () => {
+		getUserPolicies.mockClear();
 		queueService.systemWebhookDeliver.mockClear();
 		queueService.userWebhookDeliver.mockClear();
 		userWebhookService.fetchWebhooks.mockClear();
@@ -131,6 +135,7 @@ describe('WebhookTestService', () => {
 			expect(calls[1]).toBe('note');
 			expect((calls[2] as UserWebhookPayload<'note'>).note.id).toBe('dummy-note-1');
 			expect((calls[2] as UserWebhookPayload<'note'>).note.reactionLimit).toBeNull();
+			expect(getUserPolicies).not.toHaveBeenCalled();
 		});
 
 		test('reply', async () => {
@@ -140,6 +145,8 @@ describe('WebhookTestService', () => {
 			expect((calls[0] as any).id).toBe('dummy-webhook');
 			expect(calls[1]).toBe('reply');
 			expect((calls[2] as UserWebhookPayload<'reply'>).note.id).toBe('dummy-reply-1');
+			expect((calls[2] as UserWebhookPayload<'reply'>).note).toMatchObject({ reactionLimit: 3, reply: { reactionLimit: 3 } });
+			expect(getUserPolicies).toHaveBeenCalledExactlyOnceWith(alice.id);
 		});
 
 		test('renote', async () => {
@@ -149,15 +156,27 @@ describe('WebhookTestService', () => {
 			expect((calls[0] as any).id).toBe('dummy-webhook');
 			expect(calls[1]).toBe('renote');
 			expect((calls[2] as UserWebhookPayload<'renote'>).note.id).toBe('dummy-renote-1');
+			expect((calls[2] as UserWebhookPayload<'renote'>).note).toMatchObject({ reactionLimit: 3, renote: { reactionLimit: 3 } });
+			expect(getUserPolicies).toHaveBeenCalledExactlyOnceWith(alice.id);
 		});
 
 		test('mention', async () => {
+			getUserPolicies.mockResolvedValueOnce({ reactionLimit: 0 });
 			await service.testUserWebhook({ webhookId: 'dummy-webhook', type: 'mention' }, alice);
 
 			const calls = queueService.userWebhookDeliver.mock.calls[0];
 			expect((calls[0] as any).id).toBe('dummy-webhook');
 			expect(calls[1]).toBe('mention');
 			expect((calls[2] as UserWebhookPayload<'mention'>).note.id).toBe('dummy-mention-1');
+			expect((calls[2] as UserWebhookPayload<'mention'>).note.reactionLimit).toBe(0);
+			expect(getUserPolicies).toHaveBeenCalledExactlyOnceWith(alice.id);
+		});
+
+		test('所有者以外には上限を照会せずテスト送信を拒否する', async () => {
+			await expect(service.testUserWebhook({ webhookId: 'dummy-webhook', type: 'reply' }, root))
+				.rejects.toThrow(WebhookTestService.NoSuchWebhookError);
+			expect(getUserPolicies).not.toHaveBeenCalled();
+			expect(queueService.userWebhookDeliver).not.toHaveBeenCalled();
 		});
 
 		test('follow', async () => {

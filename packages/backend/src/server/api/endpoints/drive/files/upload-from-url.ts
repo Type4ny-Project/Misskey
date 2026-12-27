@@ -9,6 +9,8 @@ import { Endpoint } from '@/server/api/endpoint-base.js';
 import { GlobalEventService } from '@/core/GlobalEventService.js';
 import { DriveFileEntityService } from '@/core/entities/DriveFileEntityService.js';
 import { DriveService } from '@/core/DriveService.js';
+import { trackPromise } from '@/misc/promise-tracker.js';
+import { ApiLoggerService } from '@/server/api/ApiLoggerService.js';
 
 export const meta = {
 	tags: ['drive'],
@@ -46,16 +48,30 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		private driveFileEntityService: DriveFileEntityService,
 		private driveService: DriveService,
 		private globalEventService: GlobalEventService,
+		private apiLoggerService: ApiLoggerService,
 	) {
 		super(meta, paramDef, async (ps, user, _1, _2, _3, ip, headers) => {
-			this.driveService.uploadFromUrl({ url: ps.url, user, folderId: ps.folderId, sensitive: ps.isSensitive, force: ps.force, comment: ps.comment, requestIp: ip, requestHeaders: headers }).then(file => {
-				this.driveFileEntityService.pack(file, { self: true }).then(packedFile => {
-					this.globalEventService.publishMainStream(user.id, 'urlUploadFinished', {
-						marker: ps.marker,
-						file: packedFile,
-					});
+			// 受付はすぐに返し、ファイルの登録から完了通知までを一つの Promise として扱う。
+			const upload = this.driveService.uploadFromUrl({
+				url: ps.url,
+				user,
+				folderId: ps.folderId,
+				sensitive: ps.isSensitive,
+				force: ps.force,
+				comment: ps.comment,
+				requestIp: ip,
+				requestHeaders: headers,
+			}).then(async file => {
+				const packedFile = await this.driveFileEntityService.pack(file, { self: true });
+				this.globalEventService.publishMainStream(user.id, 'urlUploadFinished', {
+					marker: ps.marker,
+					file: packedFile,
 				});
+			}).catch(() => {
+				// 登録済みの可能性があるので再取得しない。例外には URL が含まれる場合がある。
+				this.apiLoggerService.logger.warn('Failed to finish a drive upload from URL');
 			});
+			trackPromise(upload);
 		});
 	}
 }

@@ -58,6 +58,9 @@ import { CollapsedQueue } from '@/misc/collapsed-queue.js';
 import { CacheService } from '@/core/CacheService.js';
 import { isQuote, isRenote } from '@/misc/is-renote.js';
 import { extractUrlsForKeyWordCheck } from '@/misc/extract-urls-for-keyword-check.js';
+import Logger from '@/logger.js';
+
+const logger = new Logger('note.create');
 
 type NotificationType = 'reply' | 'renote' | 'quote' | 'mention';
 
@@ -1064,13 +1067,18 @@ export class NoteCreateService implements OnApplicationShutdown {
 
 	@bindThis
 	private incNotesCountOfUser(user: { id: MiUser['id']; }) {
-		this.usersRepository.createQueryBuilder().update()
+		const update = this.usersRepository.createQueryBuilder().update()
 			.set({
 				updatedAt: new Date(),
 				notesCount: () => '"notesCount" + 1',
 			})
 			.where('id = :id', { id: user.id })
 			.execute();
+
+		// 切断時は加算済みの可能性があるため、再試行しない。
+		trackPromise(update.catch(() => {
+			logger.warn('Failed to increment user notesCount');
+		}));
 	}
 
 	@bindThis

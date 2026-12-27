@@ -73,9 +73,23 @@ describe('SystemAccountService', () => {
 		expect(attempts.map(r => r.status === 'rejected' && r.reason === failure)).toEqual([true, true]);
 		expect(lookup).toHaveBeenCalledTimes(1);
 
-		const [actor, relay, sameActor] = await Promise.all([
+		// actor の検索が完了する前に、別の種類の relay の検索が始まることを確認する。
+		const blocked = Promise.withResolvers<MiSystemAccount | null>();
+		lookup.mockReturnValueOnce(blocked.promise);
+		const pending = Promise.all([
 			service.fetch('actor'), service.fetch('relay'), service.fetch('actor'),
 		]);
+		try {
+			await vi.waitFor(() => {
+				expect(lookup).toHaveBeenNthCalledWith(2, expect.objectContaining({ where: { type: 'actor' } }));
+				expect(lookup).toHaveBeenNthCalledWith(3, expect.objectContaining({ where: { type: 'relay' } }));
+			});
+		} finally {
+			blocked.resolve(null);
+			await pending;
+		}
+
+		const [actor, relay, sameActor] = await pending;
 		expect(actor.username).toBe('system.actor');
 		expect(relay.username).toBe('system.relay');
 		expect(sameActor.id).toBe(actor.id);

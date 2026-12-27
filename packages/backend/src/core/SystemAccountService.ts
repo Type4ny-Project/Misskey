@@ -25,6 +25,7 @@ export const SYSTEM_ACCOUNT_TYPES = ['actor', 'relay', 'proxy'] as const;
 @Injectable()
 export class SystemAccountService implements OnApplicationShutdown {
 	private cache: MemoryKVCache<MiLocalUser>;
+	private readonly pending = new Map<typeof SYSTEM_ACCOUNT_TYPES[number], Promise<MiLocalUser>>();
 
 	constructor(
 		@Inject(DI.redisForSub)
@@ -87,22 +88,34 @@ export class SystemAccountService implements OnApplicationShutdown {
 		const cached = this.cache.get(type);
 		if (cached) return cached;
 
+		// NodeInfo とメタデータなどからの初回取得が重なっても、鍵生成はプロセス内で一度だけ行う。
+		const pending = this.pending.get(type);
+		if (pending) return pending;
+
+		const request = this.fetchOrCreate(type);
+		this.pending.set(type, request);
+		try {
+			const user = await request;
+			this.cache.set(type, user);
+			return user;
+		} finally {
+			this.pending.delete(type);
+		}
+	}
+
+	@bindThis
+	private async fetchOrCreate(type: typeof SYSTEM_ACCOUNT_TYPES[number]): Promise<MiLocalUser> {
 		const systemAccount = await this.systemAccountsRepository.findOne({
 			where: { type: type },
 			relations: { user: true },
 		});
 
-		if (systemAccount) {
-			this.cache.set(type, systemAccount.user as MiLocalUser);
-			return systemAccount.user as MiLocalUser;
-		} else {
-			const created = await this.createCorrespondingUser(type, {
-				username: `system.${type}`, // NOTE: (できれば避けたいが) . が含まれるかどうかでシステムアカウントかどうかを判定している処理もあるので変えないように
-				name: this.meta.name,
-			});
-			this.cache.set(type, created);
-			return created;
-		}
+		if (systemAccount) return systemAccount.user as MiLocalUser;
+
+		return this.createCorrespondingUser(type, {
+			username: `system.${type}`, // NOTE: (できれば避けたいが) . が含まれるかどうかでシステムアカウントかどうかを判定している処理もあるので変えないように
+			name: this.meta.name,
+		});
 	}
 
 	@bindThis
@@ -125,6 +138,13 @@ export class SystemAccountService implements OnApplicationShutdown {
 
 		// Start transaction
 		await this.db.transaction(async transactionalEntityManager => {
+			// 別ワーカーが先に作成した場合は、コミット後に同じユーザーを取得する。
+			// SignupService と同じ名前でロックし、鍵の生成中は DB 接続を占有しない。
+			await transactionalEntityManager.query(
+				'SELECT pg_advisory_xact_lock(hashtext($1))',
+				[`signup:username:${extra.username.toLowerCase()}`],
+			);
+
 			const exist = await transactionalEntityManager.findOneBy(MiUser, {
 				usernameLower: extra.username.toLowerCase(),
 				host: IsNull(),

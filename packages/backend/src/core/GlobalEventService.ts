@@ -27,6 +27,8 @@ import type { Packed } from '@/misc/json-schema.js';
 import { DI } from '@/di-symbols.js';
 import type { Config } from '@/config.js';
 import { bindThis } from '@/decorators.js';
+import Logger from '@/logger.js';
+import { trackPromise } from '@/misc/promise-tracker.js';
 import { Serialized } from '@/types.js';
 import type Emitter from 'strict-event-emitter-types';
 import type { EventEmitter } from 'events';
@@ -388,6 +390,8 @@ export type StreamEventEmitter = UnionToIntersection<EventEmitterDictionary[keyo
 // provide stream channels union
 export type StreamChannels = GlobalEvents[keyof GlobalEvents]['name'];
 
+const logger = new Logger('global-event');
+
 @Injectable()
 export class GlobalEventService {
 	constructor(
@@ -405,9 +409,13 @@ export class GlobalEventService {
 			{ type: type, body: null } :
 			{ type: type, body: value };
 
-		this.redisForPub.publish(this.config.host, JSON.stringify({
+		const result = this.redisForPub.publish(this.config.host, JSON.stringify({
 			channel: channel,
 			message: message,
+		}));
+		// 既に届いている可能性があるため再送しない。例外にはコマンドの引数が含まれ得る。
+		trackPromise(result.catch(() => {
+			logger.warn('Failed to publish a Redis event');
 		}));
 	}
 

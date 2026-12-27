@@ -5,6 +5,9 @@
 
 process.env.NODE_ENV = 'test';
 
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, test, expect, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
 import {
@@ -41,6 +44,74 @@ describe('DriveService', () => {
 
 	afterAll(async () => {
 		await app.close();
+	});
+
+	test('inspects a linked image before removing the temporary file and skips object storage', async () => {
+		const image = await readFile(new URL('../resources/192.jpg', import.meta.url));
+		const dir = await mkdtemp(join(tmpdir(), 'drive-link-'));
+		const config = driveService['config'];
+		const previous = config.remoteLinkTempDir;
+		const url = 'https://example.org/192.jpg';
+		const download = vi.spyOn(driveService['downloadService'], 'downloadUrl').mockImplementation(async (_, target) => {
+			if (typeof target === 'string') throw new Error('expected a download sink');
+			await target((async function* () { yield image; })());
+			return { filename: '192.jpg' };
+		});
+		const insert = vi.spyOn(driveService['driveFilesRepository'], 'insertOne').mockImplementation(async file => file as MiDriveFile);
+		const upload = vi.spyOn(driveService['s3Service'], 'upload');
+		try {
+			config.remoteLinkTempDir = dir;
+			const result = await driveService.uploadFromUrl({ url, user: null, isLink: true });
+			expect(result).toMatchObject({
+				isLink: true, url, name: '192.jpg', type: 'image/jpeg', size: 0,
+				md5: '8c9ed0677dd2b8f9f7472c3af247e5e3', properties: { width: 192, height: 192 },
+			});
+			expect(insert).toHaveBeenCalledOnce();
+			expect(upload).not.toHaveBeenCalled();
+			expect(await readdir(dir)).toEqual([]);
+		} finally {
+			config.remoteLinkTempDir = previous;
+			upload.mockRestore();
+			insert.mockRestore();
+			download.mockRestore();
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	test.each([true, false])('uses the configured temporary directory only for remote links (isLink: %s)', async isLink => {
+		const root = await mkdtemp(join(tmpdir(), 'drive-link-'));
+		const dir = await mkdtemp(join(root, 'fast-'));
+		const config = driveService['config'];
+		const previous = config.remoteLinkTempDir;
+		const url = 'https://example.org/fixture.png';
+		const data = Buffer.from('fixture');
+		const download = vi.spyOn(driveService['downloadService'], 'downloadUrl').mockImplementation(async (_, target) => {
+			if (typeof target === 'string') await writeFile(target, data);
+			else await target((async function* () { yield data; })());
+			return { filename: 'fixture.png' };
+		});
+		const add = vi.spyOn(driveService, 'addFile').mockImplementation(async args => {
+			expect(args).toMatchObject({ name: 'fixture.png', comment: null, url, isLink, sensitive: true });
+			expect(dirname(args.path) === dir).toBe(isLink);
+			expect(await readFile(args.path)).toEqual(data);
+			throw new Error('file check failed');
+		});
+		try {
+			config.remoteLinkTempDir = dir;
+			vi.stubEnv('TMPDIR', root);
+			await expect(driveService.uploadFromUrl({
+				url, user: null, isLink, sensitive: true, comment: 'fixture.png',
+			})).rejects.toThrow('file check failed');
+			expect(download).toHaveBeenCalledTimes(1);
+			expect(add).toHaveBeenCalledTimes(1);
+			expect(await readdir(dir)).toEqual([]);
+		} finally {
+			config.remoteLinkTempDir = previous;
+			download.mockRestore();
+			add.mockRestore();
+			vi.unstubAllEnvs();
+			await rm(root, { recursive: true, force: true });
+		}
 	});
 
 	describe('Object storage', () => {

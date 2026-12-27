@@ -28,7 +28,7 @@ import { ImageProcessingService } from '@/core/ImageProcessingService.js';
 import type { IImage } from '@/core/ImageProcessingService.js';
 import { QueueService } from '@/core/QueueService.js';
 import type { MiDriveFolder } from '@/models/DriveFolder.js';
-import { createTemp } from '@/misc/create-temp.js';
+import { createDriveDownload } from '@/misc/drive-download.js';
 import DriveChart from '@/core/chart/charts/drive.js';
 import PerUserDriveChart from '@/core/chart/charts/per-user-drive.js';
 import InstanceChart from '@/core/chart/charts/instance.js';
@@ -885,12 +885,10 @@ export class DriveService {
 		requestIp = null,
 		requestHeaders = null,
 	}: UploadFromUrlArgs): Promise<MiDriveFile> {
-		// Create temp file
-		const [path, cleanup] = await createTemp();
+		const download = await createDriveDownload(isLink ? this.config.remoteLinkTempDir : undefined);
 
 		try {
-			// write content at URL to temp file
-			const { filename: name } = await this.downloadService.downloadUrl(url, path);
+			const { filename: name } = await this.downloadService.downloadUrl(url, download.target);
 
 			// If the comment is same as the name, skip comment
 			// (image.name is passed in when receiving attachment)
@@ -898,7 +896,7 @@ export class DriveService {
 				comment = null;
 			}
 
-			const driveFile = await this.addFile({ user, path, name, comment, folderId, force, isLink, url, uri, sensitive, requestIp, requestHeaders });
+			const driveFile = await this.addFile({ user, path: download.path, name, comment, folderId, force, isLink, url, uri, sensitive, requestIp, requestHeaders });
 			this.downloaderLogger.succ(`Got: ${driveFile.id}`);
 			return driveFile!;
 		} catch (err) {
@@ -908,7 +906,12 @@ export class DriveService {
 			});
 			throw err;
 		} finally {
-			cleanup();
+			try {
+				await download.cleanup();
+			} catch {
+				// 登録に成功したファイルの再配送や、元の例外の上書きを避ける。
+				this.downloaderLogger.warn('Failed to remove a temporary drive file');
+			}
 		}
 	}
 }

@@ -116,6 +116,7 @@ type Source = {
 	allowedPrivateNetworks?: string[];
 
 	maxFileSize?: number;
+	remoteLinkTempDir?: string;
 
 	clusterLimit?: number;
 	threadPoolSize?: number;
@@ -211,6 +212,7 @@ export type Config = {
 	proxyBypassHosts: string[] | undefined;
 	allowedPrivateNetworks: string[] | undefined;
 	maxFileSize: number;
+	remoteLinkTempDir?: string;
 	clusterLimit: number | undefined;
 	threadPoolSize: number;
 	id: string;
@@ -429,6 +431,7 @@ export function loadConfig(): Config {
 		proxyBypassHosts: config.proxyBypassHosts,
 		allowedPrivateNetworks: config.allowedPrivateNetworks,
 		maxFileSize: config.maxFileSize ?? 262144000,
+		remoteLinkTempDir: config.remoteLinkTempDir,
 		clusterLimit: config.clusterLimit,
 		threadPoolSize: config.threadPoolSize ?? 1,
 		outgoingAddress: config.outgoingAddress,

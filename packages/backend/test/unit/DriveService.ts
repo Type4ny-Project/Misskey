@@ -59,6 +59,7 @@ describe('DriveService', () => {
 		});
 		const insert = vi.spyOn(driveService['driveFilesRepository'], 'insertOne').mockImplementation(async file => file as MiDriveFile);
 		const upload = vi.spyOn(driveService['s3Service'], 'upload');
+		const inspect = vi.spyOn(driveService['fileInfoService'], 'getFileInfo');
 		try {
 			config.remoteLinkTempDir = dir;
 			const result = await driveService.uploadFromUrl({ url, user: null, isLink: true });
@@ -67,10 +68,12 @@ describe('DriveService', () => {
 				md5: '8c9ed0677dd2b8f9f7472c3af247e5e3', properties: { width: 192, height: 192 },
 			});
 			expect(insert).toHaveBeenCalledOnce();
+			expect(inspect.mock.calls[0][1].imageBuffer?.equals(image)).toBe(true);
 			expect(upload).not.toHaveBeenCalled();
 			expect(await readdir(dir)).toEqual([]);
 		} finally {
 			config.remoteLinkTempDir = previous;
+			inspect.mockRestore();
 			upload.mockRestore();
 			insert.mockRestore();
 			download.mockRestore();
@@ -93,6 +96,7 @@ describe('DriveService', () => {
 		const add = vi.spyOn(driveService, 'addFile').mockImplementation(async args => {
 			expect(args).toMatchObject({ name: 'fixture.png', comment: null, url, isLink, sensitive: true });
 			expect(dirname(args.path) === dir).toBe(isLink);
+			expect(args.buffered).toEqual(isLink ? data : undefined);
 			expect(await readFile(args.path)).toEqual(data);
 			throw new Error('file check failed');
 		});

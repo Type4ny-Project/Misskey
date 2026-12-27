@@ -67,6 +67,8 @@ export class FileInfoService {
 	@bindThis
 	public async getFileInfo(path: string, opts: {
 		fileName?: string | null;
+		/** libvips のキャッシュが削除済みの一時ファイルを保持しないよう、画像処理には受信済みのデータを渡す。 */
+		imageBuffer?: Buffer;
 		skipSensitiveDetection: boolean;
 		sensitiveThreshold?: number;
 		sensitiveThresholdForPorn?: number;
@@ -151,7 +153,7 @@ export class FileInfoService {
 			'image/avif',
 			'image/svg+xml',
 		].includes(type.mime)) {
-			blurhash = await this.getBlurhash(path, type.mime).catch(e => {
+			blurhash = await this.getBlurhash(opts.imageBuffer ?? path, type.mime).catch(e => {
 				warnings.push(`getBlurhash failed: ${e}`);
 				return undefined;
 			});
@@ -167,6 +169,7 @@ export class FileInfoService {
 				opts.sensitiveThreshold ?? 0.5,
 				opts.sensitiveThresholdForPorn ?? 0.75,
 				opts.enableSensitiveMediaDetectionForVideos ?? false,
+				opts.imageBuffer,
 			).then(value => {
 				[sensitive, porn] = value;
 			}, error => {
@@ -189,7 +192,7 @@ export class FileInfoService {
 	}
 
 	@bindThis
-	private async detectSensitivity(source: string, mime: string, sensitiveThreshold: number, sensitiveThresholdForPorn: number, analyzeVideo: boolean): Promise<[sensitive: boolean, porn: boolean]> {
+	private async detectSensitivity(source: string, mime: string, sensitiveThreshold: number, sensitiveThresholdForPorn: number, analyzeVideo: boolean, imageBuffer?: Buffer): Promise<[sensitive: boolean, porn: boolean]> {
 		let sensitive = false;
 		let porn = false;
 
@@ -284,7 +287,7 @@ export class FileInfoService {
 			 * 判定サービス側のデコーダは限られた画像形式しか受け付けないため、sharp で PNG に変換する
 			 * せっかくなので内部処理で使われる最大サイズの299x299に事前にリサイズする
 			 */
-			const png = await (await sharpBmp(source, mime))
+			const png = await (await sharpBmp(imageBuffer ?? source, mime))
 				.resize(299, 299, {
 					withoutEnlargement: false,
 				})
@@ -490,8 +493,8 @@ export class FileInfoService {
 	 * Calculate blurhash string of image
 	 */
 	@bindThis
-	private async getBlurhash(path: string, type: string): Promise<string> {
-		const sharp = await sharpBmp(path, type);
+	private async getBlurhash(source: string | Buffer, type: string): Promise<string> {
+		const sharp = await sharpBmp(source, type);
 		const { data: buffer, info } = await sharp
 			.raw()
 			.ensureAlpha()

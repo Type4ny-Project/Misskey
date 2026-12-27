@@ -52,6 +52,8 @@ type AddFileArgs = {
 	user: { id: MiUser['id']; host: MiUser['host'] } | null;
 	/** File path */
 	path: string;
+	/** リンク登録用の一時ファイルと同じ受信データ。 */
+	buffered?: Buffer;
 	/** Name */
 	name?: string | null;
 	/** Comment */
@@ -455,6 +457,7 @@ export class DriveService {
 		reservedId,
 		user,
 		path,
+		buffered,
 		name = null,
 		comment = null,
 		folderId = null,
@@ -480,6 +483,7 @@ export class DriveService {
 
 		const info = await this.fileInfoService.getFileInfo(path, {
 			fileName: name,
+			imageBuffer: isLink ? buffered : undefined,
 			skipSensitiveDetection: skipNsfwCheck,
 			sensitiveThreshold: // 感度が高いほどしきい値は低くすることになる
 				this.meta.sensitiveMediaDetectionSensitivity === 'veryHigh' ? 0.1 :
@@ -896,7 +900,7 @@ export class DriveService {
 				comment = null;
 			}
 
-			const driveFile = await this.addFile({ user, path: download.path, name, comment, folderId, force, isLink, url, uri, sensitive, requestIp, requestHeaders });
+			const driveFile = await this.addFile({ user, path: download.path, buffered: download.buffered, name, comment, folderId, force, isLink, url, uri, sensitive, requestIp, requestHeaders });
 			this.downloaderLogger.succ(`Got: ${driveFile.id}`);
 			return driveFile!;
 		} catch (err) {

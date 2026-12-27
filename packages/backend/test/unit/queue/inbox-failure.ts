@@ -5,6 +5,7 @@
 
 import { UnrecoverableError } from 'bullmq';
 import { describe, expect, test, vi } from 'vitest';
+import { JsonLdForbiddenDirectiveError } from '@/core/activitypub/JsonLdService.js';
 import { envOption } from '@/env.js';
 import Logger from '@/logger.js';
 import type { LogBackend } from '@/logging/LogBackend.js';
@@ -28,6 +29,11 @@ describe('inbox failures', () => {
 		[new UnrecoverableError(`skip: http-signature verification failed ${uri}`), { reason: 'http_signature' }],
 		[new UnrecoverableError(`skip: LD-Signature user(${uri})`), { reason: 'ld_signature' }],
 		[new UnrecoverableError(`skip: failed to compact activity: ${uri}`), { reason: 'jsonld' }],
+		[new UnrecoverableError('skip: encountered a JSON-LD error while verifying signature: private'), { reason: 'jsonld' }],
+		[new UnrecoverableError(`skip: ${new JsonLdForbiddenDirectiveError('@graph')}`), { reason: 'jsonld' }],
+		[new UnrecoverableError(`skip: ${new JsonLdForbiddenDirectiveError('@included')}`), { reason: 'jsonld' }],
+		[new UnrecoverableError(`skip: ${new JsonLdForbiddenDirectiveError('@reverse')}`), { reason: 'jsonld' }],
+		[new UnrecoverableError(`skip: ${new JsonLdForbiddenDirectiveError('@graph')} private`), { reason: 'unrecoverable' }],
 		[new UnrecoverableError(`Blocked request: ${uri}`), { reason: 'blocked' }],
 		[new UnrecoverableError(uri), { reason: 'unrecoverable' }],
 		[Object.assign(new Error(uri), { name: 'QueryFailedError', code: '23505' }), { reason: 'database', code: '23505' }],

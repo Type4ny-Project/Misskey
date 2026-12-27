@@ -31,7 +31,11 @@ export function describeInboxFailure(error: Error): { reason: string; status?: n
 		if (message.startsWith('skip: failed to resolve user ')) return { reason: 'actor' };
 		if (message.startsWith('skip: http-signature')) return { reason: 'http_signature' };
 		if (message.startsWith('skip: LD-Signature') || message.startsWith('skip: unsupported LD-signature')) return { reason: 'ld_signature' };
-		if (message.startsWith('skip: encountered a JSON-LD') || message.startsWith('skip: failed to compact')) return { reason: 'jsonld' };
+		if (
+			message.startsWith('skip: encountered a JSON-LD') ||
+			message.startsWith('skip: failed to compact') ||
+			(message.startsWith('skip: ') && message.endsWith(' is forbidden by Misskey in ActivityPub documents'))
+		) return { reason: 'jsonld' };
 		if (message.startsWith('Blocked request:')) return { reason: 'blocked' };
 		return { reason: 'unrecoverable' };
 	}

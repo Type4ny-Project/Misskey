@@ -42,7 +42,7 @@ function renderPrivacy() {
 	const passthrough = { template: '<div><slot/></div>' };
 	return render(Privacy, { global: { stubs: {
 		SearchMarker: passthrough, SearchLabel: passthrough, SearchText: passthrough,
-		MkFeatureBanner: passthrough, MkDisableSection: passthrough,
+		MkFeatureBanner: passthrough, MkDisableSection: passthrough, MkFolder: passthrough,
 	} } });
 }
 

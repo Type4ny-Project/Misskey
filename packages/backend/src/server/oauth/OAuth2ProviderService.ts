@@ -25,7 +25,7 @@ import { HttpRequestService } from '@/core/HttpRequestService.js';
 import type { Config } from '@/config.js';
 import { DI } from '@/di-symbols.js';
 import { bindThis } from '@/decorators.js';
-import type { AccessTokensRepository, UsersRepository } from '@/models/_.js';
+import type { AccessTokensRepository, MiAccessToken, UsersRepository } from '@/models/_.js';
 import { IdService } from '@/core/IdService.js';
 import { CacheService } from '@/core/CacheService.js';
 import { CallsMediaRevocationService } from '@/core/calls/CallsMediaRevocationService.js';
@@ -36,6 +36,9 @@ import { LoggerService } from '@/core/LoggerService.js';
 import Logger from '@/logger.js';
 import { StatusError } from '@/misc/status-error.js';
 import { hasClass, parseUntrustedHtml, UNTRUSTED_HTML_MAX_LENGTH } from '@/misc/parse-untrusted-html.js';
+import { truncate } from '@/misc/truncate.js';
+import { getIpHash } from '@/misc/get-ip-hash.js';
+import { RateLimiterService } from '@/server/api/RateLimiterService.js';
 import { HtmlTemplateService } from '@/server/web/HtmlTemplateService.js';
 import { OAuthPage } from '@/server/web/views/oauth.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -99,12 +102,18 @@ function validateClientId(raw: string): URL {
 	return url;
 }
 
+const CLIENT_NAME_MAX_LENGTH = 256;
+const CLIENT_LOGO_URL_MAX_LENGTH = 2048;
+const AUTHORIZATION_TRANSACTION_CACHE_LIMIT = 10000;
+
 interface ClientInformation {
 	id: string;
 	redirectUris: string[];
 	name: string;
 	logo: string | null;
 }
+
+type AuthorizationClient = Omit<ClientInformation, 'redirectUris'>;
 
 interface OAuthRequestParameters {
 	[key: string]: string | string[] | undefined;
@@ -130,7 +139,7 @@ interface AuthorizationRequestSeed {
 }
 
 interface AuthorizationTransaction {
-	client: ClientInformation;
+	client: AuthorizationClient;
 	request: AuthorizationRequest;
 }
 
@@ -259,8 +268,8 @@ async function discoverClientInformation(logger: Logger, httpRequestService: Htt
 		return {
 			id,
 			redirectUris: redirectUris.map(uri => new URL(uri, res.url).toString()),
-			name: typeof name === 'string' ? name : id,
-			logo,
+			name: truncate(typeof name === 'string' ? name : id, CLIENT_NAME_MAX_LENGTH),
+			logo: logo != null && logo.length <= CLIENT_LOGO_URL_MAX_LENGTH ? logo : null,
 		};
 	} catch (err) {
 		logger.error('Error while fetching client information', { err });
@@ -343,6 +352,14 @@ function createForbiddenAccessDenied(description: string): OAuthProviderError {
 	return error;
 }
 
+function createTooManyRequestsError(): OAuthProviderError {
+	const error = new OAuthProviderError('temporarily_unavailable', 'Too many requests. Try again later.');
+	error.allow_redirect = false;
+	error.status = 429;
+	error.statusCode = 429;
+	return error;
+}
+
 function normalizeOAuthProviderError(error: unknown): OAuthProviderError {
 	if (error instanceof OAuthProviderError) {
 		return error;
@@ -420,9 +437,10 @@ export class OAuth2ProviderService implements OnApplicationShutdown {
 		private callsMediaRevocationService: CallsMediaRevocationService,
 		private htmlTemplateService: HtmlTemplateService,
 		private globalEventService: GlobalEventService,
+		private rateLimiterService: RateLimiterService,
 		loggerService: LoggerService,
 	) {
-		this.#authorizationTransactionCache = new MemoryKVCache<AuthorizationTransaction>(1000 * 60 * 5);
+		this.#authorizationTransactionCache = new MemoryKVCache<AuthorizationTransaction>(1000 * 60 * 5, AUTHORIZATION_TRANSACTION_CACHE_LIMIT);
 		this.#grantCodeCache = new MemoryKVCache<AuthorizationCodeGrant>(1000 * 60 * 5);
 		this.#logger = loggerService.getLogger('oauth');
 	}
@@ -508,8 +526,12 @@ export class OAuth2ProviderService implements OnApplicationShutdown {
 	async #findUserByLoginToken(loginToken: string): Promise<MiLocalUser> {
 		const user = await this.cacheService.localUserByNativeTokenCache.fetch(loginToken,
 			() => this.usersRepository.findOneBy({ token: loginToken }) as Promise<MiLocalUser | null>);
-		if (!user) {
+		if (!user || user.isDeleted) {
 			throw new InvalidRequestError('No such user');
+		}
+
+		if (user.isSuspended) {
+			throw createForbiddenAccessDenied('User is suspended');
 		}
 
 		return user;
@@ -520,12 +542,25 @@ export class OAuth2ProviderService implements OnApplicationShutdown {
 		this.globalEventService.publishInternalEvent('accessTokensRevoked', { userId });
 	}
 
+	async #isUserAvailable(userId: MiLocalUser['id']): Promise<boolean> {
+		const user = await this.cacheService.localUserByIdCache.fetch(userId,
+			() => this.usersRepository.findOneBy({ id: userId }) as Promise<MiLocalUser>);
+		return user != null && !user.isDeleted && !user.isSuspended;
+	}
+
 	async #revokeGrantCode(granted: AuthorizationCodeGrant, code: string): Promise<void> {
 		this.#logger.info(`Detected multiple code use from ${granted.clientId} for user ${granted.userId}. Revoking the code.`);
 		this.#grantCodeCache.delete(code);
 		granted.revoked = true;
 		if (granted.grantedToken) {
-			await this.accessTokensRepository.delete({ token: granted.grantedToken });
+			const result = await this.accessTokensRepository.createQueryBuilder()
+				.delete()
+				.where('token = :token', { token: granted.grantedToken })
+				.returning(['id', 'userId'])
+				.execute();
+			for (const token of result.raw as Pick<MiAccessToken, 'id' | 'userId'>[]) {
+				this.globalEventService.publishInternalEvent('accessTokenRevoked', { id: token.id, userId: token.userId });
+			}
 			this.#invalidateAccessTokenCache(granted.userId);
 			await this.callsMediaRevocationService.revokeUser(granted.userId, 'logout');
 		}
@@ -563,6 +598,13 @@ export class OAuth2ProviderService implements OnApplicationShutdown {
 			let state: string | undefined;
 
 			try {
+				if (this.config.enableIpRateLimit) {
+					const rateLimit = await this.rateLimiterService.limit({ key: 'oauth-authorize', duration: 1000 * 60 * 10, max: 30 }, getIpHash(request.ip));
+					if (rateLimit != null) {
+						throw createTooManyRequestsError();
+					}
+				}
+
 				const seed = await this.#resolveAuthorizationRequest(request.query as OAuthRequestParameters);
 				const { clientInfo } = seed;
 				validatedRedirectUri = seed.redirectUri;
@@ -571,7 +613,11 @@ export class OAuth2ProviderService implements OnApplicationShutdown {
 
 				const transactionId = secureRndstr(128);
 				this.#authorizationTransactionCache.set(transactionId, {
-					client: clientInfo,
+					client: {
+						id: clientInfo.id,
+						name: clientInfo.name,
+						logo: clientInfo.logo,
+					},
 					request: authorizationRequest,
 				});
 
@@ -719,6 +765,10 @@ export class OAuth2ProviderService implements OnApplicationShutdown {
 
 				const challengeResult = await verifyChallenge(codeVerifier, granted.codeChallenge);
 				if (!challengeResult) {
+					throw new InvalidGrantError('grant request is invalid');
+				}
+
+				if (!(await this.#isUserAvailable(granted.userId))) {
 					throw new InvalidGrantError('grant request is invalid');
 				}
 

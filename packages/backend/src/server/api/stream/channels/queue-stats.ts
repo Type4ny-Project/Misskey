@@ -21,6 +21,9 @@ export class QueueStatsChannel extends Channel {
 	public static requireModerator = true;
 	public static kind = 'read:admin:queue';
 
+	// 応答待ちの requestLog のリスナー。応答が届く前に切断されたら dispose で解除する
+	private readonly pendingLogListeners = new Map<string, (statsLog: JsonValue) => void>();
+
 	constructor(
 		@Inject(REQUEST)
 		request: ChannelRequest,
@@ -47,9 +50,7 @@ export class QueueStatsChannel extends Channel {
 				if (!isJsonObject(body)) return;
 				if (typeof body.id !== 'string') return;
 				if (typeof body.length !== 'number') return;
-				ev.once(`queueStatsLog:${body.id}`, statsLog => {
-					this.send('statsLog', statsLog);
-				});
+				this.waitForLog(`queueStatsLog:${body.id}`);
 				ev.emit('requestQueueStatsLog', {
 					id: body.id,
 					length: body.length,
@@ -58,8 +59,23 @@ export class QueueStatsChannel extends Channel {
 		}
 	}
 
+	private waitForLog(event: string) {
+		if (this.pendingLogListeners.has(event)) return;
+
+		const listener = (statsLog: JsonValue) => {
+			this.pendingLogListeners.delete(event);
+			this.send('statsLog', statsLog);
+		};
+		this.pendingLogListeners.set(event, listener);
+		ev.once(event, listener);
+	}
+
 	@bindThis
 	public dispose() {
 		ev.removeListener('queueStats', this.onStats);
+		for (const [event, listener] of this.pendingLogListeners) {
+			ev.removeListener(event, listener);
+		}
+		this.pendingLogListeners.clear();
 	}
 }

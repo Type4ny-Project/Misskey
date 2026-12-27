@@ -33,13 +33,14 @@ export class ServerStatsService implements OnApplicationShutdown {
 	 */
 	@bindThis
 	public async start(): Promise<void> {
-		if (!this.meta.enableServerMachineStats) return;
-
 		const log = [] as any[];
 
 		ev.on('requestServerStatsLog', x => {
 			ev.emit(`serverStatsLog:${x.id}`, log.slice(0, x.length));
 		});
+
+		// 無効時も、履歴の要求には空の配列を返す
+		if (!this.meta.enableServerMachineStats) return;
 
 		const tick = async () => {
 			const cpu = await cpuUsage();

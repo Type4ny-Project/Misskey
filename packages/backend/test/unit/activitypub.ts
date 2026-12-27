@@ -11,10 +11,11 @@ import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { describe, beforeAll, beforeEach, test, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
+import type { Repository } from 'typeorm';
 
 import { MockResolver } from '../misc/mock-resolver.js';
 import type { IActor, IApDocument, ICollection, IObject, IPost } from '@/core/activitypub/type.js';
-import type { MiRemoteUser } from '@/models/User.js';
+import type { MiRemoteUser, MiUser } from '@/models/User.js';
 import type { MiDriveFile } from '@/models/DriveFile.js';
 import { ApImageService } from '@/core/activitypub/models/ApImageService.js';
 import { ApNoteService } from '@/core/activitypub/models/ApNoteService.js';
@@ -110,6 +111,7 @@ describe('ActivityPub', () => {
 	let personService: ApPersonService;
 	let rendererService: ApRendererService;
 	let jsonLdService: JsonLdService;
+	let usersRepository: Repository<MiUser>;
 	let resolver: MockResolver;
 
 	const metaInitial = {
@@ -169,6 +171,7 @@ describe('ActivityPub', () => {
 		rendererService = app.get<ApRendererService>(ApRendererService);
 		imageService = app.get<ApImageService>(ApImageService);
 		jsonLdService = app.get<JsonLdService>(JsonLdService);
+		usersRepository = app.get(DI.usersRepository);
 		resolver = new MockResolver(await app.resolve<LoggerService>(LoggerService));
 
 		// Prevent ApPersonService from fetching instance, as it causes Jest import-after-test error
@@ -429,6 +432,54 @@ describe('ActivityPub', () => {
 			const user = await personService.createPerson(actor.id, resolver);
 
 			assert.strictEqual(user.name, null);
+		});
+	});
+
+	describe('Remote actor updates', () => {
+		test('explicit null discoverable does not opt a new actor into discovery; omission keeps the default', async () => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, { ...actor, discoverable: null });
+			const user = await personService.createPerson(actor.id, resolver);
+			assert.strictEqual((await usersRepository.findOneByOrFail({ id: user.id })).isExplorable, false);
+			const other = await createRandomRemoteUser(resolver, personService);
+			assert.strictEqual((await usersRepository.findOneByOrFail({ id: other.id })).isExplorable, true);
+		});
+
+		test.each([true, false])('keeps discoverable=%s on null or omission and accepts an explicit change', async discoverable => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, { ...actor, discoverable });
+			const user = await personService.createPerson(actor.id, resolver);
+			const check = async (expected: boolean) => {
+				assert.strictEqual((await usersRepository.findOneByOrFail({ id: user.id })).isExplorable, expected);
+				assert.strictEqual((await personService.fetchPerson(actor.id))?.isExplorable, expected);
+			};
+			await check(discoverable);
+			for (const value of [null, undefined, !discoverable]) {
+				resolver.register(actor.id, { ...actor, discoverable: value });
+				await personService.updatePerson(actor.id, resolver);
+				await check(value ?? discoverable);
+			}
+		});
+
+		test.each(['deleted', 'removed'])('does not fetch media for a %s actor left in the URI cache', async state => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+			const user = await personService.createPerson(actor.id, resolver);
+			if (state === 'removed') {
+				await usersRepository.delete({ id: user.id });
+			} else {
+				await usersRepository.update({ id: user.id }, { isDeleted: true });
+			}
+			assert.strictEqual((await personService.fetchPerson(actor.id))?.isDeleted, false);
+			const icon = { type: 'Image', url: `${host}/actor.png` };
+			resolver.register(actor.id, { ...actor, icon, image: icon });
+			const resolve = vi.spyOn(imageService, 'resolveImage').mockResolvedValue(null);
+			try {
+				await personService.updatePerson(actor.id, resolver);
+				assert.strictEqual(resolve.mock.calls.length, 0);
+			} finally {
+				resolve.mockRestore();
+			}
 		});
 	});
 
@@ -746,6 +797,27 @@ describe('ActivityPub', () => {
 				sensitiveImageObject,
 			);
 			assert.ok(sensitiveDriveFile && sensitiveDriveFile.isLink);
+		});
+
+		test.each([
+			['🇯🇵'.repeat(257), '🇯🇵'.repeat(256)],
+			['e\u0301'.repeat(257), 'e\u0301'.repeat(256)],
+			['a'.repeat(511) + '🦊b', 'a'.repeat(511) + '🦊'],
+			['🦊'.repeat(512), '🦊'.repeat(512)],
+		])('stores remote alt text within the database code point limit (case %#)', async (name, expected) => {
+			updateMeta({ ...metaInitial, cacheRemoteFiles: false });
+			try {
+				const owner = await createRandomRemoteUser(resolver, personService);
+				const file = await imageService.createImage(owner, {
+					type: 'Document',
+					url: `${host}/alt.png`,
+					name,
+				});
+				assert.ok(file?.isLink);
+				assert.strictEqual(file.comment, expected);
+			} finally {
+				updateMeta(metaInitial);
+			}
 		});
 
 		test('Link is not an attachment files', async () => {

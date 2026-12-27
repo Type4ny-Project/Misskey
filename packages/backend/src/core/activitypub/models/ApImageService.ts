@@ -8,7 +8,7 @@ import { DI } from '@/di-symbols.js';
 import type { DriveFilesRepository, MiMeta } from '@/models/_.js';
 import type { MiRemoteUser } from '@/models/User.js';
 import type { MiDriveFile } from '@/models/DriveFile.js';
-import { truncate } from '@/misc/truncate.js';
+import { sliceCodePoints } from '@/misc/slice-code-points.js';
 import { DB_MAX_IMAGE_COMMENT_LENGTH } from '@/const.js';
 import { DriveService } from '@/core/DriveService.js';
 import type Logger from '@/logger.js';
@@ -75,7 +75,8 @@ export class ApImageService {
 			uri: image.url,
 			sensitive: image.sensitive,
 			isLink: !shouldBeCached,
-			comment: truncate(image.name ?? undefined, DB_MAX_IMAGE_COMMENT_LENGTH),
+			// 結合文字や国旗なども PostgreSQL の varchar と同じコードポイント単位で数える。
+			comment: typeof image.name === 'string' ? sliceCodePoints(image.name, DB_MAX_IMAGE_COMMENT_LENGTH) : undefined,
 		});
 		if (!file.isLink || file.url === image.url) return file;
 

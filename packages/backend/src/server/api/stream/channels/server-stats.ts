@@ -48,6 +48,8 @@ export class ServerStatsChannel extends Channel {
 		switch (type) {
 			case 'requestLog':
 				if (!isJsonObject(body)) return;
+				if (typeof body.id !== 'string') return;
+				if (typeof body.length !== 'number') return;
 				this.waitForLog(`serverStatsLog:${body.id}`);
 				ev.emit('requestServerStatsLog', {
 					id: body.id,

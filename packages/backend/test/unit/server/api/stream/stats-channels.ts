@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 import Xev from 'xev';
 import { ServerStatsService } from '@/daemons/ServerStatsService.js';
@@ -16,6 +16,7 @@ const ev = new Xev();
 
 afterEach(() => {
 	ev.removeAllListeners();
+	vi.restoreAllMocks();
 });
 
 describe.each([
@@ -45,17 +46,38 @@ describe.each([
 	});
 
 	test('応答が届く前に切断したら待ち受けを解除する', async () => {
+		const once = vi.spyOn(Xev.prototype, 'once');
 		const { connection, channel } = connect();
 		await channel.init({});
 		channel.onMessage('requestLog', { id: 'b', length: 50 });
 		channel.onMessage('requestLog', { id: 'c', length: 50 });
+		const channelEv = once.mock.contexts[0] as Xev;
+		const listenerCounts = () => [name, `${name}Log:b`, `${name}Log:c`].map(event => channelEv.listenerCount(event));
+		expect(listenerCounts()).toEqual([1, 1, 1]);
+
 		channel.dispose();
+		expect(listenerCounts()).toEqual([0, 0, 0]);
 
 		ev.emit(`${name}Log:b`, []);
 		ev.emit(`${name}Log:c`, []);
 		ev.emit(name, {});
 
 		expect(connection.sendMessageToWs).not.toHaveBeenCalled();
+	});
+
+	test.each([
+		{ id: 1, length: 50 },
+		{ id: 'e' },
+		{ id: 'e', length: {} },
+	])('不正な履歴の要求を無視する: %j', body => {
+		const { channel } = connect();
+		const requests: unknown[] = [];
+		ev.on(request, x => requests.push(x));
+
+		channel.onMessage('requestLog', body);
+
+		expect(requests).toEqual([]);
+		channel.dispose();
 	});
 });
 

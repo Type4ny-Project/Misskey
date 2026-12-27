@@ -87,7 +87,9 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			await this.accessTokensRepository.delete({ id: target.id });
 			// 認証側のキャッシュを、このプロセスでは今すぐ、ほかのプロセスにはイベントで消す
 			this.cacheService.invalidateAccessTokensOfUser(me.id);
+			// 旧版も受け取るキャッシュ用の通知と、対象の接続だけを閉じる通知をそれぞれ送る。
 			this.globalEventService.publishInternalEvent('accessTokensRevoked', { userId: me.id });
+			this.globalEventService.publishInternalEvent('accessTokenRevoked', { id: target.id, userId: target.userId });
 			await this.callsMediaRevocationService.revokeUser(me.id, 'logout');
 		});
 	}

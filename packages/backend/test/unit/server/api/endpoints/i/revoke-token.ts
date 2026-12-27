@@ -29,6 +29,7 @@ test.each([{ tokenId: token.id }, { token: 'access-token' }])('revokes its own t
 	expect(calls.revokeUser).toHaveBeenCalledWith(user.id, 'logout');
 	expect(cache.invalidateAccessTokensOfUser).toHaveBeenCalledWith(user.id);
 	expect(events.publishInternalEvent).toHaveBeenCalledWith('accessTokensRevoked', { userId: user.id });
+	expect(events.publishInternalEvent).toHaveBeenCalledWith('accessTokenRevoked', { id: token.id, userId: user.id });
 });
 
 test('requires an authenticated user', async () => {

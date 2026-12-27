@@ -381,7 +381,8 @@ export class ApPersonService implements OnModuleInit {
 					movedToUri: person.movedTo,
 					movedAt: person.movedTo ? new Date() : null,
 					alsoKnownAs: toArray(person.alsoKnownAs),
-					isExplorable: person.discoverable,
+					// 省略なら従来の初期値。明示的な null で探索に掲載しない。
+					isExplorable: person.discoverable === null ? false : person.discoverable,
 					username: person.preferredUsername,
 					usernameLower: person.preferredUsername?.toLowerCase(),
 					host,
@@ -501,8 +502,9 @@ export class ApPersonService implements OnModuleInit {
 		if (this.utilityService.isUriLocal(uri)) return;
 
 		//#region このサーバーに既に登録されているか
-		const exist = await this.fetchPerson(uri) as MiRemoteUser | null;
-		if (exist === null) return;
+		// プロフィール画像の取得・保存より前に、キャッシュに残った削除済みユーザーを除く。
+		const exist = await this.usersRepository.findOneBy({ uri, isDeleted: false });
+		if (exist == null || !this.userEntityService.isRemoteUser(exist)) return;
 		//#endregion
 
 		// eslint-disable-next-line no-param-reassign
@@ -579,9 +581,10 @@ export class ApPersonService implements OnModuleInit {
 			followRequestsOnlyFromFollowing: person._misskey_followRequestsOnlyFromFollowing === true,
 			movedToUri: person.movedTo ?? null,
 			alsoKnownAs: person.alsoKnownAs ? toArray(person.alsoKnownAs) : null,
-			isExplorable: person.discoverable,
+			// null・省略なら DB と更新後のキャッシュの両方で今の設定を保つ。
+			...(person.discoverable == null ? {} : { isExplorable: person.discoverable }),
 			...(await this.resolveAvatarAndBanner(exist, person.icon, person.image).catch(() => ({}))),
-		} as Partial<MiRemoteUser> & Pick<MiRemoteUser, 'isBot' | 'isCat' | 'isLocked' | 'followRequestsOnlyFromFollowing' | 'movedToUri' | 'alsoKnownAs' | 'isExplorable'>;
+		} as Partial<MiRemoteUser> & Pick<MiRemoteUser, 'isBot' | 'isCat' | 'isLocked' | 'followRequestsOnlyFromFollowing' | 'movedToUri' | 'alsoKnownAs'>;
 
 		const moving = ((): boolean => {
 			// 移行先がない→ある

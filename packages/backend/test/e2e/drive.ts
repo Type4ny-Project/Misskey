@@ -6,8 +6,11 @@
 process.env.NODE_ENV = 'test';
 
 import * as assert from 'assert';
+import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import Fastify from 'fastify';
 import { describe, beforeAll, test } from 'vitest';
-import { api, castAsError, makeStreamCatcher, post, signup, uploadFile } from '../utils.js';
+import { api, castAsError, post, signup, uploadFile, waitFire } from '../utils.js';
 import type * as misskey from 'misskey-js';
 
 describe('Drive', () => {
@@ -20,30 +23,36 @@ describe('Drive', () => {
 	}, 1000 * 60 * 2);
 
 	test('ファイルURLからアップロードできる', async () => {
-		// utils.js uploadUrl の処理だがAPIレスポンスも見るためここで同様の処理を書いている
+		const image = await readFile(new URL('../resources/192.jpg', import.meta.url));
+		const server = Fastify();
+		server.get('/192.jpg', async (_, reply) => reply.type('image/jpeg').send(image));
 
-		const marker = Math.random().toString();
+		try {
+			const origin = await server.listen({ host: '127.0.0.1', port: 0 });
+			const marker = randomUUID();
+			let file: misskey.entities.DriveFile | undefined;
+			// 購読の確立後に API を呼び、すぐに完了するダウンロードの通知も受け取る。
+			const fired = await waitFire(alice, 'main', async () => {
+				const res = await api('drive/files/upload-from-url', {
+					url: `${origin}/192.jpg`,
+					marker,
+					force: true,
+				}, alice);
+				assert.strictEqual(res.status, 204);
+			}, msg => {
+				if (msg.type !== 'urlUploadFinished' || msg.body.marker !== marker) return false;
+				file = msg.body.file;
+				return true;
+			}, undefined, 10_000);
 
-		const url = 'https://raw.githubusercontent.com/misskey-dev/misskey/develop/packages/backend/test/resources/192.jpg';
-
-		const catcher = makeStreamCatcher(
-			alice,
-			'main',
-			(msg) => msg.type === 'urlUploadFinished' && msg.body.marker === marker,
-			(msg) => msg.body.file,
-			10 * 1000);
-
-		const res = await api('drive/files/upload-from-url', {
-			url,
-			marker,
-			force: true,
-		}, alice);
-
-		const file = await catcher;
-
-		assert.strictEqual(res.status, 204);
-		assert.strictEqual(file.name, '192.jpg');
-		assert.strictEqual(file.type, 'image/jpeg');
+			assert.ok(fired, 'Timed out waiting for urlUploadFinished');
+			assert.ok(file?.id);
+			assert.strictEqual(file.name, '192.jpg');
+			assert.strictEqual(file.type, 'image/jpeg');
+			assert.strictEqual(file.size, image.length);
+		} finally {
+			await server.close();
+		}
 	});
 
 	test('ローカルからアップロードできる', async () => {

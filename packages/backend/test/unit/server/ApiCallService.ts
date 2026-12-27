@@ -14,6 +14,7 @@ import { TimelineReadError } from '@/core/FanoutTimelineService.js';
 import SendPoints, { meta as sendPointsMeta, paramDef as sendPointsParams } from '@/server/api/endpoints/point/send.js';
 import { ApiCallService } from '@/server/api/ApiCallService.js';
 import { AuthenticationError } from '@/server/api/AuthenticateService.js';
+import { allSettled } from '@/misc/promise-tracker.js';
 import * as temp from '@/misc/create-temp.js';
 import Logger from '@/logger.js';
 import { envOption } from '@/env.js';
@@ -302,6 +303,8 @@ describe('Point transfer role policy', () => {
 
 describe('ApiCallService IP logging', () => {
 	const values = vi.fn();
+	const execute = vi.fn<() => Promise<void>>();
+	const warn = vi.fn();
 	let service: ApiCallService;
 	let histories: Map<string, Set<string>>;
 
@@ -315,6 +318,8 @@ describe('ApiCallService IP logging', () => {
 
 	beforeEach(() => {
 		values.mockReset();
+		execute.mockReset().mockResolvedValue(undefined);
+		warn.mockReset();
 		histories = new Map();
 		const queryBuilder = {
 			insert: () => queryBuilder,
@@ -323,13 +328,36 @@ describe('ApiCallService IP logging', () => {
 				return queryBuilder;
 			},
 			orIgnore: () => queryBuilder,
-			execute: () => Promise.resolve(),
+			execute,
 		};
 		service = Object.assign(Object.create(ApiCallService.prototype) as ApiCallService, {
 			meta: { enableIpLogging: true },
+			logger: { warn },
 			userIpHistories: histories,
 			userIpsRepository: { createQueryBuilder: () => queryBuilder },
 		});
+	});
+
+	test.each([undefined, null, ''])('skips missing IP %s without reserving a history entry', ip => {
+		logIp('alice', ip as string);
+		expect(histories.size).toBe(0);
+		expect(execute).not.toHaveBeenCalled();
+	});
+
+	test.each(['throw', 'reject'])('handles a database %s without recording request details in the warning', async mode => {
+		const failure = new Error('private request detail');
+		if (mode === 'throw') {
+			execute.mockImplementationOnce(() => { throw failure; });
+		} else {
+			execute.mockRejectedValueOnce(failure);
+		}
+		logIp('alice', '192.0.2.1');
+		await allSettled();
+		expect(warn.mock.calls).toEqual([['Failed to record API client IP']]);
+		logIp('alice', '192.0.2.1');
+		logIp('alice', '2001:db8::1');
+		await allSettled();
+		expect(insertedIps()).toEqual(['alice/192.0.2.1', 'alice/2001:db8::1']);
 	});
 
 	test('records each IP of a user only once while it is remembered', () => {

@@ -14,6 +14,7 @@ import type { MiAccessToken } from '@/models/AccessToken.js';
 import type Logger from '@/logger.js';
 import type { MiMeta, UserIpsRepository } from '@/models/_.js';
 import { createTemp } from '@/misc/create-temp.js';
+import { trackPromise } from '@/misc/promise-tracker.js';
 import { bindThis } from '@/decorators.js';
 import { RoleService } from '@/core/RoleService.js';
 import { TimelineReadError } from '@/core/FanoutTimelineService.js';
@@ -428,6 +429,7 @@ export class ApiCallService implements OnApplicationShutdown {
 	private logIp(request: FastifyRequest, user: MiLocalUser) {
 		if (!this.meta.enableIpLogging) return;
 		const ip = request.ip;
+		if (!ip) return;
 		let ips = this.userIpHistories.get(user.id);
 		if (ips?.has(ip)) return;
 
@@ -446,13 +448,19 @@ export class ApiCallService implements OnApplicationShutdown {
 		}
 		ips.add(ip);
 
+		// 記録失敗時も同じアドレスからの全リクエストで INSERT を繰り返さない。
+		trackPromise(this.recordIp(user.id, ip));
+	}
+
+	private async recordIp(userId: MiUser['id'], ip: string): Promise<void> {
 		try {
-			this.userIpsRepository.createQueryBuilder().insert().values({
+			await this.userIpsRepository.createQueryBuilder().insert().values({
 				createdAt: new Date(),
-				userId: user.id,
-				ip: ip,
+				userId,
+				ip,
 			}).orIgnore(true).execute();
 		} catch {
+			this.logger.warn('Failed to record API client IP');
 		}
 	}
 

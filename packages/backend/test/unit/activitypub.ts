@@ -31,7 +31,7 @@ import { GlobalModule } from '@/GlobalModule.js';
 import { CoreModule } from '@/core/CoreModule.js';
 import { FederatedInstanceService } from '@/core/FederatedInstanceService.js';
 import { LoggerService } from '@/core/LoggerService.js';
-import { MiMeta, MiNote, UserProfilesRepository, type InstancesRepository } from '@/models/_.js';
+import { MiMeta, MiNote, UserProfilesRepository, type InstancesRepository, type UserNotePiningsRepository } from '@/models/_.js';
 import { DI } from '@/di-symbols.js';
 import { secureRndstr } from '@/misc/secure-rndstr.js';
 import { DownloadService } from '@/core/DownloadService.js';
@@ -99,6 +99,7 @@ async function createRandomRemoteUser(
 
 describe('ActivityPub', () => {
 	let userProfilesRepository: UserProfilesRepository;
+	let userNotePiningsRepository: UserNotePiningsRepository;
 	let imageService: ApImageService;
 	let noteService: ApNoteService;
 	let resolverService: ApResolverService;
@@ -157,6 +158,7 @@ describe('ActivityPub', () => {
 		app.enableShutdownHooks();
 
 		userProfilesRepository = app.get(DI.userProfilesRepository);
+		userNotePiningsRepository = app.get(DI.userNotePiningsRepository);
 
 		noteService = app.get<ApNoteService>(ApNoteService);
 		resolverService = app.get(ApResolverService);
@@ -568,6 +570,65 @@ describe('ActivityPub', () => {
 	});
 
 	describe('Featured', () => {
+		async function pinnedIds(userId: string): Promise<string[]> {
+			const pins = await userNotePiningsRepository.find({ where: { userId }, order: { id: 'DESC' } });
+			return pins.map(pin => pin.noteId);
+		}
+
+		test('keeps the first occurrence of each resolved note in the first five slots and clears empty collections', async () => {
+			const actor = createRandomActor();
+			actor.featured = `${actor.id}/collections/featured`;
+			const featured = createRandomFeaturedCollection(actor, 4);
+			const items = featured.items as NonTransientIPost[];
+			resolver.register(actor.id, actor);
+			resolver.register(actor.featured, featured);
+			const user = await personService.createPerson(actor.id, resolver);
+			const [a, b, c, d] = await pinnedIds(user.id);
+			assert.ok(a && b && c && d);
+
+			resolver.register(actor.featured, {
+				...featured,
+				items: [items[2], items[0], items[2], items[1], items[0], items[3]],
+				totalItems: 6,
+			});
+			await personService.updateFeatured(user.id, resolver);
+			assert.deepStrictEqual(await pinnedIds(user.id), [c, a, b]);
+
+			resolver.register(actor.featured, createRandomFeaturedCollection(actor, 0));
+			await personService.updateFeatured(user.id, resolver);
+			assert.deepStrictEqual(await pinnedIds(user.id), []);
+		});
+
+		test('rejects a failed insert and rolls back the previous pins', async () => {
+			const actor = createRandomActor();
+			actor.featured = `${actor.id}/collections/featured`;
+			resolver.register(actor.id, actor);
+			resolver.register(actor.featured, createRandomFeaturedCollection(actor, 2));
+			const user = await personService.createPerson(actor.id, resolver);
+			const before = await pinnedIds(user.id);
+			assert.strictEqual(before.length, 2);
+			// 解決したノートが固定の保存前に削除された場合と同じ外部キーエラーを起こす。
+			const resolve = vi.spyOn(noteService, 'resolveNote').mockResolvedValueOnce({ id: genAidx(Date.now()) } as MiNote);
+			try {
+				await assert.rejects(personService.updateFeatured(user.id, resolver), { code: '23503' });
+				assert.deepStrictEqual(await pinnedIds(user.id), before);
+			} finally {
+				resolve.mockRestore();
+			}
+		});
+
+		test('concurrent refreshes of the same remote actor leave a single ordered set', async () => {
+			const actor = createRandomActor();
+			actor.featured = `${actor.id}/collections/featured`;
+			resolver.register(actor.id, actor);
+			resolver.register(actor.featured, createRandomFeaturedCollection(actor, 3));
+			const user = await personService.createPerson(actor.id, resolver);
+			const before = await pinnedIds(user.id);
+			assert.strictEqual(before.length, 3);
+			await Promise.all(Array.from({ length: 4 }, () => personService.updateFeatured(user.id, resolver)));
+			assert.deepStrictEqual(await pinnedIds(user.id), before);
+		});
+
 		test('Fetch featured notes from IActor', async () => {
 			const actor = createRandomActor();
 			actor.featured = `${actor.id}/collections/featured`;

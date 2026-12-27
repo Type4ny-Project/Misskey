@@ -757,19 +757,27 @@ export class ApPersonService implements OnModuleInit {
 				sentFrom: new URL(user.uri),
 			}))));
 
-		await this.db.transaction(async transactionalEntityManager => {
-			await transactionalEntityManager.delete(MiUserNotePining, { userId: user.id });
+		// 異なる参照が同じノートに解決されても、最初に現れた位置だけを使う。
+		const noteIds = [...new Set(featuredNotes.filter(note => note != null).map(note => note.id))];
+		await this.db.transaction(async manager => {
+			// 固定がまだないときも同じユーザーの入れ替えを直列化する。外部取得中はロックしない。
+			const owner = await manager.findOne(MiUser, {
+				select: { id: true },
+				where: { id: user.id, isDeleted: false },
+				lock: { mode: 'for_no_key_update' },
+			});
+			if (!owner) return;
 
-			// とりあえずidを別の時間で生成して順番を維持
-			let td = 0;
-			for (const note of featuredNotes.filter(x => x != null)) {
-				td -= 1000;
-				transactionalEntityManager.insert(MiUserNotePining, {
-					id: this.idService.gen(Date.now() + td),
-					userId: user.id,
-					noteId: note.id,
-				});
-			}
+			await manager.delete(MiUserNotePining, { userId: user.id });
+			if (noteIds.length === 0) return;
+
+			// ID の降順で元の順番になるようにする。挿入失敗時は削除もロールバックする。
+			const now = Date.now();
+			await manager.insert(MiUserNotePining, noteIds.map((noteId, index) => ({
+				id: this.idService.gen(now - (index + 1) * 1000),
+				userId: user.id,
+				noteId,
+			})));
 		});
 	}
 

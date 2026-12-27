@@ -16,6 +16,7 @@ import type { MiMeta, UserIpsRepository } from '@/models/_.js';
 import { createTemp } from '@/misc/create-temp.js';
 import { bindThis } from '@/decorators.js';
 import { RoleService } from '@/core/RoleService.js';
+import { TimelineReadError } from '@/core/FanoutTimelineService.js';
 import { TelemetryService } from '@/core/telemetry/TelemetryService.js';
 import type { Config } from '@/config.js';
 import { ApiError } from './error.js';
@@ -166,6 +167,20 @@ export class ApiCallService implements OnApplicationShutdown {
 	#onExecError(ep: IEndpoint, data: any, err: Error, userId?: MiUser['id'], requestId?: string): void {
 		if (err instanceof ApiError || err instanceof AuthenticationError) {
 			throw err;
+		} else if (err instanceof TimelineReadError) {
+			this.logger.write({
+				level: 'warn',
+				eventName: 'api.timeline.unavailable',
+				message: err.message,
+				attributes: { 'api.endpoint': ep.name },
+			});
+			throw new ApiError({
+				message: 'Timeline temporarily unavailable. Please try again later.',
+				code: 'TIMELINE_UNAVAILABLE',
+				id: '3d017d96-0f9e-4765-aa7f-aa3bab7a64e1',
+				kind: 'server',
+				httpStatusCode: 503,
+			});
 		} else {
 			const errId = requestId ?? randomUUID();
 			// 検索語はリクエストのほか、パーサーの例外本文・スタック・cause にも含まれ得る。

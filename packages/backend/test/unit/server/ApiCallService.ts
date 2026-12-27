@@ -10,6 +10,7 @@ import Fastify from 'fastify';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import multipart from '@fastify/multipart';
 import { DEFAULT_POLICIES } from '@/core/RoleService.js';
+import { TimelineReadError } from '@/core/FanoutTimelineService.js';
 import SendPoints, { meta as sendPointsMeta, paramDef as sendPointsParams } from '@/server/api/endpoints/point/send.js';
 import { ApiCallService } from '@/server/api/ApiCallService.js';
 import { AuthenticationError } from '@/server/api/AuthenticateService.js';
@@ -57,6 +58,21 @@ function createService(config = {}) {
 	);
 	return { service, telemetryService, authenticateService, roleService, rateLimiter, authenticate: authenticateService.authenticate, limit };
 }
+
+test('returns a temporary failure for incomplete timeline reads', async () => {
+	const { service, telemetryService } = createService();
+	const reply = createReply();
+	const request = { method: 'POST', headers: {}, body: {}, ip: '192.0.2.1' };
+	const exec = vi.fn().mockRejectedValue(new TimelineReadError());
+	try {
+		await service.handleRequest({ name: 'notes/local-timeline', meta: {}, params: {}, exec } as never, request as never, reply as never);
+		expect(reply.code).toHaveBeenCalledWith(503);
+		expect(reply.send).toHaveBeenCalledWith({ error: expect.objectContaining({ code: 'TIMELINE_UNAVAILABLE', kind: 'server' }) });
+		expect(telemetryService.captureMessage).not.toHaveBeenCalled();
+	} finally {
+		service.dispose();
+	}
+});
 
 describe('Guest timeline pagination', () => {
 	const config = { enableIpRateLimit: true, guestTimelinePagesPerMinute: 3 };

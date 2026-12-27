@@ -149,32 +149,36 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		const followingChannelIds = Array.from(followingChannelSet).filter(x => !mutingChannelSet.has(x));
 
 		//#region Construct query
-		const query = this.queryService.makePaginationQuery(this.notesRepository.createQueryBuilder('note'), ps.sinceId, ps.untilId)
+		// 過去の小さなページだけ、投稿者ごとの索引を使う。分岐数は自分を含め最大 32。
+		const byAuthor = ps.untilId != null && ps.sinceId == null && ps.limit <= 30
+			&& followees.length > 0 && followees.length < 32 && followingChannelIds.length === 0
+			&& !ps.withFiles && ps.withRenotes && ps.includeMyRenotes && ps.includeRenotedMyNotes && ps.includeLocalRenotes;
+		const meOrFolloweeIds = [me.id, ...followees.map(f => f.followeeId)];
+		const details = this.notesRepository.createQueryBuilder('note')
 			.innerJoinAndSelect('note.user', 'user')
 			.leftJoinAndSelect('note.reply', 'reply')
 			.leftJoinAndSelect('note.renote', 'renote')
 			.leftJoinAndSelect('reply.user', 'replyUser')
 			.leftJoinAndSelect('renote.user', 'renoteUser');
+		const query = this.queryService.makePaginationQuery(byAuthor ? details.clone() : details, ps.sinceId, ps.untilId);
 
 		if (followees.length > 0 && followingChannelIds.length > 0) {
 			// ユーザー・チャンネルともにフォローあり
-			const meOrFolloweeIds = [me.id, ...followees.map(f => f.followeeId)];
 			query.andWhere(new Brackets(qb => {
 				qb
 					.where(new Brackets(qb2 => {
 						qb2
-							.andWhere('note.userId IN (:...meOrFolloweeIds)', { meOrFolloweeIds: meOrFolloweeIds })
+						.andWhere('note.userId IN (:...meOrFolloweeIds)', { meOrFolloweeIds })
 							.andWhere('note.channelId IS NULL');
 					}))
 					.orWhere('note.channelId IN (:...followingChannelIds)', { followingChannelIds });
 			}));
 		} else if (followees.length > 0) {
 			// ユーザーフォローのみ（チャンネルフォローなし）
-			const meOrFolloweeIds = [me.id, ...followees.map(f => f.followeeId)];
 			query.andWhere(new Brackets(qb => {
 				qb
 					.andWhere('note.channelId IS NULL')
-					.andWhere('note.userId IN (:...meOrFolloweeIds)', { meOrFolloweeIds: meOrFolloweeIds });
+					.andWhere('note.userId IN (:...meOrFolloweeIds)', { meOrFolloweeIds });
 				if (mutingChannelIds.length > 0) {
 					qb.andWhere(new Brackets(qb2 => {
 						qb2.orWhere('note.renoteChannelId IS NULL');
@@ -262,6 +266,46 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		}
 		//#endregion
 
+		if (byAuthor) {
+			// (userId, id) 索引の降順を UNION ALL でマージする。投稿者ごとに件数を
+			// 打ち切ると、返信や公開範囲で除外された分を補えないため LIMIT は判定後だけに置く。
+			// SQL に埋め込むのは配列の添字だけ。投稿者 ID と境界値はパラメーターで渡す。
+			const authors = [...new Set(meOrFolloweeIds)];
+			const candidates = authors.map((_, i) => `(
+				SELECT n.id, n."renoteUserId" FROM note n
+				WHERE n."userId" = (SELECT ids[${i + 1}] FROM eligible)
+					AND n.id < :untilId
+					AND n."channelId" IS NULL
+					AND (n."replyId" IS NULL OR n."replyUserId" = n."userId")
+					AND (n.visibility <> 'specified' OR n."userId" = :viewerId OR n."visibleUserIds" @> ARRAY[:viewerId]::varchar[])
+				ORDER BY n.id DESC
+			)`).join(' UNION ALL ');
+			const visible = query.select('1').orderBy().andWhere('note.id = head.id');
+
+			// 除外する投稿者やチャンネル投稿に新着が集中しても、投稿ごとの結合を繰り返さない。
+			// 候補には従来の表示条件をすべて適用し、同じ SQL で詳細まで取得する。
+			// OFFSET 0 は候補の並べ替えと可視性判定の結合が一体化するのを防ぐ。
+			return details
+				.where(`note.id = ANY(ARRAY(
+					WITH excluded AS MATERIALIZED (
+						SELECT "muteeId" AS id FROM muting WHERE "muterId" = :viewerId
+						UNION ALL
+						SELECT "blockerId" FROM blocking WHERE "blockeeId" = :viewerId
+					), eligible AS MATERIALIZED (
+						SELECT ARRAY(
+							SELECT a.id FROM unnest(CAST(:timelineAuthors AS varchar[])) AS a(id)
+							WHERE a.id NOT IN (SELECT id FROM excluded)
+								AND EXISTS (SELECT 1 FROM "user" u WHERE u.id = a.id AND NOT u."isSuspended")
+						) AS ids
+					)
+					SELECT head.id FROM (${candidates} ORDER BY id DESC OFFSET 0) AS head
+					WHERE (head."renoteUserId" IS NULL OR head."renoteUserId" NOT IN (SELECT id FROM excluded))
+						AND EXISTS (${visible.getQuery()} OFFSET 0)
+					ORDER BY head.id DESC LIMIT :pageSize
+				))`, { ...visible.getParameters(), timelineAuthors: authors, viewerId: me.id, pageSize: ps.limit })
+				.orderBy('note.id', 'DESC')
+				.getMany();
+		}
 		return await query.limit(ps.limit).getMany();
 	}
 }

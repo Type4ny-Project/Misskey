@@ -19,6 +19,7 @@ import { RoleService } from '@/core/RoleService.js';
 import { TelemetryService } from '@/core/telemetry/TelemetryService.js';
 import type { Config } from '@/config.js';
 import { ApiError } from './error.js';
+import { isSearchEndpoint, observeSearchDisconnect } from './search-logging.js';
 import { RateLimiterService } from './RateLimiterService.js';
 import { ApiLoggerService } from './ApiLoggerService.js';
 import { AuthenticateService, AuthenticationError } from './AuthenticateService.js';
@@ -162,32 +163,40 @@ export class ApiCallService implements OnApplicationShutdown {
 		}
 	}
 
-	#onExecError(ep: IEndpoint, data: any, err: Error, userId?: MiUser['id']): void {
+	#onExecError(ep: IEndpoint, data: any, err: Error, userId?: MiUser['id'], requestId?: string): void {
 		if (err instanceof ApiError || err instanceof AuthenticationError) {
 			throw err;
 		} else {
-			const errId = randomUUID();
+			const errId = requestId ?? randomUUID();
+			// 検索語はリクエストのほか、パーサーの例外本文・スタック・cause にも含まれ得る。
+			// タイムアウトの集計と error.id による照合は残す。
+			const search = isSearchEndpoint(ep.name);
+			const code = search ? 'SearchError' : err.name;
+			const message = search && err.message !== 'canceling statement due to statement timeout'
+				? 'Search request failed.'
+				: err.message;
+			const summary = `Internal error occurred in ${ep.name}: ${message}`;
 			this.logger.write({
 				level: 'error',
 				eventName: 'api.endpoint.failed',
-				message: `Internal error occurred in ${ep.name}: ${err.message}`,
+				message: summary,
 				attributes: {
 					'api.endpoint': ep.name,
 					'error.id': errId,
-					'api.params': data,
+					...(!search && { 'api.params': data }),
 				},
-				error: err,
+				error: search ? { name: code, message } : err,
 			});
 
-			this.telemetryService.captureMessage(`Internal error occurred in ${ep.name}: ${err.message}`, {
+			this.telemetryService.captureMessage(summary, {
 				level: 'error',
-				userId,
+				userId: search ? undefined : userId,
 				extra: {
 					ep: ep.name,
 					e: {
-						message: err.message,
-						code: err.name,
-						stack: err.stack,
+						message,
+						code,
+						stack: search ? undefined : err.stack,
 						id: errId,
 					},
 				},
@@ -195,8 +204,8 @@ export class ApiCallService implements OnApplicationShutdown {
 
 			throw new ApiError(null, {
 				e: {
-					message: err.message,
-					code: err.name,
+					message,
+					code,
 					id: errId,
 				},
 			});
@@ -592,8 +601,15 @@ export class ApiCallService implements OnApplicationShutdown {
 
 		// The API span starts in handleRequest/handleMultipartRequest so it also covers
 		// authentication, rate limiting, and parameter validation.
-		return await ep.exec(data, user, token, file, request.ip, request.headers, request)
-			.catch((err: Error) => this.#onExecError(ep, data, err, user?.id));
+		const observation = (ep.name === 'notes/search' || ep.name === 'notes/search-by-tag') && request.socket
+			? observeSearchDisconnect(request.socket, this.logger, ep.name)
+			: undefined;
+		try {
+			return await ep.exec(data, user, token, file, request.ip, request.headers, request)
+				.catch((err: Error) => this.#onExecError(ep, data, err, user?.id, observation?.id));
+		} finally {
+			observation?.finish();
+		}
 	}
 
 	@bindThis

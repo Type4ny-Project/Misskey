@@ -1,3 +1,8 @@
+## Unreleased
+
+### Server
+- Fix: `admin/show-user` でモデレーターが管理者を指定すると HTTP 403、存在しないユーザーを指定すると HTTP 404 を返すように修正
+
 ## 2026.12.1
 
 ### Note

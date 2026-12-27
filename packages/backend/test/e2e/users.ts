@@ -925,7 +925,48 @@ describe('ユーザー', () => {
 
 	//#endregion
 
-	test.todo('を管理人として確認することができる(admin/show-user)');
+	describe('admin/show-user', () => {
+		test('管理者は別の管理者の情報を取得できる', async () => {
+			const info = await successfulApiCall({ endpoint: 'admin/show-user', parameters: { userId: userAdmin.id }, user: root });
+			assert.strictEqual(info.isModerator, true);
+			assert.ok(info.roles.some(r => r.id === roleAdmin.id));
+			assert.ok(info.roleAssigns.some(a => a.roleId === roleAdmin.id));
+		});
+
+		test('モデレーターは一般ユーザーのポリシーとサイレンス状態を取得できる', async () => {
+			const info = await successfulApiCall({ endpoint: 'admin/show-user', parameters: { userId: userSilenced.id }, user: userModerator });
+			assert.strictEqual(info.isModerator, false);
+			assert.strictEqual(info.policies.canPublicNote, false);
+			assert.strictEqual(info.isSilenced, true);
+		});
+
+		test.each([
+			{ label: '管理者ロールのユーザー', target: () => userAdmin },
+			{ label: 'ルートユーザー', target: () => root },
+		])('モデレーターは$labelの情報を取得できない', async ({ target }) => {
+			await failedApiCall({ endpoint: 'admin/show-user', parameters: { userId: target().id }, user: userModerator }, {
+				status: 403,
+				code: 'ACCESS_DENIED',
+				id: 'f660c318-fa2c-4522-af7e-e6350a200e56',
+			});
+		});
+
+		test('一般ユーザーはエンドポイントを利用できない', async () => {
+			await failedApiCall({ endpoint: 'admin/show-user', parameters: { userId: bob.id }, user: alice }, {
+				status: 403,
+				code: 'ROLE_PERMISSION_DENIED',
+				id: 'd33d5333-db36-423d-a8f9-1a2b9549da41',
+			});
+		});
+
+		test('存在しないユーザーは404を返す', async () => {
+			await failedApiCall({ endpoint: 'admin/show-user', parameters: { userId: '000000000000000000000000' }, user: root }, {
+				status: 404,
+				code: 'NO_SUCH_USER',
+				id: 'e7d28789-4b6d-47c2-b058-5558ac456d2f',
+			});
+		});
+	});
 	test.todo('を管理人として確認することができる(admin/show-users)');
 	test.todo('をサーバー向けに取得することができる(federation/users)');
 });

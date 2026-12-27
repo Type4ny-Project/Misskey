@@ -230,14 +230,28 @@ export class RedisSingleCache<T> {
 	}
 }
 
+/**
+ * MemoryKVCache の件数上限の既定値。
+ * 寿命だけに頼ると、寿命内に参照されたキーの種類だけメモリを使い続けるため、必ず上限を設ける。
+ */
+const DEFAULT_MEMORY_CACHE_LIMIT = 2000;
+
+/**
+ * 寿命と件数上限を持つメモリキャッシュ。上限に達すると、最後に参照されてから最も長く経ったものから捨てる。
+ */
 export class MemoryKVCache<T> {
 	private readonly cache = new Map<string, { date: number; value: T; }>();
 	private readonly gcIntervalHandle = setInterval(() => this.gc(), 1000 * 60 * 3); // 3m
 
 	constructor(
 		private readonly lifetime: number,
-		private readonly limit: number = Infinity,
-	) {}
+		private readonly limit: number = DEFAULT_MEMORY_CACHE_LIMIT,
+	) {
+		if (!Number.isSafeInteger(limit) || limit <= 0) {
+			this.dispose();
+			throw new Error('Limit must be a positive integer');
+		}
+	}
 
 	@bindThis
 	/**
@@ -245,23 +259,10 @@ export class MemoryKVCache<T> {
 	 * @deprecated これを直接呼び出すべきではない。InternalEventなどで変更を全てのプロセス/マシンに通知するべき
 	 */
 	public set(key: string, value: T): void {
-		if (this.limit <= 0) {
-			throw new Error('Limit must be greater than 0');
-		}
-
-		if (this.limit !== Infinity) {
-			this.gc();
-
-			// 挿入順を更新して LRU を保つため、同一キーは一度削除する
-			this.cache.delete(key);
-
-			while (this.cache.size >= this.limit) {
-				const oldestKey = this.cache.keys().next().value;
-				if (oldestKey == null) {
-					throw new Error('Cache is empty but size exceeds the limit');
-				}
-				this.cache.delete(oldestKey);
-			}
+		// 既存のキーは位置を変えずに更新する。entries の反復中に set しても同じキーを再訪しない
+		if (!this.cache.has(key) && this.cache.size >= this.limit) {
+			const oldest = this.cache.keys().next();
+			if (!oldest.done) this.cache.delete(oldest.value);
 		}
 
 		this.cache.set(key, {
@@ -278,11 +279,9 @@ export class MemoryKVCache<T> {
 			this.cache.delete(key);
 			return undefined;
 		}
-		if (this.limit !== Infinity) {
-			// access 順を更新して LRU を保つ
-			this.cache.delete(key);
-			this.cache.set(key, cached);
-		}
+		// access 順を更新して LRU を保つ
+		this.cache.delete(key);
+		this.cache.set(key, cached);
 		return cached.value;
 	}
 

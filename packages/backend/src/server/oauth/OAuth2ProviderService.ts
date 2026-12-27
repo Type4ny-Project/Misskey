@@ -104,7 +104,7 @@ function validateClientId(raw: string): URL {
 
 const CLIENT_NAME_MAX_LENGTH = 256;
 const CLIENT_LOGO_URL_MAX_LENGTH = 2048;
-const AUTHORIZATION_TRANSACTION_CACHE_LIMIT = 10000;
+const AUTHORIZATION_CACHE_LIMIT = 10000;
 
 interface ClientInformation {
 	id: string;
@@ -440,8 +440,8 @@ export class OAuth2ProviderService implements OnApplicationShutdown {
 		private rateLimiterService: RateLimiterService,
 		loggerService: LoggerService,
 	) {
-		this.#authorizationTransactionCache = new MemoryKVCache<AuthorizationTransaction>(1000 * 60 * 5, AUTHORIZATION_TRANSACTION_CACHE_LIMIT);
-		this.#grantCodeCache = new MemoryKVCache<AuthorizationCodeGrant>(1000 * 60 * 5);
+		this.#authorizationTransactionCache = new MemoryKVCache<AuthorizationTransaction>(1000 * 60 * 5, AUTHORIZATION_CACHE_LIMIT);
+		this.#grantCodeCache = new MemoryKVCache<AuthorizationCodeGrant>(1000 * 60 * 5, AUTHORIZATION_CACHE_LIMIT);
 		this.#logger = loggerService.getLogger('oauth');
 	}
 

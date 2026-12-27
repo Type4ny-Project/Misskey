@@ -464,6 +464,16 @@ proxyBypassHosts:
 # Upload or download file size limits (bytes)
 #maxFileSize: 262144000
 
+# Optional absolute path to a private, size-limited tmpfs for inspecting remote
+# files stored as links. Disabled by default. Up to two files per backend
+# process (4 MiB and 256 chunks each) can use this directory. Allow 8 MiB
+# for the files and another 8 MiB for buffering per process, in addition to
+# normal stream and image processing memory. Larger or fragmented downloads,
+# excess concurrency and unavailable volumes use the regular temp directory
+# without another request. Use a directory with the same lifecycle as the
+# backend, or arrange cleanup of files left behind by an unclean shutdown.
+#remoteLinkTempDir: /run/misskey/remote-links
+
 # PID File of master process
 #pidFile: /tmp/misskey.pid
 

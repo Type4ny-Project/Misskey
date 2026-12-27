@@ -19,6 +19,8 @@ import type Logger from '@/logger.js';
 
 import { bindThis } from '@/decorators.js';
 
+export type DownloadTarget = string | ((source: AsyncIterable<Buffer>) => Promise<void>);
+
 @Injectable()
 export class DownloadService {
 	private logger: Logger;
@@ -34,10 +36,10 @@ export class DownloadService {
 	}
 
 	@bindThis
-	public async downloadUrl(url: string, path: string): Promise<{
+	public async downloadUrl(url: string, target: DownloadTarget): Promise<{
 		filename: string;
 	}> {
-		this.logger.info(`Downloading ${chalk.cyan(url)} to ${chalk.cyanBright(path)} ...`);
+		this.logger.info(`Downloading ${chalk.cyan(url)} to ${typeof target === 'string' ? chalk.cyanBright(target) : 'temporary storage'} ...`);
 
 		const timeout = 30 * 1000;
 		const operationTimeout = 60 * 1000;
@@ -111,7 +113,11 @@ export class DownloadService {
 		});
 
 		try {
-			await stream.pipeline(req, fs.createWriteStream(path));
+			if (typeof target === 'string') {
+				await stream.pipeline(req, fs.createWriteStream(target));
+			} else {
+				await stream.pipeline(req, target);
+			}
 		} catch (e) {
 			if (e instanceof Got.HTTPError) {
 				throw new StatusError(`${e.response.statusCode} ${e.response.statusMessage}`, e.response.statusCode, e.response.statusMessage);

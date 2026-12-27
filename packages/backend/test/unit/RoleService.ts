@@ -14,6 +14,7 @@ import * as lolex from '@sinonjs/fake-timers';
 import type { TestingModule } from '@nestjs/testing';
 import { GlobalModule } from '@/GlobalModule.js';
 import { RoleService } from '@/core/RoleService.js';
+import Logger from '@/logger.js';
 import {
 	MiMeta,
 	MiRole,
@@ -1224,6 +1225,34 @@ describe('RoleService', () => {
 	});
 
 	describe('assign', () => {
+		test('付与と解除が完了した時点で利用日時も更新されている', async () => {
+			const user = await createUser();
+			const role = await createRole();
+
+			clock.tick(1000);
+			await roleService.assign(user.id, role.id);
+			expect((await rolesRepository.findOneByOrFail({ id: role.id })).lastUsedAt).toEqual(new Date());
+
+			clock.tick(1000);
+			await roleService.unassign(user.id, role.id);
+			expect((await rolesRepository.findOneByOrFail({ id: role.id })).lastUsedAt).toEqual(new Date());
+		});
+
+		test('利用日時の更新に失敗しても確定した付与・通知・解除を維持する', async () => {
+			const user = await createUser();
+			const role = await createRole({ isPublic: true });
+			const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+			vi.spyOn(rolesRepository, 'update').mockRejectedValue(new Error('test error'));
+
+			await roleService.assign(user.id, role.id);
+			expect(await roleAssignmentsRepository.countBy({ roleId: role.id, userId: user.id })).toBe(1);
+			expect(notificationService.createNotification).toHaveBeenCalledWith(user.id, 'roleAssigned', { roleId: role.id });
+			await roleService.unassign(user.id, role.id);
+			expect(await roleAssignmentsRepository.countBy({ roleId: role.id, userId: user.id })).toBe(0);
+			expect(warn).toHaveBeenCalledTimes(2);
+			expect(warn).toHaveBeenCalledWith('Failed to update role lastUsedAt');
+		});
+
 		test('公開ロールの場合は通知される', async () => {
 			const user = await createUser();
 			const role = await createRole({

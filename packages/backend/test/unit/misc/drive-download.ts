@@ -40,10 +40,16 @@ async function receive(chunks: Buffer[], dir = fast) {
 		await download.target((async function* () { yield* chunks; })());
 		const saved = await readFile(download.path);
 		expect(saved.equals(Buffer.concat(chunks))).toBe(true);
+		if (dirname(download.path) === fast) {
+			expect(download.buffered?.equals(saved)).toBe(true);
+		} else {
+			expect(download.buffered).toBeUndefined();
+		}
 		expect((await stat(download.path)).mode & 0o777).toBe(0o600);
 		return dirname(download.path);
 	} finally {
 		await download.cleanup();
+		expect(download.buffered).toBeUndefined();
 		expect(await readdir(fast)).toEqual([]);
 		expect(await readdir(root)).toEqual(['fast']);
 	}
@@ -81,6 +87,7 @@ describe('temporary files for linked media', () => {
 				yield chunk.fill(2);
 			})());
 			expect(await readFile(download.path)).toEqual(Buffer.of(1, 2));
+			expect(download.buffered).toEqual(Buffer.of(1, 2));
 		} finally {
 			await download.cleanup();
 		}
@@ -133,6 +140,7 @@ describe('temporary files for linked media', () => {
 			expect(typeof second.target).toBe('function');
 			for (const file of [third, disabled, relative]) {
 				expect(file.target).toBe(file.path);
+				expect(file.buffered).toBeUndefined();
 				expect(dirname(file.path)).toBe(root);
 			}
 		} finally {
@@ -146,6 +154,7 @@ describe('temporary files for linked media', () => {
 		await download.target((async function* () { yield Buffer.of(1); })());
 		await rm(download.path);
 		await expect(download.cleanup()).rejects.toMatchObject({ code: 'ENOENT' });
+		expect(download.buffered).toBeUndefined();
 		await download.cleanup();
 		const next = await Promise.all(Array.from({ length: 3 }, () => createDriveDownload(fast)));
 		try {

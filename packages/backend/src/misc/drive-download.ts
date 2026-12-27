@@ -18,6 +18,8 @@ type DriveDownload = {
 	readonly target: DownloadTarget;
 	/** ダウンロードが完了した後、検査と登録に渡すパス。 */
 	readonly path: string;
+	/** 専用の一時領域に保存できたときだけ、同じ内容を画像処理にも使う。 */
+	readonly buffered?: Buffer;
 	cleanup: () => void | Promise<void>;
 };
 
@@ -32,6 +34,7 @@ export async function createDriveDownload(dir?: string): Promise<DriveDownload> 
 	inFlight++;
 	const created: string[] = [];
 	let completed: string | undefined;
+	let buffered: Buffer | undefined;
 	let cleaned = false;
 
 	async function createFile(directory: string) {
@@ -41,7 +44,7 @@ export async function createDriveDownload(dir?: string): Promise<DriveDownload> 
 		return { file, path };
 	}
 
-	async function save(directory: string, data: Buffer[]) {
+	async function save(directory: string, data: Buffer) {
 		const { file, path } = await createFile(directory);
 		try {
 			await file.writeFile(data);
@@ -82,20 +85,27 @@ export async function createDriveDownload(dir?: string): Promise<DriveDownload> 
 				completed = regular.path;
 				return;
 			}
+			const data = prefix.length === 1 ? prefix[0] : Buffer.concat(prefix, bytes);
+			prefix.length = 0;
 			try {
-				await save(dir, prefix);
+				await save(dir, data);
+				buffered = data;
 			} catch {
 				// 作成失敗や途中の容量不足でも受信済みのバイト列を使い直す。
-				await save(tmpdir(), prefix);
+				await save(tmpdir(), data);
 			}
 		},
 		get path() {
 			if (completed) return completed;
 			throw new Error('Drive download did not finish');
 		},
+		get buffered() {
+			return buffered;
+		},
 		async cleanup() {
 			if (cleaned) return;
 			cleaned = true;
+			buffered = undefined;
 			try {
 				await Promise.all(created.map(path => unlink(path)));
 			} finally {

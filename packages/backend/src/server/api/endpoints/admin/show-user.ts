@@ -6,6 +6,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { UsersRepository, SigninsRepository, UserProfilesRepository } from '@/models/_.js';
 import { Endpoint } from '@/server/api/endpoint-base.js';
+import { ApiError } from '@/server/api/error.js';
 import { DI } from '@/di-symbols.js';
 import { RoleService } from '@/core/RoleService.js';
 import { RoleEntityService } from '@/core/entities/RoleEntityService.js';
@@ -18,6 +19,21 @@ export const meta = {
 	requireCredential: true,
 	requireModerator: true,
 	kind: 'read:admin:show-user',
+
+	errors: {
+		noSuchUser: {
+			message: 'No such user.',
+			code: 'NO_SUCH_USER',
+			id: 'e7d28789-4b6d-47c2-b058-5558ac456d2f',
+			httpStatusCode: 404,
+		},
+		accessDenied: {
+			message: 'Access denied.',
+			code: 'ACCESS_DENIED',
+			id: 'f660c318-fa2c-4522-af7e-e6350a200e56',
+			kind: 'permission',
+		},
+	},
 
 	res: {
 		type: 'object',
@@ -213,22 +229,25 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				this.userProfilesRepository.findOneBy({ userId: ps.userId }),
 			]);
 
-			if (user == null || profile == null) {
-				throw new Error('user not found');
+			if (user == null) {
+				throw new ApiError(meta.errors.noSuchUser);
 			}
-
-			const isModerator = await this.roleService.isModerator(user);
-			const isSilenced = !(await this.roleService.getUserPolicies(user.id)).canPublicNote;
+			if (profile == null) {
+				throw new Error('user profile not found');
+			}
 
 			const _me = await this.usersRepository.findOneByOrFail({ id: me.id });
-			if (!await this.roleService.isAdministrator(_me) && await this.roleService.isAdministrator(user)) {
-				throw new Error('cannot show info of admin');
+			const iAmAdmin = await this.roleService.isAdministrator(_me);
+			const roles = await this.roleService.getUserRoles(user.id);
+			if (!iAmAdmin && await this.roleService.isAdministratorWithRoles(user, roles)) {
+				throw new ApiError(meta.errors.accessDenied);
 			}
 
-			const signins = await this.signinsRepository.findBy({ userId: user.id });
-
-			const roleAssigns = await this.roleService.getUserAssigns(user.id);
-			const roles = await this.roleService.getUserRoles(user.id);
+			const policies = this.roleService.computePoliciesFromRoles(roles);
+			const [signins, roleAssigns] = await Promise.all([
+				this.signinsRepository.findBy({ userId: user.id }),
+				this.roleService.getUserAssigns(user.id),
+			]);
 
 			return {
 				email: profile.email,
@@ -245,14 +264,14 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				mutedWords: profile.mutedWords,
 				mutedInstances: profile.mutedInstances,
 				notificationRecieveConfig: profile.notificationRecieveConfig,
-				isModerator: isModerator,
-				isSilenced: isSilenced,
+				isModerator: await this.roleService.isModeratorWithRoles(user, roles),
+				isSilenced: !policies.canPublicNote,
 				isSuspended: user.isSuspended,
 				isHibernated: user.isHibernated,
 				lastActiveDate: user.lastActiveDate ? user.lastActiveDate.toISOString() : null,
 				moderationNote: profile.moderationNote ?? '',
 				signins,
-				policies: await this.roleService.getUserPolicies(user.id),
+				policies,
 				roles: await this.roleEntityService.packMany(roles, me),
 				roleAssigns: roleAssigns.map(a => ({
 					createdAt: this.idService.parse(a.id).date.toISOString(),

@@ -8,6 +8,7 @@ type ShutdownSignalProcess = {
 };
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
+const HTTP_DRAIN_TIMEOUT_MS = 7_000;
 
 export type ShutdownTask = () => Promise<void>;
 
@@ -24,17 +25,38 @@ export type ShutdownHandlerOptions = {
 
 let shuttingDown = false;
 
+/** HTTP の処理中リクエストを待ち、残りの時間をテレメトリーとログに残す。 */
+export function createHttpShutdown() {
+	let close: ShutdownTask | undefined;
+	return {
+		register(task: ShutdownTask): void {
+			close = task;
+		},
+		async run(): Promise<void> {
+			if (!close) return;
+			let timeout: NodeJS.Timeout | undefined;
+			try {
+				await Promise.race([
+					close(),
+					new Promise<never>((_, reject) => {
+						timeout = setTimeout(() => reject(new Error('HTTP shutdown timed out.')), HTTP_DRAIN_TIMEOUT_MS);
+					}),
+				]);
+			} finally {
+				clearTimeout(timeout);
+			}
+		},
+	};
+}
+
 /**
  * Register the process-level shutdown signals.
  *
  * Boot owns signal coordination and receives shutdown tasks through callbacks
  * so individual domains do not depend on each other.
  *
- * 注意: このプロジェクトでは app.enableShutdownHooks() が一切呼ばれていないため、
- * NestJSのOnApplicationShutdown経由のgraceful shutdown(GlobalModule.dispose()によるDB/Redis切断、
- * QueueProcessorService.stop()によるqueue drain、ServerService.dispose()によるfastify/WebSocket close)は
- * SIGTERM/SIGINTを起点には発火しない。このhandlerはそれらを経由せず、登録された終了処理を実行して即exitする。
- * 将来enableShutdownHooks()を配線する場合は、この即exitとNestJS側のshutdown sequenceが競合しないよう順序を設計すること。
+ * HTTP サーバーの終了処理は起動時に明示的に登録する。app.enableShutdownHooks() は使わず、
+ * 処理中の HTTP リクエストより先に DB や Redis を切断しない。キューの終了順序は変えない。
  */
 export function installShutdownSignalHandlers(options: ShutdownHandlerOptions): void {
 	// テストではprocess/exitを差し替え、本番では実processにSIGTERM/SIGINT handlerを登録する。

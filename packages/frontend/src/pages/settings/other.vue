@@ -104,6 +104,9 @@ SPDX-License-Identifier: AGPL-3.0-only
 						<MkSwitch v-model="enableWebTranslatorApi">
 							<template #label>Enable in-browser translator API</template>
 						</MkSwitch>
+						<MkSwitch v-model="enableTimelineVirtualScroll">
+							<template #label>Enable timeline virtual scroll</template>
+						</MkSwitch>
 					</div>
 				</MkFolder>
 			</SearchMarker>
@@ -180,8 +183,9 @@ const stackingRouterView = prefer.model('experimental.stackingRouterView');
 const enableFolderPageView = prefer.model('experimental.enableFolderPageView');
 const enableHapticFeedback = prefer.model('experimental.enableHapticFeedback');
 const enableWebTranslatorApi = prefer.model('experimental.enableWebTranslatorApi');
+const enableTimelineVirtualScroll = prefer.model('experimental.enableTimelineVirtualScroll');
 
-watch(skipNoteRender, () => {
+watch([skipNoteRender, enableTimelineVirtualScroll], () => {
 	suggestReload();
 });
 

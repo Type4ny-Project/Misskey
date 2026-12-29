@@ -533,6 +533,12 @@ defineExpose({
 	&.virtual {
 		// スクロール位置の補正は useVirtualList で行うため、ブラウザのスクロールアンカーと二重にならないようにする
 		overflow-anchor: none;
+
+		.note {
+			// 描画範囲外のノートはそもそも描画しないので、Skip Note Renderingは不要。
+			// 有効だと描画した直後に仮の高さから実際の高さへ変わり、計測が遅れて一瞬ずれる
+			content-visibility: visible !important;
+		}
 	}
 }
 

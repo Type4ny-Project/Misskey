@@ -31,23 +31,24 @@ SPDX-License-Identifier: AGPL-3.0-only
 			:moveClass="$style.transition_x_move"
 			tag="div"
 		>
-			<template v-for="{ item: note, index: i } in virtualList.rows.value" :key="note.id">
-				<div v-if="i > 0 && isSeparatorNeeded(paginator.items.value[i -1].createdAt, note.createdAt)" :data-scroll-anchor="note.id" :data-virtual-id="note.id">
+			<!-- ミュート解除などで MkNote のルート要素が置き換わっても高さを測り続けられるよう、行ごとに置き換わらないラッパーで包む -->
+			<div v-for="{ item: note, index: i } in virtualList.rows.value" :key="note.id" :data-scroll-anchor="note.id" :data-virtual-id="note.id">
+				<template v-if="i > 0 && isSeparatorNeeded(paginator.items.value[i -1].createdAt, note.createdAt)">
 					<div :class="$style.date">
 						<span><i class="ti ti-chevron-up"></i> {{ getSeparatorInfo(paginator.items.value[i -1].createdAt, note.createdAt)?.prevText }}</span>
 						<span style="height: 1em; width: 1px; background: var(--MI_THEME-divider);"></span>
 						<span>{{ getSeparatorInfo(paginator.items.value[i -1].createdAt, note.createdAt)?.nextText }} <i class="ti ti-chevron-down"></i></span>
 					</div>
 					<MkNote :class="$style.note" :note="note" :withHardMute="true"/>
-				</div>
-				<div v-else-if="note._shouldInsertAd_" :data-scroll-anchor="note.id" :data-virtual-id="note.id">
+				</template>
+				<template v-else-if="note._shouldInsertAd_">
 					<MkNote :class="$style.note" :note="note" :withHardMute="true"/>
 					<div :class="$style.ad">
 						<MkAd :preferForms="['horizontal', 'horizontal-big']"/>
 					</div>
-				</div>
-				<MkNote v-else :class="$style.note" :note="note" :withHardMute="true" :data-scroll-anchor="note.id" :data-virtual-id="note.id"/>
-			</template>
+				</template>
+				<MkNote v-else :class="$style.note" :note="note" :withHardMute="true"/>
+			</div>
 		</component>
 		<button v-show="paginator.canFetchOlder.value" key="_more_" v-appear="prefer.s.enableInfiniteScroll ? paginator.fetchOlder : null" :disabled="paginator.fetchingOlder.value" class="_button" :class="$style.more" @click="paginator.fetchOlder">
 			<div v-if="!paginator.fetchingOlder.value">{{ i18n.ts.loadMore }}</div>

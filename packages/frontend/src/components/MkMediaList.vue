@@ -9,6 +9,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 	<div v-if="count > 0" :class="$style.container">
 		<div
 			ref="gallery"
+			:style="reservedRatio != null ? { aspectRatio: reservedRatio } : undefined"
 			:class="[
 				$style.medias,
 				...(prefer.s.showMediaListByGridInWideArea ? [$style.gridInWideArea] : []),
@@ -53,7 +54,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { computed, markRaw, onMounted, onUnmounted, useTemplateRef } from 'vue';
+import { computed, inject, markRaw, onMounted, onUnmounted, useTemplateRef } from 'vue';
 import * as Misskey from 'misskey-js';
 import type { Content } from '@/components/MkLightbox.item.vue';
 import type { MediaComponentExposes } from '@/types/media-component.js';
@@ -65,6 +66,7 @@ import * as os from '@/os.js';
 import { prefer } from '@/preferences.js';
 import { isPreviewable, getType } from '@/utility/lightbox.js';
 import { genId } from '@/utility/id.js';
+import { DI } from '@/di.js';
 
 const props = defineProps<{
 	mediaList: Misskey.entities.DriveFile[];
@@ -92,6 +94,20 @@ const medias = computed(() => {
 const mediaComponents = new Map<string, MediaComponentExposes | null>();
 const count = computed(() => medias.value.previewable.length);
 const markerId = genId();
+// 仮想タイムラインの中でだけ提供される
+const inVirtualTimeline = inject(DI.timelineThumbnailCache, null) != null;
+
+// 仮想タイムラインでは、画像の読み込み前から枠の高さを確定させる (min-height / max-height は CSS のまま効く)。
+// 仮想リストは onMounted より先に行の高さを測るので、テンプレートで指定する
+const reservedRatio = computed(() => {
+	if (!inVirtualTimeline || prefer.s.mediaListWithOneImageAppearance !== 'expand') return undefined;
+	if (prefer.s.dataSaver.media || prefer.s.showMediaListByGridInWideArea) return undefined;
+	const file = props.mediaList[0];
+	if (props.mediaList.length !== 1 || !file.type.startsWith('image')) return undefined;
+	const { width, height } = file.properties;
+	if (!(Number.isFinite(width) && Number.isFinite(height) && width! > 0 && height! > 0)) return undefined;
+	return `${width} / ${height}`;
+});
 
 async function calcAspectRatio() {
 	if (!gallery.value) return;
@@ -119,7 +135,7 @@ async function calcAspectRatio() {
 			gallery.value.style.aspectRatio = ratioMax(2 / 3);
 			break;
 		default:
-			gallery.value.style.aspectRatio = '';
+			gallery.value.style.aspectRatio = reservedRatio.value ?? '';
 			break;
 	}
 }

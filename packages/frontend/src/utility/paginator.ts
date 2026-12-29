@@ -7,11 +7,19 @@ import { ref, shallowRef, triggerRef } from 'vue';
 import * as Misskey from 'misskey-js';
 import type { ComputedRef, Ref, ShallowRef, UnwrapRef } from 'vue';
 import { misskeyApi } from '@/utility/misskey-api.js';
+import { TimelineHistoryStore, toHistoryItem } from '@/utility/timeline-history.js';
+import type { TimelineHistory } from '@/utility/timeline-history.js';
+
+export type { TimelineHistory, TimelineHistoryItem } from '@/utility/timeline-history.js';
 
 const MAX_ITEMS = 30;
 const MAX_QUEUE_ITEMS = 100;
 const FIRST_FETCH_LIMIT = 15;
 const SECOND_FETCH_LIMIT = 30;
+// 履歴の途中へ移動するとき、対象より新しい側に含める件数 (対象を 1 ページの中央付近にする)
+const HISTORY_LEAD = 14;
+// sinceId の応答が境界まで届いたかを確認する件数
+const HISTORY_BOUNDARY_TOLERANCE = 5;
 
 export type MisskeyEntity = {
 	id: string;
@@ -48,6 +56,8 @@ function compareNewestFirst(a: MisskeyEntity, b: MisskeyEntity): number {
 	return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
 }
 
+type FetchOlderOptions = { beforeApply?: () => boolean };
+
 export interface IPaginator<T = unknown, _T = T & MisskeyEntity> {
 	/**
 	 * 外部から直接操作しないでください
@@ -81,12 +91,23 @@ export interface IPaginator<T = unknown, _T = T & MisskeyEntity> {
 	 * 履歴が分離した newest 順の TL で、最新 1 ページを取得して表示中の古い範囲を差し替える
 	 */
 	refreshNewest(options: { beforeApply: () => Promise<boolean>; signal?: AbortSignal }): Promise<'ok' | 'failed' | 'cancelled'>;
-	fetchOlder(): Promise<void>;
+	/**
+	 * beforeApply が false を返した場合は、取得結果を反映しない
+	 */
+	fetchOlder(options?: FetchOlderOptions): Promise<void>;
 	fetchNewer(options?: { toQueue?: boolean }): Promise<void>;
 	/**
 	 * 切り離した新しい側の履歴を、表示中の最も新しいアイテムに隣接する形で取得する
 	 */
 	fetchNewerHistory(options?: { beforeApply?: () => boolean | void }): Promise<FetchNewerHistoryResult>;
+	/**
+	 * 切り離した範囲の軽量な履歴を保持する。仮想スクロール向けで、init() より前に呼ぶ
+	 */
+	enableTimelineHistory(): TimelineHistory;
+	/**
+	 * 履歴内の id の少し新しい側から 1 ページ取得し、表示中の範囲を一括で差し替える
+	 */
+	fetchHistoryAt(id: string, options: { signal: AbortSignal; beforeApply: () => boolean }): Promise<FetchNewerHistoryResult>;
 	trim(trigger?: boolean): void;
 	/**
 	 * 新しい側から最大 count 件を切り離す。戻り値は実際に切り離した件数
@@ -152,6 +173,10 @@ export class Paginator<
 	private newerTrimGeneration = 0;
 	private olderTrimGeneration = 0;
 	private refreshNewestGeneration = 0;
+	private historyAtGeneration = 0;
+	private history: TimelineHistoryStore | null = null;
+	// 過去を 1 ページより多く遡ったか。先頭に居続けるだけの場合は履歴を増やさないために使う
+	private hasPagedBack = false;
 
 	// 配列内の要素をどのような順序で並べるか
 	// newest: 新しいものが先頭 (default)
@@ -215,6 +240,8 @@ export class Paginator<
 		this.fetchOlder = this.fetchOlder.bind(this);
 		this.fetchNewer = this.fetchNewer.bind(this);
 		this.fetchNewerHistory = this.fetchNewerHistory.bind(this);
+		this.enableTimelineHistory = this.enableTimelineHistory.bind(this);
+		this.fetchHistoryAt = this.fetchHistoryAt.bind(this);
 		this.trimNewer = this.trimNewer.bind(this);
 		this.trimOlder = this.trimOlder.bind(this);
 		this.unshiftItems = this.unshiftItems.bind(this);
@@ -302,6 +329,13 @@ export class Paginator<
 		this.hasNewerHistory.value = false;
 		this.newerTrimGeneration++;
 		this.olderTrimGeneration++;
+		this.history?.clear();
+		this.hasPagedBack = false;
+	}
+
+	public enableTimelineHistory(): TimelineHistory {
+		this.history ??= new TimelineHistoryStore();
+		return this.history;
 	}
 
 	public async init(): Promise<void> {
@@ -381,15 +415,18 @@ export class Paginator<
 		return this.init();
 	}
 
-	public async fetchOlder(): Promise<void> {
-		if (!this.canFetchOlder.value || this.fetching.value || this.fetchingOlder.value || this.items.value.length === 0) return;
+	public async fetchOlder(options?: FetchOlderOptions): Promise<void> {
+		// 履歴を辿る場合は、末端に達していて canFetchOlder が false でも取得する
+		const historyCount = this.history?.older.value.length ?? 0;
+		if ((!this.canFetchOlder.value && historyCount === 0) || this.fetching.value || this.fetchingOlder.value || this.items.value.length === 0) return;
 		const generation = this.generation;
 		const olderTrimGeneration = this.olderTrimGeneration;
 		this.fetchingOlder.value = true;
 
 		const data: E['req'] = {
 			...this.getBaseParams(),
-			limit: SECOND_FETCH_LIMIT,
+			// 履歴を辿る間は、読んだ範囲より先へ進まない
+			limit: historyCount > 0 ? Math.min(historyCount, SECOND_FETCH_LIMIT) : SECOND_FETCH_LIMIT,
 			...(this.offsetMode ? {
 				offset: this.items.value.length,
 			} : {
@@ -405,7 +442,8 @@ export class Paginator<
 			// 元の末尾境界が trim で切り離されたため、古い untilId の応答は適用せず再取得可能にする
 			this.fetchingOlder.value = false;
 			this.fetchOlderFailed.value = false;
-			this.canFetchOlder.value = true;
+			// 履歴がある場合は、差し替えた側が canFetchOlder を管理している
+			if (this.history == null) this.canFetchOlder.value = true;
 			return;
 		}
 
@@ -417,17 +455,32 @@ export class Paginator<
 		}
 
 		this.fetchOlderFailed.value = false;
+		if (options?.beforeApply?.() === false) return;
 
 		for (let i = 0; i < apiRes.length; i++) {
 			const item = apiRes[i];
 			if (i === 10) item._shouldInsertAd_ = true;
 		}
+		this.history?.restoreAdFlags(apiRes);
 
 		if (this.order.value === 'oldest') {
 			this.unshiftItems(apiRes.toReversed(), false);
 		} else {
 			this.pushItems(apiRes);
 		}
+
+		// 返ってきた範囲は本体側を正とする。空なら残りの古い履歴は削除やミュートで無くなっている
+		if (this.history != null) {
+			if (apiRes.length > 0 && this.items.value.length > MAX_ITEMS) this.hasPagedBack = true;
+			if (apiRes.length === 0) {
+				this.history.clearOlder();
+			} else if (this.history.older.value.length > 0) {
+				this.history.pruneOlder(this.getOldestId()!);
+			}
+		}
+
+		// 履歴を辿っただけでは末端かどうかは変わらない (ボタンの高さを保つ)
+		if (historyCount > 0) return;
 
 		if (this.canFetchDetection === 'limit') {
 			if (apiRes.length < FIRST_FETCH_LIMIT) {
@@ -499,7 +552,12 @@ export class Paginator<
 		if (this.items.value.length > MAX_ITEMS && !this.offsetMode && this.order.value === 'newest') {
 			this.olderTrimGeneration++;
 		}
-		if (this.items.value.length >= MAX_ITEMS) this.canFetchOlder.value = true;
+		// 遡ったことがあれば、切り離す分を履歴に足して読んだ範囲の高さを保つ
+		if (this.history != null && this.hasPagedBack && !this.offsetMode && !this.noPaging && this.order.value === 'newest') {
+			if (this.items.value.length > MAX_ITEMS) this.addOlderHistory(this.items.value.slice(MAX_ITEMS));
+		} else if (this.items.value.length >= MAX_ITEMS) {
+			this.canFetchOlder.value = true;
+		}
 		this.items.value = this.items.value.slice(0, MAX_ITEMS);
 		if (this.useShallowRef && trigger) triggerRef(this.items);
 	}
@@ -520,6 +578,8 @@ export class Paginator<
 			this.hasNewerHistory.value = true;
 		}
 		this.newerTrimGeneration++;
+		this.hasPagedBack = true;
+		if (this.order.value === 'newest') this.history?.addNewer(this.items.value.slice(0, removable));
 		this.items.value = this.order.value === 'oldest'
 			? this.items.value.slice(0, this.items.value.length - removable)
 			: this.items.value.slice(removable);
@@ -535,10 +595,16 @@ export class Paginator<
 		if (this.offsetMode || this.noPaging) return 0;
 		if (count <= 0 || this.items.value.length <= 1 || this.fetchingOlder.value) return 0;
 		const removable = Math.min(count, this.items.value.length - 1);
+		this.hasPagedBack = true;
+		const removed = this.history != null && this.order.value === 'newest' ? this.items.value.slice(-removable) : null;
 		this.items.value = this.order.value === 'oldest'
 			? this.items.value.slice(removable)
 			: this.items.value.slice(0, this.items.value.length - removable);
-		this.canFetchOlder.value = true;
+		if (this.history != null && removed != null) {
+			this.addOlderHistory(removed);
+		} else {
+			this.canFetchOlder.value = true;
+		}
 		if (this.useShallowRef) triggerRef(this.items);
 		return removable;
 	}
@@ -585,6 +651,7 @@ export class Paginator<
 				if (latestId != null && latestId <= newestItemId) {
 					this.newerWindowTargetId = null;
 					this.hasNewerHistory.value = false;
+					this.history?.clearNewer();
 					return 'ok';
 				}
 				return 'failed';
@@ -624,6 +691,7 @@ export class Paginator<
 			if (historyAdditions.length > 0 || liveAdditions.length > 0) {
 				// items を変更する直前に呼び出し側でスクロール位置を保持できるようにする
 				if (historyAdditions.length > 0 && options.beforeApply?.() === false) return 'cancelled';
+				this.history?.restoreAdFlags(historyAdditions);
 
 				if (restoredFromQueueIds.size > 0) {
 					this.aheadQueue = this.aheadQueue.filter(x => !restoredFromQueueIds.has(x.id));
@@ -649,18 +717,125 @@ export class Paginator<
 			if (newestAfter != null && newestAfter >= targetId) {
 				this.newerWindowTargetId = null;
 				this.hasNewerHistory.value = false;
+				this.history?.clearNewer();
 				return 'ok';
 			}
 			if (historyAdditions.length === 0) {
 				// キュー重複のみ・新規ライブのみのどちらも、履歴の追加がないなら同じ判定で接続する
 				this.newerWindowTargetId = null;
 				this.hasNewerHistory.value = false;
+				this.history?.clearNewer();
+			} else if (newestAfter != null) {
+				this.history?.pruneNewer(newestAfter);
 			}
 			return 'ok';
 		} finally {
 			// 再読込後は新しいフェッチが状態を所有しているため、古い世代では触らない
 			if (generation === this.generation) this.fetchingNewerHistory.value = false;
 		}
+	}
+
+	public async fetchHistoryAt(id: string, options: { signal: AbortSignal; beforeApply: () => boolean }): Promise<FetchNewerHistoryResult> {
+		const history = this.history;
+		if (options.signal.aborted) return 'cancelled';
+		if (history == null || this.offsetMode || this.noPaging || this.order.value !== 'newest' || this.fetching.value) return 'stale';
+
+		// 本体にあるものは取得し直さない
+		if (this.items.value.some(x => x.id === id)) return 'stale';
+
+		const newer = history.newer.value;
+		const older = history.older.value;
+		const full = [...newer, ...this.items.value.map(toHistoryItem), ...older];
+		const index = full.findIndex(x => x.id === id);
+		if (index === -1) return 'stale';
+
+		// 読んだ範囲の末尾より先は求めない
+		const start = Math.max(0, Math.min(index - HISTORY_LEAD, full.length - SECOND_FETCH_LIMIT));
+		// 先頭は上側の境界が無いため、1 ページ下を sinceId にする
+		const sinceIndex = start === 0 ? Math.min(SECOND_FETCH_LIMIT, full.length - 1) : null;
+		const untilId = sinceIndex == null ? full[start - 1].id : null;
+		const sinceId = sinceIndex != null ? full[sinceIndex].id : null;
+
+		const generation = this.generation;
+		const historyAtGeneration = ++this.historyAtGeneration;
+		const newerTrimGeneration = this.newerTrimGeneration;
+		const olderTrimGeneration = this.olderTrimGeneration;
+		const newestItemId = this.getNewestItemId();
+		const oldestItemId = this.getOldestId();
+		// 途中のノートの削除は両端が変わらないため、件数でも確認する
+		const itemCount = this.items.value.length;
+		const isCurrent = () => generation === this.generation &&
+			newerTrimGeneration === this.newerTrimGeneration &&
+			olderTrimGeneration === this.olderTrimGeneration &&
+			// 隣接ページの取得や削除で範囲が変わった場合も適用しない
+			newer === history.newer.value &&
+			older === history.older.value &&
+			itemCount === this.items.value.length &&
+			newestItemId === this.getNewestItemId() &&
+			oldestItemId === this.getOldestId();
+
+		const data: E['req'] = {
+			...this.getBaseParams(),
+			limit: SECOND_FETCH_LIMIT,
+			...(untilId != null ? { untilId } : { sinceId }),
+		};
+		const apiRes = (await misskeyApi<T[]>(this.endpoint, data, undefined, options.signal).catch(() => null)) as T[] | null;
+		if (options.signal.aborted || historyAtGeneration !== this.historyAtGeneration) return 'cancelled';
+		if (!isCurrent()) return 'stale';
+		if (apiRes == null) return 'failed';
+
+		const seenIds = new Set<string>();
+		const normalized = apiRes.filter(item => {
+			if (seenIds.has(item.id)) return false;
+			seenIds.add(item.id);
+			return untilId != null ? item.id < untilId : item.id > sinceId!;
+		}).sort(compareNewestFirst);
+
+		// sinceId でも最新側から返る API では間が欠けるため、境界のすぐ上まで届いていることを確認する
+		if (sinceIndex != null && !full.slice(Math.max(0, sinceIndex - HISTORY_BOUNDARY_TOLERANCE), sinceIndex).some(x => seenIds.has(x.id))) return 'failed';
+
+		// 切り離し目標より新しいものは fetchNewerHistory と同じくキューへ分ける
+		const targetId = this.newerWindowTargetId ?? full[0].id;
+		const page = normalized.filter(x => x.id <= targetId);
+		if (page.length === 0) return 'failed';
+		const newestId = page[0].id;
+		const oldestId = page[page.length - 1].id;
+		// 1 ページに満たない sinceId の応答は、境界より上のすべて
+		const reachedTop = sinceIndex != null && normalized.length < SECOND_FETCH_LIMIT;
+		// 要求した位置に届かない応答を適用すると、同じ placeholder が残って再取得を繰り返す
+		if (sinceIndex == null ? oldestId > id : !reachedTop && newestId < id) return 'failed';
+		if (options.beforeApply() !== true) return 'cancelled';
+		if (options.signal.aborted || !isCurrent()) return 'cancelled';
+
+		const pageIds = new Set(page.map(x => x.id));
+		history.restoreAdFlags(page);
+		// 進行中の隣接ページ取得は差し替え後の範囲に繋がらないため無効にする
+		this.newerTrimGeneration++;
+		this.olderTrimGeneration++;
+
+		const queuedIds = new Set(this.aheadQueue.map(x => x.id));
+		const liveItems = normalized.filter(x => x.id > targetId && !queuedIds.has(x.id));
+		this.aheadQueue = this.aheadQueue.filter(x => !pageIds.has(x.id));
+		if (liveItems.length > 0) {
+			this.aheadQueue = [...liveItems, ...this.aheadQueue].sort(compareNewestFirst).slice(0, MAX_QUEUE_ITEMS);
+		}
+		this.queuedAheadItemsCount.value = this.aheadQueue.length;
+
+		this.newerWindowTargetId = newestId < targetId ? targetId : null;
+		this.hasNewerHistory.value = this.newerWindowTargetId != null;
+		// 要求した境界と応答の間に無いノートは削除やミュートされているため、履歴にも残さない
+		const newerHistory = untilId != null ? full.slice(0, start) : reachedTop ? [] : full.filter(x => x.id > newestId);
+		// 上限で捨てた分は通常の取得で辿れるようにする
+		if (history.set(newerHistory, full.filter(x => x.id < oldestId))) this.canFetchOlder.value = true;
+		this.hasPagedBack = true;
+		this.items.value = page;
+		this.fetchOlderFailed.value = false;
+		return 'ok';
+	}
+
+	private addOlderHistory(removed: T[]): void {
+		// 上限で捨てた分は通常の取得で辿れるようにする
+		if (this.history?.addOlder(removed)) this.canFetchOlder.value = true;
 	}
 
 	public unshiftItems(newItems: T[], trim = true): void {
@@ -722,6 +897,8 @@ export class Paginator<
 
 	public removeItem(id: string): void {
 		// TODO: queueからも消す
+
+		this.history?.remove(id);
 
 		const index = this.items.value.findIndex(x => x.id === id);
 		if (index !== -1) {

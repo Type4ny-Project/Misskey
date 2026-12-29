@@ -81,6 +81,7 @@ import { globalEvents, useGlobalEvent } from '@/events.js';
 import { isSeparatorNeeded, getSeparatorInfo } from '@/utility/timeline-date-separate.js';
 import { Paginator } from '@/utility/paginator.js';
 import { useVirtualList } from '@/composables/use-virtual-list.js';
+import { NoteStateStore } from '@/utility/note-state-store.js';
 
 const props = withDefaults(defineProps<{
 	src: BasicTimelineType | 'mentions' | 'directs' | 'list' | 'antenna' | 'channel' | 'role' | 'hashtag';
@@ -216,6 +217,18 @@ onMounted(() => {
 
 // 設定の変更はリロード後に反映する
 const useVirtualScroll = prefer.s['experimental.enableTimelineVirtualScroll'];
+
+if (useVirtualScroll) {
+	// 描画範囲から外れたノートも、リアクションの更新やCWの開閉状態などを維持する
+	const noteStateStore = new NoteStateStore();
+	provide(DI.noteStateStore, noteStateStore);
+	watch(paginator.items, (items) => {
+		noteStateStore.retain(new Set(items.map(x => x.id)));
+	});
+	onUnmounted(() => {
+		noteStateStore.dispose();
+	});
+}
 
 // アニメーション有効かつ virtual scroll 無効のときは TransitionGroup のインスタンスになるため、要素のときだけ使う
 const listElRef = useTemplateRef<unknown>('listEl');

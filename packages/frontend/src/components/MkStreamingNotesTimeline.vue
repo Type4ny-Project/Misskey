@@ -16,7 +16,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 	<div v-else ref="rootEl">
 		<div v-if="paginator.hasNewerHistory.value" :class="$style.history">
 			<button class="_button" :class="$style.more" :disabled="paginator.fetchingNewerHistory.value" @click="restoreNewerHistory()">
-				<MkLoading v-if="paginator.fetchingNewerHistory.value" :inline="true"/>
+				<MkLoading v-if="paginator.fetchingNewerHistory.value" :em="true"/>
 				<template v-else>{{ newerHistoryFailed ? i18n.ts.retry : i18n.ts.loadMore }}</template>
 			</button>
 			<button v-if="newerHistoryFailed" class="_button" :class="$style.more" @click="reloadToNewest()">{{ i18n.ts.reload }}</button>

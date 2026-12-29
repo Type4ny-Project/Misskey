@@ -9,7 +9,8 @@ const MAX_ITEMS = 300;
 const KEEP_ABOVE = 60;
 const KEEP_BELOW = 60;
 // 先頭付近に近づいたら、切り離した新しい側の履歴を先読みする
-const PREFETCH_THRESHOLD = 10;
+// 素早い上方向スクロールでも1ページ分の余裕を持てるよう、1ページ相当の30件を基準にする
+const PREFETCH_THRESHOLD = 30;
 
 /**
  * ウィンドウ上限を超えたとき、表示範囲から十分に離れた新しい側を何件切り離せるか返す。

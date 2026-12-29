@@ -41,6 +41,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 			:style="isActuallyHidden ? 'filter: brightness(0.7);' : null"
 			:class="$style.image"
 			:marker="marker"
+			:preloadable="preloadable"
 		/>
 		<div
 			v-else-if="isActuallyHidden"
@@ -114,13 +115,24 @@ const emit = defineEmits<{
 
 const inTimeline = inject<boolean>('inTimeline', false);
 const thumbnailCache = inject(DI.timelineThumbnailCache, null);
-const lazyPlainImg = inTimeline && !prefer.s.enableHighQualityImagePlaceholders && !prefer.s.dataSaver.media;
-const plainImgRef = lazyPlainImg ? 'plainImg' : undefined;
-const plainImg = lazyPlainImg ? useTemplateRef<HTMLImageElement>('plainImg') : null;
-const plainImgNearViewport = plainImg != null ? useLazyImage(plainImg) : true;
 const hide = ref(true);
 const isRevealingByTap = ref(false);
 const isActuallyHidden = computed(() => hide.value && !isRevealingByTap.value);
+
+function isThumbnailEligible(): boolean {
+	const image = props.image;
+	if (isActuallyHidden.value || image.isSensitive || prefer.s.dataSaver.media) return false;
+	if (props.raw || prefer.s.loadRawImages || prefer.s.disableShowingAnimatedImages) return false;
+	if (['image/gif', 'image/apng'].includes(image.type)) return false;
+	const thumbnail = image.thumbnailUrl;
+	return Boolean(thumbnail && thumbnail !== image.url);
+}
+
+const preloadable = thumbnailCache == null ? undefined : isThumbnailEligible;
+const lazyPlainImg = inTimeline && !prefer.s.enableHighQualityImagePlaceholders && !prefer.s.dataSaver.media;
+const plainImgRef = lazyPlainImg ? 'plainImg' : undefined;
+const plainImg = lazyPlainImg ? useTemplateRef<HTMLImageElement>('plainImg') : null;
+const plainImgNearViewport = plainImg != null ? useLazyImage(plainImg, true, preloadable) : true;
 
 const url = computed(() => (props.raw || prefer.s.loadRawImages)
 	? props.image.url
@@ -132,12 +144,9 @@ const url = computed(() => (props.raw || prefer.s.loadRawImages)
 const onImageLoad = thumbnailCache == null ? undefined : (ev: Event) => {
 	const target = ev.target;
 	if (!(target instanceof HTMLImageElement) || !target.isConnected || window.document.hidden) return;
-	if (isActuallyHidden.value || props.image.isSensitive || prefer.s.dataSaver.media) return;
-	if (props.raw || prefer.s.loadRawImages || prefer.s.disableShowingAnimatedImages) return;
-	if (['image/gif', 'image/apng'].includes(props.image.type)) return;
-
+	if (!isThumbnailEligible()) return;
 	const thumbnail = props.image.thumbnailUrl;
-	if (!thumbnail || thumbnail === props.image.url || target.getAttribute('src') !== thumbnail) return;
+	if (!thumbnail || target.getAttribute('src') !== thumbnail) return;
 	// 元ファイルの寸法ではなく、実際に読み込んだサムネイルの画素数を上限に使う。
 	thumbnailCache.record(target.currentSrc, target.naturalWidth, target.naturalHeight);
 };

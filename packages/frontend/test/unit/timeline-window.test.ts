@@ -44,8 +44,9 @@ describe('getOlderTrimCount', () => {
 describe('shouldPrefetchNewerHistory', () => {
 	test('prefetches only when newer history exists and is near the top', () => {
 		expect(shouldPrefetchNewerHistory(0, true)).toBe(true);
-		expect(shouldPrefetchNewerHistory(10, true)).toBe(true);
-		expect(shouldPrefetchNewerHistory(11, true)).toBe(false);
+		expect(shouldPrefetchNewerHistory(29, true)).toBe(true);
+		expect(shouldPrefetchNewerHistory(30, true)).toBe(true);
+		expect(shouldPrefetchNewerHistory(31, true)).toBe(false);
 		expect(shouldPrefetchNewerHistory(0, false)).toBe(false);
 	});
 });

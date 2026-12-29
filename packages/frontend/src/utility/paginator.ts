@@ -77,6 +77,10 @@ export interface IPaginator<T = unknown, _T = T & MisskeyEntity> {
 
 	init(): Promise<void>;
 	reload(): Promise<void>;
+	/**
+	 * 履歴が分離した newest 順の TL で、最新 1 ページを取得して表示中の古い範囲を差し替える
+	 */
+	refreshNewest(options: { beforeApply: () => Promise<boolean>; signal?: AbortSignal }): Promise<'ok' | 'failed' | 'cancelled'>;
 	fetchOlder(): Promise<void>;
 	fetchNewer(options?: { toQueue?: boolean }): Promise<void>;
 	/**
@@ -147,6 +151,7 @@ export class Paginator<
 	private newerWindowTargetId: string | null = null;
 	private newerTrimGeneration = 0;
 	private olderTrimGeneration = 0;
+	private refreshNewestGeneration = 0;
 
 	// 配列内の要素をどのような順序で並べるか
 	// newest: 新しいものが先頭 (default)
@@ -206,6 +211,7 @@ export class Paginator<
 		this.getOldestId = this.getOldestId.bind(this);
 		this.init = this.init.bind(this);
 		this.reload = this.reload.bind(this);
+		this.refreshNewest = this.refreshNewest.bind(this);
 		this.fetchOlder = this.fetchOlder.bind(this);
 		this.fetchNewer = this.fetchNewer.bind(this);
 		this.fetchNewerHistory = this.fetchNewerHistory.bind(this);
@@ -251,21 +257,8 @@ export class Paginator<
 		} as E['req'];
 	}
 
-	public async init(): Promise<void> {
-		const generation = ++this.generation;
-		this.items.value = [];
-		this.aheadQueue = [];
-		this.queuedAheadItemsCount.value = 0;
-		this.fetching.value = true;
-		this.fetchingOlder.value = false;
-		this.fetchingNewer.value = false;
-		this.fetchingNewerHistory.value = false;
-		this.fetchOlderFailed.value = false;
-		this.newerWindowTargetId = null;
-		this.hasNewerHistory.value = false;
-		this.newerTrimGeneration++;
-
-		const data: E['req'] = {
+	private buildFirstFetchData(): E['req'] {
+		return {
 			...this.getBaseParams(),
 			limit: this.limit ?? FIRST_FETCH_LIMIT,
 			allowPartial: true,
@@ -279,16 +272,9 @@ export class Paginator<
 				untilDate: this.initialDate ?? undefined,
 			} : {}),
 		};
+	}
 
-		const apiRes = (await misskeyApi(this.endpoint, data).catch(() => null)) as T[] | null;
-		if (generation !== this.generation) return;
-
-		if (apiRes == null) {
-			this.error.value = true;
-			this.fetching.value = false;
-			return;
-		}
-
+	private normalizeFirstFetchResponse(apiRes: T[]): void {
 		// 逆順で返ってくるので
 		if ((this.initialId || this.initialDate) && this.initialDirection === 'newer') {
 			apiRes.reverse();
@@ -298,25 +284,97 @@ export class Paginator<
 			const item = apiRes[i];
 			if (i === 3) item._shouldInsertAd_ = true;
 		}
+	}
+
+	private updateCanFetchOnFirstFetch(length: number): void {
+		const canFetch = this.canFetchDetection === 'limit'
+			? length >= FIRST_FETCH_LIMIT
+			: length > 0 && !this.noPaging;
+		(this.initialDirection === 'older' ? this.canFetchOlder : this.canFetchNewer).value = canFetch;
+	}
+
+	private resetFetchState(): void {
+		this.fetchingOlder.value = false;
+		this.fetchingNewer.value = false;
+		this.fetchingNewerHistory.value = false;
+		this.fetchOlderFailed.value = false;
+		this.newerWindowTargetId = null;
+		this.hasNewerHistory.value = false;
+		this.newerTrimGeneration++;
+		this.olderTrimGeneration++;
+	}
+
+	public async init(): Promise<void> {
+		const generation = ++this.generation;
+		this.items.value = [];
+		this.aheadQueue = [];
+		this.queuedAheadItemsCount.value = 0;
+		this.fetching.value = true;
+		this.resetFetchState();
+
+		const apiRes = (await misskeyApi(this.endpoint, this.buildFirstFetchData()).catch(() => null)) as T[] | null;
+		if (generation !== this.generation) return;
+
+		if (apiRes == null) {
+			this.error.value = true;
+			this.fetching.value = false;
+			return;
+		}
+
+		this.normalizeFirstFetchResponse(apiRes);
 
 		this.pushItems(apiRes);
-
-		if (this.canFetchDetection === 'limit') {
-			if (apiRes.length < FIRST_FETCH_LIMIT) {
-				(this.initialDirection === 'older' ? this.canFetchOlder : this.canFetchNewer).value = false;
-			} else {
-				(this.initialDirection === 'older' ? this.canFetchOlder : this.canFetchNewer).value = true;
-			}
-		} else if (this.canFetchDetection === 'safe' || this.canFetchDetection == null) {
-			if (apiRes.length === 0 || this.noPaging) {
-				(this.initialDirection === 'older' ? this.canFetchOlder : this.canFetchNewer).value = false;
-			} else {
-				(this.initialDirection === 'older' ? this.canFetchOlder : this.canFetchNewer).value = true;
-			}
-		}
+		this.updateCanFetchOnFirstFetch(apiRes.length);
 
 		this.error.value = false;
 		this.fetching.value = false;
+	}
+
+	public async refreshNewest(options: { beforeApply: () => Promise<boolean>; signal?: AbortSignal }): Promise<'ok' | 'failed' | 'cancelled'> {
+		// 履歴を切り離していない通常のリストや初回取得中は対象外
+		if (this.fetching.value || this.newerWindowTargetId == null || options.signal?.aborted) return 'cancelled';
+
+		const generation = this.generation;
+		const refreshGeneration = ++this.refreshNewestGeneration;
+		const initialQueueIds = new Set(this.aheadQueue.map(x => x.id));
+		const apiRes = (await misskeyApi<T[]>(this.endpoint, this.buildFirstFetchData(), undefined, options.signal).catch(() => null)) as T[] | null;
+		if (options.signal?.aborted || generation !== this.generation || refreshGeneration !== this.refreshNewestGeneration) return 'cancelled';
+		if (apiRes == null) return 'failed';
+
+		const shouldApply = await options.beforeApply();
+		if (options.signal?.aborted || generation !== this.generation || refreshGeneration !== this.refreshNewestGeneration) return 'cancelled';
+		if (shouldApply !== true) return 'cancelled';
+
+		this.normalizeFirstFetchResponse(apiRes);
+
+		const apiNewestId = getNewestIdOf(apiRes);
+		// API の最新より古いキューは履歴の隙間を作るため接続しない。空ページでは待機中の新着だけを使う
+		const liveItems = this.aheadQueue.filter(item => apiNewestId != null
+			? item.id > apiNewestId
+			: !initialQueueIds.has(item.id));
+		const seenIds = new Set<string>();
+		const merged = [...liveItems, ...apiRes].filter(item => {
+			if (seenIds.has(item.id)) return false;
+			seenIds.add(item.id);
+			return true;
+		}).sort(compareNewestFirst);
+		const trimmed = merged.length > MAX_ITEMS;
+		const displayed = trimmed ? merged.slice(0, MAX_ITEMS) : merged;
+		if (this.order.value === 'oldest') displayed.reverse();
+
+		// 進行中の古い取得結果を反映させないよう世代を進める
+		this.generation++;
+		this.resetFetchState();
+		this.items.value = displayed;
+		this.aheadQueue = [];
+		this.queuedAheadItemsCount.value = 0;
+		this.error.value = false;
+		this.updateCanFetchOnFirstFetch(apiRes.length);
+		if (displayed.length > 0 && (apiRes.length === 0 || trimmed)) {
+			this.canFetchOlder.value = true;
+		}
+
+		return 'ok';
 	}
 
 	public reload(): Promise<void> {

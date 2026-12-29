@@ -79,6 +79,7 @@ const props = withDefaults(defineProps<{
 	forceBlurhash?: boolean;
 	onlyAvgColor?: boolean; // 軽量化のためにBlurhashを使わずに平均色だけを描画
 	marker?: string;
+	preloadable?: () => boolean;
 }>(), {
 	transition: null,
 	src: null,
@@ -94,7 +95,7 @@ const props = withDefaults(defineProps<{
 const inTimeline = inject<boolean>('inTimeline', false);
 const root = useTemplateRef('root');
 const img = useTemplateRef('img');
-const nearViewport = useLazyImage(root, inTimeline);
+const nearViewport = useLazyImage(root, inTimeline, props.preloadable);
 const effectiveSrc = computed(() => {
 	if (!nearViewport.value || (inTimeline && props.forceBlurhash)) return null;
 	return props.src != null && props.src !== '' ? props.src : null;

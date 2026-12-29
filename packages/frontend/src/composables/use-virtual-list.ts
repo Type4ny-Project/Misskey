@@ -32,6 +32,10 @@ export function useVirtualList<T extends { id: string }>(options: {
 	listEl: Readonly<Ref<HTMLElement | null>>;
 	enabled: boolean;
 	estimatedItemHeight?: number;
+	/**
+	 * リスト先頭が見えているときに先頭へアイテムが追加されたら、追加されたアイテムをフェードインさせ、既存のアイテムを滑らかに下げる
+	 */
+	animatePrepend?: boolean;
 }): {
 	rows: ComputedRef<VirtualListRow<T>[]>;
 	paddingTop: ComputedRef<number>;
@@ -286,8 +290,20 @@ export function useVirtualList<T extends { id: string }>(options: {
 		}
 	}, { immediate: true, flush: 'post' });
 
+	// 先頭に追加されたアイテムの数 (アニメーション待ち)
+	let pendingPrependCount = 0;
+
 	// アイテムが増減したら、描画前に描画範囲をアンカーに合わせてずらしておく
-	watch(ids, (newIds) => {
+	watch(ids, (newIds, oldIds) => {
+		// アンカーが無い (= 先頭が見えている) ときに先頭へ追加された場合だけアニメーションする
+		const el = listEl.value;
+		if (options.animatePrepend && anchor == null && el != null && oldIds.length > 0 && newIds[0] !== oldIds[0] && isVisible() && getViewport(el).top <= 0) {
+			const index = newIds.indexOf(oldIds[0]);
+			pendingPrependCount = index > 0 ? index : 0;
+		} else {
+			pendingPrependCount = 0;
+		}
+
 		const idSet = new Set(newIds);
 		for (const id of heights.keys()) {
 			if (!idSet.has(id)) heights.delete(id);
@@ -320,7 +336,45 @@ export function useVirtualList<T extends { id: string }>(options: {
 	watch(ids, () => {
 		restoreAnchor();
 		updateRange();
+
+		if (pendingPrependCount > 0) {
+			playPrependAnimation(pendingPrependCount);
+			pendingPrependCount = 0;
+		}
 	}, { flush: 'post' });
+
+	/**
+	 * TransitionGroup は描画範囲の変化でも行の出入りをアニメーションしてしまうため使わず、
+	 * 先頭への追加時だけ同じ動き (追加: フェードイン、既存: 移動) を Web Animations API で再現する
+	 */
+	function playPrependAnimation(count: number) {
+		const el = listEl.value;
+		if (el == null || !isVisible()) return;
+
+		const addedHeight = offsets.value[Math.min(count, ids.value.length)];
+		const addedIds = new Set(ids.value.slice(0, count));
+		const container = scrollContainer.value;
+		const viewportBottom = container != null ? container.getBoundingClientRect().bottom : window.innerHeight;
+		const timing: KeyframeAnimationOptions = { duration: 700, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' };
+
+		for (const row of el.querySelectorAll<HTMLElement>(':scope > [data-virtual-id]')) {
+			// アニメーション開始時点で画面より下にある行は動かしても見えないので省く
+			if (row.getBoundingClientRect().top - addedHeight > viewportBottom) break;
+			const id = row.dataset.virtualId;
+			if (id != null && addedIds.has(id)) {
+				const height = heights.get(id) ?? estimatedItemHeight;
+				row.animate([
+					{ opacity: 0, transform: `translateY(${-Math.min(64, height)}px)` },
+					{ opacity: 1, transform: 'none' },
+				], timing);
+			} else if (addedHeight > 0) {
+				row.animate([
+					{ transform: `translateY(${-addedHeight}px)` },
+					{ transform: 'none' },
+				], timing);
+			}
+		}
+	}
 
 	function forgetAnchor() {
 		anchor = null;

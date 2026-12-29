@@ -5,11 +5,15 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 <template>
 <PageWithHeader v-model:tab="src" :actions="headerActions" :tabs="$i ? headerTabs : headerTabsWhenNotLogin" :swipable="true" :displayMyAvatar="true" :canOmitTitle="true">
-	<div class="_spacer" style="--MI_SPACER-w: 800px;">
-		<MkTip v-if="isBasicTimeline(src)" :k="`tl.${src}`" style="margin-bottom: var(--MI-margin);">
-			{{ i18n.ts._timelineDescription[src] }}
-		</MkTip>
-		<MkPostForm v-if="prefer.r.showFixedPostForm.value || (src.startsWith('channel:') && prefer.r.showFixedPostFormInChannel)" :class="$style.postForm" class="_panel" fixed style="margin-bottom: var(--MI-margin);" :channel="src.startsWith('channel:') ? currentChannel : undefined"/>
+	<template #pinned>
+		<div class="_spacer" :class="$style.pinned" style="--MI_SPACER-w: 800px;">
+			<MkTip v-if="isBasicTimeline(src)" :k="`tl.${src}`" style="margin-bottom: var(--MI-margin);">
+				{{ i18n.ts._timelineDescription[src] }}
+			</MkTip>
+			<MkPostForm v-if="prefer.r.showFixedPostForm.value || (src.startsWith('channel:') && prefer.r.showFixedPostFormInChannel)" :class="$style.postForm" class="_panel" fixed style="margin-bottom: var(--MI-margin);" :channel="src.startsWith('channel:') ? currentChannel : undefined"/>
+		</div>
+	</template>
+	<div class="_spacer" :class="$style.main" style="--MI_SPACER-w: 800px;">
 		<MkStreamingNotesTimeline
 			ref="tlComponent"
 			:key="src + withRenotes + withReplies + onlyFiles + withSensitive"
@@ -413,6 +417,14 @@ definePage(() => ({
 	margin: var(--MI-margin) auto 0 auto;
 	padding: 8px 16px;
 	border-radius: 32px;
+}
+
+.pinned.pinned {
+	padding-bottom: 0;
+}
+
+.main.main {
+	padding-top: 0;
 }
 
 .postForm {

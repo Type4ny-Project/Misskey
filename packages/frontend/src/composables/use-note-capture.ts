@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { onUnmounted, reactive } from 'vue';
+import { getCurrentScope, onScopeDispose, reactive } from 'vue';
 import * as Misskey from 'misskey-js';
 import { EventEmitter } from 'eventemitter3';
 import { createVisibilityAwareInterval } from '@@/js/interval.js';
@@ -107,7 +107,7 @@ function pollingSubscribe(props: {
 	pollingEnqueue(note);
 	fetchEvent.on(note.id, onFetched);
 
-	onUnmounted(() => {
+	onScopeDispose(() => {
 		pollingDequeue(note);
 		fetchEvent.off(note.id, onFetched);
 	});
@@ -174,7 +174,7 @@ function realtimeSubscribe(props: {
 	capture(true);
 	connection.on('_connected_', onStreamConnected);
 
-	onUnmounted(() => {
+	onScopeDispose(() => {
 		decapture(true);
 		connection.off('_connected_', onStreamConnected);
 	});
@@ -291,25 +291,30 @@ export function useNoteCapture(props: {
 		$note.pollChoices = choices;
 	}
 
-	function subscribe() {
-		if (mock) {
-			// モックモードでは購読しない
-			return;
-		}
+	const scope = getCurrentScope();
+	let subscribed = false;
 
-		if ($i && store.s.realtimeMode) {
-			realtimeSubscribe({
-				note,
-			});
-		} else {
-			pollingSubscribe({
-				note,
-				$note,
-			});
-		}
+	function subscribe() {
+		// モックモードでは購読しない
+		if (mock || subscribed || scope == null || !scope.active) return;
+		subscribed = true;
+
+		// 操作時に後から呼ばれた場合も、破棄時に購読を解除できるようにする
+		scope.run(() => {
+			if ($i && store.s.realtimeMode) {
+				realtimeSubscribe({
+					note,
+				});
+			} else {
+				pollingSubscribe({
+					note,
+					$note,
+				});
+			}
+		});
 	}
 
-	onUnmounted(() => {
+	onScopeDispose(() => {
 		noteEvents.off(`reacted:${note.id}`, onReacted);
 		noteEvents.off(`unreacted:${note.id}`, onUnreacted);
 		noteEvents.off(`pollVoted:${note.id}`, onPollVoted);

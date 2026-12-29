@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { computed, shallowReactive, ref } from 'vue';
+import { computed, inject, onScopeDispose, shallowReactive, ref } from 'vue';
 import type { Ref } from 'vue';
 import * as mfm from 'mfm-js';
 import * as Misskey from 'misskey-js';
@@ -30,12 +30,12 @@ import { prefer } from '@/preferences.js';
 import { getPluginHandlers } from '@/plugin.js';
 import { $i } from '@/i.js';
 import { i18n } from '@/i18n.js';
-import { globalEvents, useGlobalEvent } from '@/events.js';
+import { globalEvents } from '@/events.js';
 import MkUsersTooltip from '@/components/MkUsersTooltip.vue';
 import MkReactionsViewerDetails from '@/components/MkReactionsViewer.details.vue';
 import MkRippleEffect from '@/components/MkRippleEffect.vue';
 import { notePage } from '@@/js/note.js';
-import type { DI as DIType } from '@/di.js';
+import { DI } from '@/di.js';
 import type { ExtractInjectedType } from '@/types/misc.js';
 import type { MenuItem } from '@/types/menu.js';
 
@@ -58,7 +58,7 @@ export interface UseNoteElements {
 export interface UseNoteOptions {
 	inTimeline?: boolean;
 	tl_withSensitive?: Ref<boolean>;
-	inChannel?: ExtractInjectedType<typeof DIType['inChannel']>;
+	inChannel?: ExtractInjectedType<typeof DI['inChannel']>;
 	currentClip?: Ref<Misskey.entities.Clip | null> | null;
 	currentAntenna?: Ref<Misskey.entities.Antenna | null> | null;
 }
@@ -74,18 +74,11 @@ export function checkBuiltinSoftMute(
 	return false;
 }
 
-/** MkNote, MkNoteDetailedの共通ロジック */
-export function useNote(
-	props: UseNoteProps,
-	els: UseNoteElements = {},
-	options: UseNoteOptions = {},
-) {
-	const inTimeline = options.inTimeline ?? false;
-	const tl_withSensitive = options.tl_withSensitive ?? ref(true);
-	const inChannel = options.inChannel ?? null;
-	const currentClip = options.currentClip ?? null;
-	const currentAntenna = options.currentAntenna ?? null;
-
+/**
+ * ノートの状態を作り、購読を始める。
+ * NoteStateStore で保持するとコンポーネントより長く生きるため、コンポーネントのライフサイクルに依存しないこと
+ */
+function createNoteState(props: UseNoteProps, inTimeline: boolean, tl_withSensitive: Ref<boolean>) {
 	// プラグインの割り込み処理
 	let rawNote = deepClone(props.note);
 	let hideByPlugin = false;
@@ -135,37 +128,101 @@ export function useNote(
 	const muted = ref($i ? checkNoteWordMute(appearNote, $i, $i.mutedWords) || checkBuiltinSoftMute(appearNote, inTimeline && !tl_withSensitive.value) : false);
 	const hardMuted = props.withHardMute && $i ? checkNoteWordMute(appearNote, $i, $i.hardMutedWords) : false;
 
-	// 導出値
-	const isMyRenote = $i != null && ($i.id === note.userId);
 	const parsed = computed(() => appearNote.text ? mfm.parse(appearNote.text) : null);
 	const urls = computed(() => parsed.value ? extractUrlFromMfm(parsed.value).filter(url =>
 		getLocalUrlCard(url) == null && getLocalContent(url) == null && appearNote.renote?.url !== url && appearNote.renote?.uri !== url,
 	) : null);
 	const isLong = computed(() => shouldCollapsed(appearNote, urls.value ?? []));
 	const collapsed = ref(appearNote.cw == null && isLong.value);
-	const canRenote = ['public', 'home'].includes(appearNote.visibility) || (appearNote.visibility === 'followers' && appearNote.userId === $i?.id);
-	const showTicker = (prefer.s.instanceTicker === 'always') || (prefer.s.instanceTicker === 'remote' && appearNote.user.instance);
 	const renoteCollapsed = ref(prefer.s.collapseRenotes && isRenote && (($i && ($i.id === note.userId || $i.id === appearNote.userId)) || ($appearNote.myReaction != null)));
 
-	const pleaseLoginContext: OpenOnRemoteOptions = {
-		type: 'lookup',
-		url: `https://${host}/notes/${appearNote.id}`,
-	};
-
 	// グローバルイベントの監視
-	useGlobalEvent('noteUpdated', (updatedNote) => {
+	const onNoteUpdated = (updatedNote: Misskey.entities.Note) => {
 		if (updatedNote.id === appearNote.id) {
 			Object.assign(appearNote, deepClone(updatedNote));
 		} else if (updatedNote.id === note.id) {
 			Object.assign(note, deepClone(updatedNote));
 		}
-	});
+	};
 
-	useGlobalEvent('noteDeleted', (noteId) => {
+	const onNoteDeleted = (noteId: Misskey.entities.Note['id']) => {
 		if (noteId === note.id || noteId === appearNote.id) {
 			isDeleted.value = true;
 		}
+	};
+
+	globalEvents.on('noteUpdated', onNoteUpdated);
+	globalEvents.on('noteDeleted', onNoteDeleted);
+	onScopeDispose(() => {
+		globalEvents.off('noteUpdated', onNoteUpdated);
+		globalEvents.off('noteDeleted', onNoteDeleted);
 	});
+
+	return {
+		note,
+		isRenote,
+		appearNote,
+		$appearNote,
+		subscribeManuallyToNoteCapture,
+		hideByPlugin,
+		showContent,
+		isDeleted,
+		translating,
+		translation,
+		muted,
+		hardMuted,
+		parsed,
+		urls,
+		isLong,
+		collapsed,
+		renoteCollapsed,
+	};
+}
+
+/** MkNote, MkNoteDetailedの共通ロジック */
+export function useNote(
+	props: UseNoteProps,
+	els: UseNoteElements = {},
+	options: UseNoteOptions = {},
+) {
+	const inTimeline = options.inTimeline ?? false;
+	const tl_withSensitive = options.tl_withSensitive ?? ref(true);
+	const inChannel = options.inChannel ?? null;
+	const currentClip = options.currentClip ?? null;
+	const currentAntenna = options.currentAntenna ?? null;
+
+	// バーチャルスクロール中は、描画範囲から外れても状態と購読を維持する
+	const noteStateStore = props.mock ? null : inject(DI.noteStateStore, null);
+	const createState = () => createNoteState(props, inTimeline, tl_withSensitive);
+	const {
+		note,
+		isRenote,
+		appearNote,
+		$appearNote,
+		subscribeManuallyToNoteCapture,
+		hideByPlugin,
+		showContent,
+		isDeleted,
+		translating,
+		translation,
+		muted,
+		hardMuted,
+		parsed,
+		urls,
+		isLong,
+		collapsed,
+		renoteCollapsed,
+	} = noteStateStore != null ? noteStateStore.getOrCreate(props.note.id, createState) : createState();
+
+	// 導出値
+	const isMyRenote = $i != null && ($i.id === note.userId);
+	const canRenote = ['public', 'home'].includes(appearNote.visibility) || (appearNote.visibility === 'followers' && appearNote.userId === $i?.id);
+	const showTicker = (prefer.s.instanceTicker === 'always') || (prefer.s.instanceTicker === 'remote' && appearNote.user.instance);
+
+	const pleaseLoginContext: OpenOnRemoteOptions = {
+		type: 'lookup',
+		url: `https://${host}/notes/${appearNote.id}`,
+	};
 
 	// ツールチップのセットアップ (Mockでない場合のみ)
 	if (!props.mock) {

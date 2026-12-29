@@ -95,7 +95,7 @@ createVisibilityAwareInterval(() => {
 function pollingSubscribe(props: {
 	note: Pick<Misskey.entities.Note, 'id' | 'createdAt'>;
 	$note: ReactiveNoteData;
-}) {
+}): () => void {
 	const { note, $note } = props;
 
 	function onFetched(data: Pick<Misskey.entities.Note, 'reactions' | 'reactionEmojis'>): void {
@@ -111,11 +111,17 @@ function pollingSubscribe(props: {
 		pollingDequeue(note);
 		fetchEvent.off(note.id, onFetched);
 	});
+
+	return () => {
+		// 参照数は変えずに期限だけ延ばす
+		const data = pollingQueue.get(note.id);
+		if (data != null) pollingQueue.set(note.id, { ...data, lastAddedAt: Date.now() });
+	};
 }
 
 function realtimeSubscribe(props: {
 	note: Pick<Misskey.entities.Note, 'id' | 'createdAt'>;
-}): void {
+}): () => void {
 	const note = props.note;
 	const connection = useStream();
 
@@ -178,6 +184,13 @@ function realtimeSubscribe(props: {
 		decapture(true);
 		connection.off('_connected_', onStreamConnected);
 	});
+
+	return () => {
+		// サーバーは購読数が上限を超えると古いものから解除するため、購読し直す。
+		// サーバー側は参照数を数えているので、増えないよう先に解除する
+		decapture(false);
+		capture(false);
+	};
 }
 
 export type ReactiveNoteData = {
@@ -198,6 +211,8 @@ export function useNoteCapture(props: {
 }): {
 	$note: Reactive<ReactiveNoteData>;
 	subscribe: () => void;
+	/** 購読中であれば、購読の期限切れやサーバー側での解除に備えて更新する */
+	renew: () => void;
 } {
 	const { note, parentNote, mock } = props;
 
@@ -292,26 +307,34 @@ export function useNoteCapture(props: {
 	}
 
 	const scope = getCurrentScope();
-	let subscribed = false;
+	let renewSubscription: (() => void) | null = null;
+
+	function renew() {
+		if (scope?.active) renewSubscription?.();
+	}
 
 	function subscribe() {
 		// モックモードでは購読しない
-		if (mock || subscribed || scope == null || !scope.active) return;
-		subscribed = true;
+		if (mock || scope == null || !scope.active) return;
+
+		if (renewSubscription != null) {
+			renewSubscription();
+			return;
+		}
 
 		// 操作時に後から呼ばれた場合も、破棄時に購読を解除できるようにする
-		scope.run(() => {
+		renewSubscription = scope.run(() => {
 			if ($i && store.s.realtimeMode) {
-				realtimeSubscribe({
+				return realtimeSubscribe({
 					note,
 				});
 			} else {
-				pollingSubscribe({
+				return pollingSubscribe({
 					note,
 					$note,
 				});
 			}
-		});
+		}) ?? null;
 	}
 
 	onScopeDispose(() => {
@@ -331,6 +354,7 @@ export function useNoteCapture(props: {
 				subscribe: () => {
 					subscribe();
 				},
+				renew,
 			};
 		}
 	} else {
@@ -341,6 +365,7 @@ export function useNoteCapture(props: {
 				subscribe: () => {
 					subscribe();
 				},
+				renew,
 			};
 		}
 	}
@@ -352,5 +377,6 @@ export function useNoteCapture(props: {
 		subscribe: () => {
 			// すでに購読しているので何もしない
 		},
+		renew,
 	};
 }

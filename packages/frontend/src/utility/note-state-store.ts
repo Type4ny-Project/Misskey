@@ -15,6 +15,10 @@ import type { EffectScope } from 'vue';
 export class NoteStateStore {
 	private entries = new Map<string, { scope: EffectScope; state: unknown; }>();
 
+	public has(id: string): boolean {
+		return this.entries.has(id);
+	}
+
 	/**
 	 * 保持している状態を返す。なければ create で作る。
 	 * create 内の watch や onScopeDispose は、コンポーネントではなく状態の寿命に従う。

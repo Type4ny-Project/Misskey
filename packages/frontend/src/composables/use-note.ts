@@ -111,7 +111,7 @@ function createNoteState(props: UseNoteProps, inTimeline: boolean, tl_withSensit
 	const appearNote = shallowReactive(getAppearNote(note) ?? note);
 
 	// キャプチャ（ストリーム購読）
-	const { $note: $appearNote, subscribe: subscribeManuallyToNoteCapture } = useNoteCapture({
+	const { $note: $appearNote, subscribe: subscribeManuallyToNoteCapture, renew: renewNoteCapture } = useNoteCapture({
 		note: appearNote,
 		parentNote: note,
 		mock: props.mock,
@@ -164,6 +164,7 @@ function createNoteState(props: UseNoteProps, inTimeline: boolean, tl_withSensit
 		appearNote,
 		$appearNote,
 		subscribeManuallyToNoteCapture,
+		renewNoteCapture,
 		hideByPlugin,
 		showContent,
 		isDeleted,
@@ -194,12 +195,14 @@ export function useNote(
 	// バーチャルスクロール中は、描画範囲から外れても状態と購読を維持する
 	const noteStateStore = props.mock ? null : inject(DI.noteStateStore, null);
 	const createState = () => createNoteState(props, inTimeline, tl_withSensitive);
+	const isStateKept = noteStateStore?.has(props.note.id) ?? false;
 	const {
 		note,
 		isRenote,
 		appearNote,
 		$appearNote,
 		subscribeManuallyToNoteCapture,
+		renewNoteCapture,
 		hideByPlugin,
 		showContent,
 		isDeleted,
@@ -213,6 +216,8 @@ export function useNote(
 		collapsed,
 		renoteCollapsed,
 	} = noteStateStore != null ? noteStateStore.getOrCreate(props.note.id, createState) : createState();
+
+	if (isStateKept) renewNoteCapture();
 
 	// 導出値
 	const isMyRenote = $i != null && ($i.id === note.userId);

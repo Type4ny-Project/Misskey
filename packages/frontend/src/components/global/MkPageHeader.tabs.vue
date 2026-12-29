@@ -74,6 +74,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
 	(ev: 'update:tab', key: string): void;
 	(ev: 'tabClick', key: string): void;
+	(ev: 'tabReselect', key: string): void;
 }>();
 
 const el = useTemplateRef('el');
@@ -91,7 +92,13 @@ function getTabStyle(t: Tab) {
 	}
 }
 
+let tabBeforeMousedown: string | undefined;
+let mousedownPending = false;
+
 function onTabMousedown(tab: Tab, ev: MouseEvent): void {
+	tabBeforeMousedown = props.tab;
+	mousedownPending = true;
+
 	// ユーザビリティの観点からmousedown時にはonClickは呼ばない
 	if (tab.key) {
 		emit('update:tab', tab.key);
@@ -99,7 +106,15 @@ function onTabMousedown(tab: Tab, ev: MouseEvent): void {
 }
 
 function onTabClick(t: Tab, ev: PointerEvent): void {
+	// mousedownで選択が更新されるため、マウス/タッチ操作ではmousedown時点の選択で再選択を判定する
+	// キーボード操作などmousedownを経ないクリックは現在の選択で判定する
+	const previousTab = mousedownPending && ev.detail !== 0 ? tabBeforeMousedown : props.tab;
+	const isReselect = t.key === previousTab;
+	mousedownPending = false;
+	tabBeforeMousedown = undefined;
+
 	emit('tabClick', t.key);
+	if (isReselect) emit('tabReselect', t.key);
 
 	if (t.onClick) {
 		ev.preventDefault();

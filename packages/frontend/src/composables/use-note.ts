@@ -408,6 +408,7 @@ export function useNote(
 		} else {
 			const { menu, cleanup } = getNoteMenu({
 				note,
+				myReactions: $appearNote.myReactions,
 				translating,
 				translation,
 				currentClip: currentClip?.value,
@@ -421,6 +422,7 @@ export function useNote(
 		if (props.mock || els.menuButton == null) return;
 		const { menu, cleanup } = getNoteMenu({
 			note,
+			myReactions: $appearNote.myReactions,
 			translating,
 			translation,
 			currentClip: currentClip?.value,

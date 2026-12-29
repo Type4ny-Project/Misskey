@@ -21,7 +21,8 @@ const displayedRooms = shallowReactive(new Map<string, CacheEntry>());
 const hiddenRooms = new Map<string, CacheEntry>();
 const observerCounts = new Map<string, number>();
 const pendingUserIds = new Set<string>();
-const inFlightUserIds = new Set<string>();
+// 同一世代内だけで重複要求を抑止し、旧世代の要求は新世代を阻まない。
+const inFlightUserIds = new Map<string, number>();
 let flushTimer: number | null = null;
 let streamStarted = false;
 let streamDisconnected = false;
@@ -88,16 +89,16 @@ function release(userId: string): void {
 async function flush(): Promise<void> {
 	flushTimer = null;
 	const userIds: string[] = [];
+	const epoch = cacheEpoch;
 	for (const userId of pendingUserIds) {
 		if (userIds.length >= 100) break;
-		if (!inFlightUserIds.has(userId)) userIds.push(userId);
+		if (inFlightUserIds.get(userId) !== epoch) userIds.push(userId);
 	}
 	for (const userId of userIds) {
 		pendingUserIds.delete(userId);
-		inFlightUserIds.add(userId);
+		inFlightUserIds.set(userId, epoch);
 	}
 	if (userIds.length === 0) return;
-	const epoch = cacheEpoch;
 	try {
 		const active = await misskeyApi('calls/users/active-rooms', { userIds });
 		if (epoch === cacheEpoch) {
@@ -121,7 +122,9 @@ async function flush(): Promise<void> {
 			}
 		}
 	} finally {
-		for (const userId of userIds) inFlightUserIds.delete(userId);
+		for (const userId of userIds) {
+			if (inFlightUserIds.get(userId) === epoch) inFlightUserIds.delete(userId);
+		}
 		if (pendingUserIds.size > 0) scheduleFlush();
 	}
 }

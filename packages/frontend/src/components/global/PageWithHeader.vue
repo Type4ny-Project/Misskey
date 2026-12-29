@@ -21,7 +21,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		<template #footer>
 			<slot name="footer"></slot>
 			<div v-if="prefer.s.showPageTabBarBottom && (props.tabs?.length ?? 0) > 0" :class="$style.footerTabs">
-				<MkTabs v-model:tab="tab" :tabs="props.tabs" :centered="true" :tabHighlightUpper="true" @tabClick="key => { if (key === tab) scrollToTop(); }"/>
+				<MkTabs v-model:tab="tab" :tabs="props.tabs" :centered="true" :tabHighlightUpper="true" @tabReselect="scrollToTop"/>
 			</div>
 		</template>
 	</MkStickyContainer>

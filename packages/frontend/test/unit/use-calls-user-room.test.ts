@@ -98,7 +98,7 @@ describe('useCallsUserRoom caching', () => {
 		await settle();
 		expect(noCall.value).toBeNull();
 		expect(fixture.api).toHaveBeenCalledTimes(2);
-		scopes[1].stop();
+		scopes[2].stop();
 		const noCallRemounted = mount('user-b');
 		await settle();
 		expect(noCallRemounted.value).toBeNull();
@@ -210,6 +210,53 @@ describe('useCallsUserRoom caching', () => {
 		await settle();
 		expect(remounted.value).toBe('room-a');
 		expect(fixture.api).toHaveBeenCalledTimes(1);
+	});
+
+	test('refetches in a new generation while an old request is in flight and keeps the new in-flight state', async () => {
+		const oldPending = deferred<Array<{ userId: string; roomId: string }>>();
+		const newPending = deferred<Array<{ userId: string; roomId: string }>>();
+		fixture.api.mockReturnValueOnce(oldPending.promise).mockReturnValueOnce(newPending.promise);
+		const first = mount('user-a');
+		await settle();
+		expect(fixture.api).toHaveBeenCalledTimes(1);
+
+		fixture.channelHandlers.get('updated')?.({ action: 'ended', room: { id: 'room-old' } });
+		await settle();
+		expect(fixture.api).toHaveBeenCalledTimes(2);
+		expect(fixture.api.mock.calls[1][1]).toEqual({ userIds: ['user-a'] });
+
+		oldPending.resolve([{ userId: 'user-a', roomId: 'room-old' }]);
+		await settle();
+		expect(first.value).toBeNull();
+
+		scopes[0].stop();
+		const remounted = mount('user-a');
+		await settle();
+		expect(fixture.api).toHaveBeenCalledTimes(2);
+
+		newPending.resolve([{ userId: 'user-a', roomId: 'room-new' }]);
+		await settle();
+		expect(remounted.value).toBe('room-new');
+		expect(fixture.api).toHaveBeenCalledTimes(2);
+	});
+
+	test('keeps the new value when an old-generation response resolves after the new one', async () => {
+		const oldPending = deferred<Array<{ userId: string; roomId: string }>>();
+		fixture.api.mockReturnValueOnce(oldPending.promise);
+		const room = mount('user-a');
+		await settle();
+		expect(fixture.api).toHaveBeenCalledTimes(1);
+
+		activeRooms.set('user-a', 'room-new');
+		fixture.channelHandlers.get('updated')?.({ action: 'ended', room: { id: 'room-old' } });
+		await settle();
+		expect(room.value).toBe('room-new');
+		expect(fixture.api).toHaveBeenCalledTimes(2);
+
+		oldPending.resolve([{ userId: 'user-a', roomId: 'room-old' }]);
+		await settle();
+		expect(room.value).toBe('room-new');
+		expect(fixture.api).toHaveBeenCalledTimes(2);
 	});
 
 	test('does not cache failures and retries after remount', async () => {

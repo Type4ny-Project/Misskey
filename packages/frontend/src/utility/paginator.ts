@@ -544,24 +544,36 @@ export class Paginator<
 			normalized.sort(compareNewestFirst);
 			if (normalized.length === 0) return 'failed';
 
-			const knownIds = new Set(this.items.value.map(x => x.id));
-			for (const item of this.aheadQueue) knownIds.add(item.id);
+			const itemIds = new Set(this.items.value.map(x => x.id));
+			const queuedIds = new Set(this.aheadQueue.map(x => x.id));
 
 			// 元の切り離し目標より新しいものはライブ側としてキューへ、それ以外は履歴として items へ分離する
 			const historyAdditions: T[] = [];
 			const liveAdditions: T[] = [];
+			const restoredFromQueueIds = new Set<string>();
 			for (const item of normalized) {
-				if (knownIds.has(item.id)) continue;
-				if (item.id > targetId) liveAdditions.push(item);
-				else historyAdditions.push(item);
+				if (item.id > targetId) {
+					if (itemIds.has(item.id) || queuedIds.has(item.id)) continue;
+					liveAdditions.push(item);
+				} else {
+					if (itemIds.has(item.id)) continue;
+					// 取得済みの履歴範囲に該当するキュー内IDは履歴へ戻すためキューから除く
+					if (queuedIds.has(item.id)) restoredFromQueueIds.add(item.id);
+					historyAdditions.push(item);
+				}
 			}
 
 			if (historyAdditions.length > 0 || liveAdditions.length > 0) {
 				// items を変更する直前に呼び出し側でスクロール位置を保持できるようにする
 				if (historyAdditions.length > 0 && options.beforeApply?.() === false) return 'cancelled';
 
+				if (restoredFromQueueIds.size > 0) {
+					this.aheadQueue = this.aheadQueue.filter(x => !restoredFromQueueIds.has(x.id));
+				}
 				if (liveAdditions.length > 0) {
 					this.aheadQueue = [...this.aheadQueue, ...liveAdditions].sort(compareNewestFirst).slice(0, MAX_QUEUE_ITEMS);
+				}
+				if (restoredFromQueueIds.size > 0 || liveAdditions.length > 0) {
 					this.queuedAheadItemsCount.value = this.aheadQueue.length;
 				}
 

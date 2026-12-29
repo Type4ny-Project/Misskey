@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/vue';
-import { defineComponent, h } from 'vue';
+import { defineComponent, h, ref } from 'vue';
 import * as Misskey from 'misskey-js';
 
 const mocks = vi.hoisted(() => ({
@@ -61,6 +61,8 @@ vi.mock('@/components/MkRippleEffect.vue', () => ({ default: {} }));
 const { useNote } = await import('@/composables/use-note.js');
 const { noteEvents } = await import('@/composables/use-note-capture.js');
 const { globalEvents } = await import('@/events.js');
+const os = await import('@/os.js');
+const { getNoteMenu } = await import('@/utility/get-note-menu.js');
 
 function makeNote(overrides: Record<string, unknown> = {}): Misskey.entities.Note {
 	const now = new Date().toISOString();
@@ -104,11 +106,11 @@ function makeNote(overrides: Record<string, unknown> = {}): Misskey.entities.Not
 	} as unknown as Misskey.entities.Note;
 }
 
-function renderUseNote(note: Misskey.entities.Note) {
+function renderUseNote(note: Misskey.entities.Note, options: { mock?: boolean; els?: Parameters<typeof useNote>[1] } = {}) {
 	let state!: ReturnType<typeof useNote>;
 	render(defineComponent({
 		setup() {
-			state = useNote({ note, mock: true }, {}, {});
+			state = useNote({ note, mock: options.mock ?? true }, options.els ?? {}, {});
 			return () => h('div');
 		},
 	}));
@@ -196,6 +198,69 @@ describe('useNote', () => {
 
 		expect(source.myReactions).toEqual(['👍']);
 		expect(state.$appearNote.myReactions).toEqual(['👍', '🎉']);
+	});
+
+	test('reflects current myReactions in both menu paths without modifying source notes', () => {
+		mocks.me = { id: 'me', mutedWords: [], hardMutedWords: [] };
+		const nested = { ...makeNote({ id: 'nested-1', myReaction: '👍' }), myReactions: ['👍'] };
+		const source = {
+			...makeNote({ id: 'renote-1', text: null, renoteId: nested.id, renote: nested, poll: null }),
+			myReactions: [],
+		};
+		const menuButton = ref(document.createElement('button'));
+		const state = renderUseNote(source, { mock: false, els: { menuButton } });
+		vi.mocked(getNoteMenu).mockReturnValue({ menu: [], cleanup: vi.fn() } as never);
+		vi.mocked(os.popupMenu).mockResolvedValue(undefined as never);
+		vi.mocked(os.contextMenu).mockResolvedValue(undefined as never);
+
+		noteEvents.emit('reacted:nested-1', { userId: 'me', reaction: '🎉' });
+		expect(state.$appearNote.myReactions).toEqual(['👍', '🎉']);
+
+		state.showMenu();
+		expect(getNoteMenu).toHaveBeenLastCalledWith(expect.objectContaining({
+			note: state.note,
+			myReactions: ['👍', '🎉'],
+		}));
+
+		state.onContextmenu({ preventDefault: vi.fn(), target: document.createElement('div') } as unknown as PointerEvent);
+		expect(getNoteMenu).toHaveBeenLastCalledWith(expect.objectContaining({
+			note: state.note,
+			myReactions: ['👍', '🎉'],
+		}));
+
+		expect(state.appearNote.id).toBe('nested-1');
+		expect(source.myReactions).toEqual([]);
+		expect(source.renote).toBe(nested);
+		expect(nested.myReactions).toEqual(['👍']);
+	});
+
+	test('uses the quote note own myReactions and preserves an empty array', () => {
+		mocks.me = { id: 'me', mutedWords: [], hardMutedWords: [] };
+		const nested = { ...makeNote({ id: 'quoted-1', myReaction: '❤️' }), myReactions: ['❤️'] };
+		const source = {
+			...makeNote({ id: 'quote-1', text: 'quote', renoteId: nested.id, renote: nested, myReaction: '👍' }),
+			myReactions: [] as string[],
+		};
+		const menuButton = ref(document.createElement('button'));
+		const state = renderUseNote(source, { mock: false, els: { menuButton } });
+		vi.mocked(getNoteMenu).mockReturnValue({ menu: [], cleanup: vi.fn() } as never);
+		vi.mocked(os.popupMenu).mockResolvedValue(undefined as never);
+
+		state.showMenu();
+		expect(getNoteMenu).toHaveBeenLastCalledWith(expect.objectContaining({
+			note: state.note,
+			myReactions: [],
+		}));
+
+		noteEvents.emit('reacted:quote-1', { userId: 'me', reaction: '🎉' });
+		state.showMenu();
+		expect(getNoteMenu).toHaveBeenLastCalledWith(expect.objectContaining({
+			note: state.note,
+			myReactions: ['🎉'],
+		}));
+		expect(state.appearNote.id).toBe('quote-1');
+		expect(source.myReactions).toEqual([]);
+		expect(nested.myReactions).toEqual(['❤️']);
 	});
 
 	test('gives plugins an independent deep copy and does not modify source data', () => {

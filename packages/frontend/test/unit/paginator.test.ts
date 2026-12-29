@@ -275,6 +275,30 @@ test('fetchNewerHistory excludes items already in the new-note queue', async () 
 	expect(paginator.items.value.map(item => item.id)).toEqual(['0006', '0005', '0004', '0003', '0002', '0001']);
 });
 
+test('fetchNewerHistory moves queued notes in the fetched history range back into items and keeps newer live notes queued', async () => {
+	api.mockResolvedValueOnce(notes('0005', '0004', '0003', '0002', '0001'));
+	const paginator = new Paginator('notes/search-by-tag', { params: { tag: 'test' } });
+	await paginator.init();
+	expect(paginator.trimNewer(3)).toBe(3);
+	expect(paginator.items.value.map(item => item.id)).toEqual(['0002', '0001']);
+
+	// 遅延して届いた新着通知と、さらに新しい新着をキューに保持する
+	paginator.prepend(notes('0003')[0] as Parameters<typeof paginator.prepend>[0]);
+	paginator.enqueue(notes('0006')[0] as Parameters<typeof paginator.enqueue>[0]);
+	expect(paginator.queuedAheadItemsCount.value).toBe(2);
+
+	api.mockResolvedValueOnce(notes('0003', '0004', '0005'));
+	await expect(paginator.fetchNewerHistory()).resolves.toBe('ok');
+	expect(api).toHaveBeenLastCalledWith('notes/search-by-tag', expect.objectContaining({ sinceId: '0002' }));
+	expect(paginator.items.value.map(item => item.id)).toEqual(['0005', '0004', '0003', '0002', '0001']);
+	expect(paginator.hasNewerHistory.value).toBe(false);
+	expect(paginator.queuedAheadItemsCount.value).toBe(1);
+
+	paginator.releaseQueue();
+	expect(paginator.items.value.map(item => item.id)).toEqual(['0006', '0005', '0004', '0003', '0002', '0001']);
+	expect(paginator.queuedAheadItemsCount.value).toBe(0);
+});
+
 test('fetchNewerHistory stops when only already-known queued notes are returned', async () => {
 	api.mockResolvedValueOnce(notes('0005', '0004', '0003', '0002', '0001'));
 	const paginator = new Paginator('notes/search-by-tag', { params: { tag: 'test' } });

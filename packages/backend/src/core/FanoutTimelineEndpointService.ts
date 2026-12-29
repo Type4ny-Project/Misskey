@@ -75,7 +75,7 @@ export class FanoutTimelineEndpointService {
 		const ascending = ps.sinceId && !ps.untilId;
 		const idCompare: (a: string, b: string) => number = ascending ? (a, b) => a < b ? -1 : 1 : (a, b) => a > b ? -1 : 1;
 
-		const redisResultIds = await this.fanoutTimelineService.getMergedIds(ps.redisTimelines, ps.untilId, ps.sinceId);
+		const redisResultIds = await this.fanoutTimelineService.getMergedIds(ps.redisTimelines, ps.untilId, ps.sinceId, ps.useDbFallback);
 
 		let noteIds = redisResultIds.slice(0, ps.limit);
 		const oldestNoteId = ascending ? redisResultIds[0] : redisResultIds[redisResultIds.length - 1];

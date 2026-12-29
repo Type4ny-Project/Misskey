@@ -10,7 +10,9 @@ const KEEP_ABOVE = 60;
 const KEEP_BELOW = 60;
 // 先頭付近に近づいたら、切り離した新しい側の履歴を先読みする
 // 素早い上方向スクロールでも1ページ分の余裕を持てるよう、1ページ相当の30件を基準にする
-const PREFETCH_THRESHOLD = 30;
+export const PREFETCH_THRESHOLD = 30;
+// 本体が少ないときに、表示範囲の前後に残っていれば先読みしない件数
+const MIN_PREFETCH_MARGIN = 5;
 
 /**
  * ウィンドウ上限を超えたとき、表示範囲から十分に離れた新しい側を何件切り離せるか返す。
@@ -37,6 +39,14 @@ export function getOlderTrimCount(itemCount: number, visibleEndIndex: number): n
 	return Math.min(excess, removable);
 }
 
-export function shouldPrefetchNewerHistory(visibleStartIndex: number, hasNewerHistory: boolean): boolean {
-	return hasNewerHistory && visibleStartIndex <= PREFETCH_THRESHOLD;
+/**
+ * 本体の端まで何件に近づいたら隣接ページを先読みするかを返す。
+ * 直接取得した直後のように本体が少ないときに30件手前から先読みすると、前後のページを続けて取得してしまうため絞る。
+ */
+export function getPrefetchMargin(itemCount: number): number {
+	return Math.min(PREFETCH_THRESHOLD, Math.max(MIN_PREFETCH_MARGIN, itemCount - PREFETCH_THRESHOLD * 2));
+}
+
+export function shouldPrefetchNewerHistory(visibleStartIndex: number, hasNewerHistory: boolean, margin = PREFETCH_THRESHOLD): boolean {
+	return hasNewerHistory && visibleStartIndex <= margin;
 }

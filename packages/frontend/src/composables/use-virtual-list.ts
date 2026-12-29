@@ -49,10 +49,23 @@ export function useVirtualList<T extends { id: string }>(options: {
 	paddingBottom: ComputedRef<number>;
 	forgetAnchor: () => void;
 	/**
+	 * 計測済みならその高さ、未計測なら推定高さを返す (切り離したアイテムの仮行に使う)
+	 */
+	getItemHeight: (id: string) => number;
+	/**
 	 * 先頭が見えている状態 (viewportTop <= 0) から履歴を先頭に追加する直前に呼ぶ。
 	 * 通常の新着 prepend と違い、追加前の先頭アイテムが動かないようアンカーを維持する。
 	 */
 	keepAnchorForPrepend: () => void;
+	/**
+	 * 明示的な先頭へのスムーズスクロールを始めるときに呼ぶ。先頭側の leadingCount 件 (仮行) を飛ばし、
+	 * それより後ろの範囲を流しながら移動する。スクロールの全高と位置は変えない。
+	 * 一番上に見えている行が飛ばす範囲にある場合は何もしない。
+	 *
+	 * 成功してリストを差し替えるときは forgetAnchor を呼ぶ。
+	 * それ以外で終了するときは、戻り値の関数か signal で、表示していた行の実際の位置へ移す。
+	 */
+	beginScrollToTop: (leadingCount: number, signal?: AbortSignal) => () => void;
 } {
 	const { items, listEl, enabled } = options;
 	const estimatedItemHeight = options.estimatedItemHeight ?? DEFAULT_ESTIMATED_ITEM_HEIGHT;
@@ -68,6 +81,8 @@ export function useVirtualList<T extends { id: string }>(options: {
 			paddingBottom: computed(() => 0),
 			forgetAnchor: () => {},
 			keepAnchorForPrepend: () => {},
+			beginScrollToTop: () => () => {},
+			getItemHeight: () => estimatedItemHeight,
 		};
 	}
 
@@ -81,6 +96,11 @@ export function useVirtualList<T extends { id: string }>(options: {
 	// KeepAlive で非アクティブになっている間は行を描画せず、高さの合計だけを維持する
 	const deactivated = ref(false);
 	const savedTotalHeight = ref<number | null>(null);
+
+	// 先頭への移動中、リストの中身を上にずらしている量
+	const shift = shallowRef(0);
+	// 先頭への移動中の状態。boundary は飛ばす範囲の直後の行
+	let motion: { boundaryId: string; boundaryIndex: number; startScrollTop: number; } | null = null;
 
 	const offsets = computed(() => {
 		if (deactivated.value) return [0];
@@ -103,12 +123,14 @@ export function useVirtualList<T extends { id: string }>(options: {
 
 	const paddingTop = computed(() => {
 		if (deactivated.value) return 0;
-		return offsets.value[Math.min(start.value, ids.value.length)];
+		return Math.max(0, offsets.value[Math.min(start.value, ids.value.length)] - shift.value);
 	});
 	const paddingBottom = computed(() => {
 		if (deactivated.value) return savedTotalHeight.value ?? 0;
 		const o = offsets.value;
-		return o[o.length - 1] - o[Math.min(end.value, ids.value.length)];
+		// paddingTop と合わせた量は変えず、全高を保つ
+		const top = o[Math.min(start.value, ids.value.length)];
+		return o[o.length - 1] - o[Math.min(end.value, ids.value.length)] + Math.min(shift.value, top);
 	});
 
 	// 表示範囲の先頭にあるアイテムと、そのビューポート上端からの距離
@@ -125,17 +147,28 @@ export function useVirtualList<T extends { id: string }>(options: {
 		return el != null && el.isConnected && el.getClientRects().length > 0;
 	}
 
+	function getScrollTop(): number {
+		return scrollContainer.value?.scrollTop ?? window.scrollY;
+	}
+
+	/** 開始位置では 0、先頭に着いたときに飛ばす範囲の高さになる */
+	function getShift(): number {
+		if (motion == null) return 0;
+		const progress = Math.min(1, Math.max(0, getScrollTop() / motion.startScrollTop));
+		return offsets.value[motion.boundaryIndex] * (1 - progress);
+	}
+
 	/**
-	 * リスト先頭を 0 とした座標系での、ビューポートの上端と高さ
+	 * リスト先頭を 0 とした座標系での、ビューポートの上端と高さ (上端は表示上ずらしている分を含む)
 	 */
 	function getViewport(el: HTMLElement): { top: number; height: number; } {
 		const listTop = el.getBoundingClientRect().top;
 		const container = scrollContainer.value;
 		if (container != null) {
 			const rect = container.getBoundingClientRect();
-			return { top: rect.top + container.clientTop - listTop, height: container.clientHeight };
+			return { top: rect.top + container.clientTop - listTop + getShift(), height: container.clientHeight };
 		}
-		return { top: -listTop, height: window.innerHeight };
+		return { top: -listTop + getShift(), height: window.innerHeight };
 	}
 
 	function scrollBy(delta: number) {
@@ -172,7 +205,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 	function restoreAnchor() {
 		const el = listEl.value;
 		if (anchor == null || el == null) return;
-		if (options.isScrollCorrectionSuppressed?.()) {
+		if (motion != null || options.isScrollCorrectionSuppressed?.()) {
 			// 抑止中はスクロール位置を動かさず、現在見えている位置を新しい基準にする
 			captureAnchor(getViewport(el).top);
 			return;
@@ -202,15 +235,21 @@ export function useVirtualList<T extends { id: string }>(options: {
 		const overscan = Math.max(viewport.height, MIN_OVERSCAN);
 		const pxRange = computeRange(offsets.value, viewport.top - overscan, viewportBottom + overscan);
 		const nextVisibleRange = computeRange(offsets.value, viewport.top, viewportBottom);
+		// 移動中は飛ばす範囲を描画しない (paddingTop が負にならないようにするためでもある)
+		const minStart = motion?.boundaryIndex ?? 0;
+		nextVisibleRange.start = Math.max(minStart, nextVisibleRange.start);
+		nextVisibleRange.end = Math.max(nextVisibleRange.start, nextVisibleRange.end);
 		if (nextVisibleRange.start !== visibleRange.value.start || nextVisibleRange.end !== visibleRange.value.end) {
 			visibleRange.value = nextVisibleRange;
 		}
-		const rangeStart = Math.max(0, Math.min(pxRange.start, nextVisibleRange.start - MIN_OVERSCAN_ITEMS));
+		const rangeStart = Math.max(minStart, Math.min(pxRange.start, nextVisibleRange.start - MIN_OVERSCAN_ITEMS));
 		const rangeEnd = Math.min(ids.value.length, Math.max(pxRange.end, nextVisibleRange.end + MIN_OVERSCAN_ITEMS));
 		if (rangeStart !== start.value) start.value = rangeStart;
 		if (rangeEnd !== end.value) end.value = rangeEnd;
+		shift.value = getShift();
 
-		if (capture) captureAnchor(viewport.top);
+		// 先頭が見えている場合は capture しないときもアンカーを捨て、新着を通常どおり表示できるようにする
+		if (capture || viewport.top <= 0) captureAnchor(viewport.top);
 	}
 
 	function setHeight(row: HTMLElement, height: number): boolean {
@@ -373,6 +412,19 @@ export function useVirtualList<T extends { id: string }>(options: {
 			if (!idSet.has(id)) heights.delete(id);
 		}
 
+		if (motion != null) {
+			const index = newIds.indexOf(motion.boundaryId);
+			// 境目の行が削除されたときは、同じ位置に繰り上がった行を境目にする
+			if (index !== -1) {
+				motion.boundaryIndex = index;
+			} else if (motion.boundaryIndex < newIds.length) {
+				motion.boundaryId = newIds[motion.boundaryIndex];
+			} else {
+				motion = null;
+				shift.value = 0;
+			}
+		}
+
 		if (anchor != null) {
 			const index = newIds.indexOf(anchor.id);
 			if (index === -1) {
@@ -445,7 +497,14 @@ export function useVirtualList<T extends { id: string }>(options: {
 		}
 	}
 
+	function getItemHeight(id: string): number {
+		return heights.get(id) ?? estimatedItemHeight;
+	}
+
 	function forgetAnchor() {
+		// リストを差し替えて先頭を表示するので、ずらした分をスクロール位置に反映せず破棄する
+		motion = null;
+		shift.value = 0;
 		anchor = null;
 		restoreAtTop = false;
 	}
@@ -457,6 +516,35 @@ export function useVirtualList<T extends { id: string }>(options: {
 		captureAnchor(getViewport(el).top, true);
 	}
 
+	/** ずらすのをやめ、表示していた行が同じ場所に残るスクロール位置へ移す */
+	function endScrollToTop(target: NonNullable<typeof motion>) {
+		if (motion !== target) return;
+		const delta = getShift();
+		motion = null;
+		shift.value = 0;
+		// 非表示のときは共有しているスクロール位置を動かさない (復帰時にアンカーから戻す)
+		if (deactivated.value || !isVisible()) return;
+		if (delta >= 1) scrollBy(delta);
+		updateRange();
+	}
+
+	function beginScrollToTop(leadingCount: number, signal?: AbortSignal): () => void {
+		if (motion != null) endScrollToTop(motion);
+		const el = listEl.value;
+		if (signal?.aborted || el == null || deactivated.value || !isVisible()) return () => {};
+		if (leadingCount <= 0 || leadingCount >= ids.value.length) return () => {};
+		const startScrollTop = getScrollTop();
+		const leadingHeight = offsets.value[leadingCount];
+		if (startScrollTop <= leadingHeight || getViewport(el).top + (stickyTop?.value ?? 0) < leadingHeight) return () => {};
+
+		const target = { boundaryId: ids.value[leadingCount], boundaryIndex: leadingCount, startScrollTop };
+		motion = target;
+		updateRange();
+		// アンマウントに伴う中断では DOM がまだ残っているため、終わるのを待ってから判断する
+		signal?.addEventListener('abort', () => queueMicrotask(() => endScrollToTop(target)), { once: true });
+		return () => endScrollToTop(target);
+	}
+
 	function deactivate() {
 		if (deactivated.value) return;
 
@@ -466,14 +554,16 @@ export function useVirtualList<T extends { id: string }>(options: {
 		}
 		if (anchor != null) restoreAtTop = true;
 		pendingPrependCount = 0;
+		// アンカーは表示していた行を指しているので、ずれを捨てるだけで復帰時にその行へ戻る
+		motion = null;
+		shift.value = 0;
 
-		// 行を消してもリスト全体の高さが変わらないように、高さの合計を保存してから計測値を解放する
+		// 行を消してもリスト全体の高さが変わらないように、高さの合計を保存する。
+		// 計測値は復帰後にスクロールバーの位置と長さが変わらないように保持する (削除されたアイテムの分は ids の監視で解放する)
 		savedTotalHeight.value = offsets.value[offsets.value.length - 1] ?? 0;
 		deactivated.value = true;
 		start.value = 0;
 		end.value = 0;
-		heights.clear();
-		heightsVersion.value++;
 
 		stopObserving();
 	}
@@ -486,13 +576,13 @@ export function useVirtualList<T extends { id: string }>(options: {
 		const el = listEl.value;
 		if (el != null) startObserving(el);
 
-		// padding が推定高さベースの全体高さに切り替わった DOM を反映してから位置を復元する
+		// padding が保持した高さに基づく値に切り替わった DOM を反映してから位置を復元する
 		nextTick(() => {
 			if (deactivated.value) return;
 			const currentEl = listEl.value;
 			if (currentEl == null) return;
 			restoreAnchor();
-			// 推定高さのままアンカーを取り直すと隣の行にずれるため、実測後の再取得に任せる
+			// 非表示中に増えた未計測の行があるとアンカーが隣の行にずれるため、再取得は実測後に任せる
 			updateRange(false);
 			syncObservedRows();
 		});
@@ -503,6 +593,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 	onUnmounted(() => {
 		stopObserving();
 		heights.clear();
+		motion = null;
 		anchor = null;
 	});
 
@@ -513,5 +604,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 		paddingBottom,
 		forgetAnchor,
 		keepAnchorForPrepend,
+		beginScrollToTop,
+		getItemHeight,
 	};
 }

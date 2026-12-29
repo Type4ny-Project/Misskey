@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, test } from 'vitest';
-import { getNewerTrimCount, getOlderTrimCount, shouldPrefetchNewerHistory } from '@/utility/timeline-window.js';
+import { getNewerTrimCount, getOlderTrimCount, getPrefetchMargin, shouldPrefetchNewerHistory } from '@/utility/timeline-window.js';
 
 describe('getNewerTrimCount', () => {
 	test('returns 0 while the window is within the limit', () => {
@@ -38,6 +38,16 @@ describe('getOlderTrimCount', () => {
 	test('trims the excess or the safely removable amount, whichever is smaller', () => {
 		expect(getOlderTrimCount(330, 20)).toBe(30);
 		expect(getOlderTrimCount(600, 500)).toBe(40);
+	});
+});
+
+describe('getPrefetchMargin', () => {
+	test('narrows the margin while only a few notes are loaded', () => {
+		expect(getPrefetchMargin(30)).toBe(5);
+		expect(getPrefetchMargin(60)).toBe(5);
+		expect(getPrefetchMargin(75)).toBe(15);
+		expect(getPrefetchMargin(90)).toBe(30);
+		expect(getPrefetchMargin(300)).toBe(30);
 	});
 });
 

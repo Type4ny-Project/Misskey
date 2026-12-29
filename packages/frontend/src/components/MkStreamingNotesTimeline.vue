@@ -12,17 +12,29 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 	<MkError v-else-if="paginator.error.value" @retry="reloadTimeline()"/>
 
-	<div v-else-if="paginator.items.value.length === 0" key="_empty_">
+	<div v-else-if="displayItems.length === 0" key="_empty_">
 		<slot name="empty"><MkResult type="empty" :text="i18n.ts.noNotes"/></slot>
 	</div>
 
 	<div v-else ref="rootEl">
-		<div v-if="paginator.hasNewerHistory.value" :class="$style.history">
-			<button class="_button" :class="$style.more" :disabled="historyLoading" @click="restoreNewerHistory()">
-				<MkLoading v-if="historyLoading" :em="true"/>
-				<template v-else>{{ newerHistoryFailed ? i18n.ts.retry : i18n.ts.loadMore }}</template>
+		<!-- 仮行が無いまま新しい側が切り離されている場合 (削除などで仮行が空になった場合) の導線 -->
+		<div v-if="paginator.hasNewerHistory.value && timelineHistory?.newer.value.length === 0" :class="$style.history">
+			<button class="_button" :class="$style.more" :disabled="paginator.fetchingNewerHistory.value" @click="historyLoader?.load()">
+				<MkLoading v-if="paginator.fetchingNewerHistory.value" :em="true"/>
+				<template v-else>{{ i18n.ts.loadMore }}</template>
 			</button>
-			<button v-if="newerHistoryFailed" class="_button" :class="$style.more" @click="reloadToNewest()">{{ i18n.ts.reload }}</button>
+		</div>
+		<!-- 高さを変えると読んでいる位置がずれるため、高さ0のstickyに重ねて表示する -->
+		<div v-if="historyLoader?.state.value != null" :class="$style.historyStatus">
+			<div :class="$style.historyStatusContent">
+				<MkLoading v-if="historyLoader.state.value === 'loading'" :em="true" role="status" :aria-label="i18n.ts.loading"/>
+				<button v-else-if="historyLoader.state.value === 'manual'" class="_button" :class="$style.historyButton" @click="historyLoader.load()">{{ i18n.ts.loadMore }}</button>
+				<template v-else>
+					<span :class="$style.historyError" role="status">{{ i18n.ts.cannotLoad }}</span>
+					<button class="_button" :class="$style.historyButton" @click="historyLoader.load()">{{ i18n.ts.retry }}</button>
+					<button class="_button" :class="$style.historyButton" @click="reloadToNewest()">{{ i18n.ts.reload }}</button>
+				</template>
+			</div>
 		</div>
 		<div v-if="paginator.queuedAheadItemsCount.value > 0" :class="[$style.new, { [$style.overlay]: useVirtualScroll }]">
 			<div :class="$style.newContent">
@@ -44,11 +56,12 @@ SPDX-License-Identifier: AGPL-3.0-only
 			tag="div"
 		>
 			<template v-for="{ item: note, index: i } in virtualList.rows.value" :key="note.id">
-				<div v-if="i > 0 && isSeparatorNeeded(paginator.items.value[i -1].createdAt, note.createdAt)" :data-scroll-anchor="note.id" :data-virtual-id="useVirtualScroll ? note.id : undefined">
+				<div v-if="'placeholder' in note" :class="$style.placeholder" :style="{ height: `${virtualList.getItemHeight(note.id)}px` }" aria-hidden="true"></div>
+				<div v-else-if="i > 0 && isSeparatorNeeded(displayItems[i -1].createdAt, note.createdAt)" :data-scroll-anchor="note.id" :data-virtual-id="useVirtualScroll ? note.id : undefined">
 					<div :class="$style.date">
-						<span><i class="ti ti-chevron-up"></i> {{ getSeparatorInfo(paginator.items.value[i -1].createdAt, note.createdAt)?.prevText }}</span>
+						<span><i class="ti ti-chevron-up"></i> {{ getSeparatorInfo(displayItems[i -1].createdAt, note.createdAt)?.prevText }}</span>
 						<span style="height: 1em; width: 1px; background: var(--MI_THEME-divider);"></span>
-						<span>{{ getSeparatorInfo(paginator.items.value[i -1].createdAt, note.createdAt)?.nextText }} <i class="ti ti-chevron-down"></i></span>
+						<span>{{ getSeparatorInfo(displayItems[i -1].createdAt, note.createdAt)?.nextText }} <i class="ti ti-chevron-down"></i></span>
 					</div>
 					<MkNote :class="$style.note" :note="note" :withHardMute="true"/>
 				</div>
@@ -61,7 +74,18 @@ SPDX-License-Identifier: AGPL-3.0-only
 				<MkNote v-else :class="$style.note" :note="note" :withHardMute="true" :data-scroll-anchor="note.id" :data-virtual-id="useVirtualScroll ? note.id : undefined"/>
 			</template>
 		</component>
-		<button v-show="paginator.canFetchOlder.value" key="_more_" v-appear="prefer.s.enableInfiniteScroll ? paginator.fetchOlder : null" :disabled="paginator.fetchingOlder.value" class="_button" :class="$style.more" @click="paginator.fetchOlder">
+		<!-- 古い側の仮行がある間も、高さを保つためにボタンの場所は残す。
+			v-appear は交差の変化でしか呼ばれないため、仮行が無くなったら作り直す -->
+		<button
+			v-show="paginator.canFetchOlder.value"
+			:key="hasOlderPlaceholders ? '_more_hidden_' : '_more_'"
+			v-appear="prefer.s.enableInfiniteScroll ? onAppearOlder : null"
+			:disabled="hasOlderPlaceholders || paginator.fetchingOlder.value"
+			:style="hasOlderPlaceholders ? { visibility: 'hidden' } : undefined"
+			class="_button"
+			:class="$style.more"
+			@click="paginator.fetchOlder()"
+		>
 			<div v-if="!paginator.fetchingOlder.value">{{ i18n.ts.loadMore }}</div>
 			<MkLoading v-else :inline="true"/>
 		</button>
@@ -70,7 +94,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { computed, watch, onUnmounted, onDeactivated, provide, useTemplateRef, TransitionGroup, onMounted, shallowRef, ref, markRaw } from 'vue';
+import { computed, watch, onUnmounted, onDeactivated, provide, useTemplateRef, TransitionGroup, onMounted, markRaw, nextTick } from 'vue';
 import * as Misskey from 'misskey-js';
 import { useInterval } from '@@/js/use-interval.js';
 import { useDocumentVisibility } from '@@/js/use-document-visibility.js';
@@ -86,18 +110,18 @@ import { instance } from '@/instance.js';
 import { prefer } from '@/preferences.js';
 import { store } from '@/store.js';
 import MkNote from '@/components/MkNote.vue';
-import MkButton from '@/components/MkButton.vue';
 import { i18n } from '@/i18n.js';
 import { DI } from '@/di.js';
 import { useGlobalEvent } from '@/events.js';
 import { isSeparatorNeeded, getSeparatorInfo } from '@/utility/timeline-date-separate.js';
 import { Paginator } from '@/utility/paginator.js';
 import { MIN_OVERSCAN_ITEMS, useVirtualList } from '@/composables/use-virtual-list.js';
+import { useTimelineHistory } from '@/composables/use-timeline-history.js';
 import { provideTimelineImagePreload } from '@/composables/use-lazy-image.js';
 import { useScrollTopSuppression } from '@/composables/use-scroll-top-suppression.js';
 import type { ScrollTopOperation } from '@/composables/use-scroll-top-suppression.js';
 import { NoteStateStore } from '@/utility/note-state-store.js';
-import { getNewerTrimCount, getOlderTrimCount, shouldPrefetchNewerHistory } from '@/utility/timeline-window.js';
+import { getNewerTrimCount, getOlderTrimCount } from '@/utility/timeline-window.js';
 import { createTimelineThumbnailCache } from '@/utility/timeline-thumbnail-cache.js';
 
 const props = withDefaults(defineProps<{
@@ -253,6 +277,8 @@ if (useVirtualScroll) {
 		if (state === 'hidden') thumbnailCache.clear();
 	});
 	onDeactivated(() => {
+		releaseHeightLock?.();
+		historyLoader?.cancel();
 		thumbnailCache.clear();
 		clearDeferredSound();
 	});
@@ -268,8 +294,16 @@ const listEl = computed<HTMLElement | null>(() => listElRef.value instanceof HTM
 
 const scrollTopSuppression = useScrollTopSuppression();
 
+// 切り離したノートは仮行として並べ、スクロールバーの位置と長さを保つ
+const timelineHistory = useVirtualScroll ? paginator.enableTimelineHistory() : null;
+const displayItems = timelineHistory == null ? paginator.items : computed(() => [
+	...timelineHistory.newer.value,
+	...paginator.items.value,
+	...timelineHistory.older.value,
+]);
+
 const virtualList = useVirtualList({
-	items: paginator.items,
+	items: displayItems,
 	listEl,
 	enabled: useVirtualScroll,
 	// MkNote の contain-intrinsic-size と合わせる
@@ -292,10 +326,58 @@ function isTop() {
 
 let scrollContainer: HTMLElement | null = null;
 
-function onScrollContainerScroll() {
+function onScrollContainerScrollEnd(ev: Event) {
+	if (ev.target === scrollContainer) historyLoader?.onScrollEnd();
+}
+
+function onScrollContainerScroll(ev: Event) {
+	// 仮想スクロールでは capture で登録するので、子要素のスクロールは無視する
+	if (ev.target !== scrollContainer) return;
+	historyLoader?.onScroll();
 	const el = rootEl.value;
 	if (scrollContainer == null || el == null || !el.isConnected || !scrollContainer.isConnected) return;
 	if (isTop()) paginator.releaseQueue();
+}
+
+// 縦スクロールバーを掴んでいる間に全体の高さが変わると、ブラウザがつまみの位置に追従できなくなるため高さを固定する
+function onScrollContainerPointerDown(ev: PointerEvent) {
+	const container = scrollContainer;
+	const el = rootEl.value;
+	if (container == null || el == null || ev.target !== container || ev.button !== 0 || ev.pointerType === 'touch') return;
+
+	// 幅を取らないオーバーレイバーは判定できないので固定しない
+	const style = window.getComputedStyle(container);
+	const borderLeft = Number.parseFloat(style.borderLeftWidth) || 0;
+	const borderRight = Number.parseFloat(style.borderRightWidth) || 0;
+	const barWidth = container.offsetWidth - container.clientWidth - borderLeft - borderRight;
+	if (barWidth < 1) return;
+	const rect = container.getBoundingClientRect();
+	const barLeft = container.clientLeft - borderLeft >= 1 ? rect.left + borderLeft : rect.right - borderRight - barWidth;
+	const y = ev.clientY - rect.top - container.clientTop;
+	if (ev.clientX < barLeft || ev.clientX >= barLeft + barWidth || y < 0 || y >= container.clientHeight) return;
+
+	releaseHeightLock?.();
+	const { height, overflow } = el.style;
+	el.style.height = `${el.getBoundingClientRect().height}px`;
+	el.style.overflow = 'clip'; // hidden と違い、中の sticky が効き続ける
+
+	const listeners = new AbortController();
+	releaseHeightLock = () => {
+		releaseHeightLock = null;
+		listeners.abort();
+		el.style.height = height;
+		el.style.overflow = overflow;
+	};
+	// 掴んでいる間は取得を止めているので、離した位置を一度評価する。scrollend が来ないこともあるため終了として扱う
+	const onRelease = () => {
+		releaseHeightLock?.();
+		historyLoader?.onScrollEnd();
+	};
+	// pointerdown は、離した通知を取りこぼした場合の保険
+	for (const type of ['pointerup', 'pointercancel', 'mouseup', 'pointerdown']) {
+		window.addEventListener(type, onRelease, { capture: true, signal: listeners.signal });
+	}
+	window.addEventListener('blur', onRelease, { signal: listeners.signal }); // capture にすると子要素の blur も拾ってしまう
 }
 
 const rootEl = useTemplateRef('rootEl');
@@ -303,71 +385,82 @@ watch(rootEl, (el) => {
 	if (el && scrollContainer == null) {
 		scrollContainer = getScrollContainer(el);
 		if (scrollContainer == null) return;
-		scrollContainer.addEventListener('scroll', onScrollContainerScroll, { passive: true }); // ほんとはscrollendにしたいけどiosが非対応
+		scrollContainer.addEventListener('scroll', onScrollContainerScroll, { capture: useVirtualScroll, passive: true }); // ほんとはscrollendにしたいけどiosが非対応
+		// 仮想スクロールでは、表示範囲の更新より先にスクロール中と知らせるため capture にする
+		if (useVirtualScroll) {
+			scrollContainer.addEventListener('scrollend', onScrollContainerScrollEnd, { passive: true });
+			scrollContainer.addEventListener('pointerdown', onScrollContainerPointerDown, { passive: true });
+		}
 	}
 }, { immediate: true });
 
 onUnmounted(() => {
 	if (scrollContainer) {
-		scrollContainer.removeEventListener('scroll', onScrollContainerScroll);
+		scrollContainer.removeEventListener('scroll', onScrollContainerScroll, useVirtualScroll);
+		scrollContainer.removeEventListener('scrollend', onScrollContainerScrollEnd);
+		scrollContainer.removeEventListener('pointerdown', onScrollContainerPointerDown);
 	}
+	releaseHeightLock?.();
 });
-
-const newerHistoryFailed = ref(false);
-const historyLoading = computed(() => paginator.fetchingNewerHistory.value || scrollTopSuppression.isActive());
 
 function isListVisible(): boolean {
 	const el = listEl.value;
 	return el != null && el.isConnected && el.getClientRects().length > 0 && window.document.visibilityState !== 'hidden';
 }
 
+// 縦スクロールバーを掴んでいる間だけ設定する
+let releaseHeightLock: (() => void) | null = null;
+
+const historyLoader = timelineHistory == null ? null : useTimelineHistory({
+	history: timelineHistory,
+	paginator,
+	displayItems,
+	rows: virtualList.rows,
+	visibleRange: virtualList.visibleRange,
+	auto: prefer.s.enableInfiniteScroll,
+	canRun: () => !scrollTopSuppression.isActive() && !paginator.fetching.value && isListVisible(),
+	isDraggingScrollbar: () => releaseHeightLock != null,
+	keepAnchor: virtualList.keepAnchorForPrepend,
+});
+
+const hasOlderPlaceholders = computed(() => (timelineHistory?.older.value.length ?? 0) > 0);
+
+// v-appear は mounted 時の関数を使い続けるため、条件は呼び出しのたびに確認する
+function onAppearOlder() {
+	if (timelineHistory != null) {
+		// 古い側の仮行があるときは、表示範囲に応じた再取得に任せる
+		if (hasOlderPlaceholders.value) return;
+		// 先頭への移動中や直接取得中に末端を読み込まない。失敗後はボタン操作まで再試行しない
+		if (scrollTopSuppression.isActive() || historyLoader?.isJumping() || paginator.fetchOlderFailed.value) return;
+	}
+	paginator.fetchOlder();
+}
+
 function maintainWindow() {
-	if (scrollTopSuppression.isActive()) return;
+	if (historyLoader == null || timelineHistory == null) return;
+	if (scrollTopSuppression.isActive()) {
+		historyLoader.cancel();
+		return;
+	}
 
 	const rows = virtualList.rows.value;
 	if (rows.length === 0) return;
 
-	const visibleStart = rows[0].index;
-	const visibleEnd = rows[rows.length - 1].index + 1;
+	// 仮行を除いた、本体の items 上の描画範囲
+	const newerCount = timelineHistory.newer.value.length;
+	const visibleStart = rows[0].index - newerCount;
+	const visibleEnd = rows[rows.length - 1].index + 1 - newerCount;
 	const itemCount = paginator.items.value.length;
 
 	const newerTrimCount = getNewerTrimCount(itemCount, visibleStart);
 	const olderTrimCount = getOlderTrimCount(itemCount, visibleEnd);
-	if (newerTrimCount > 0 || olderTrimCount > 0) {
+	if ((newerTrimCount > 0 || olderTrimCount > 0) && !historyLoader.isJumping()) {
 		if (!isListVisible()) return;
 		if (newerTrimCount > 0 && paginator.trimNewer(newerTrimCount) > 0) return;
 		if (olderTrimCount > 0 && paginator.trimOlder(olderTrimCount) > 0) return;
 	}
 
-	if (
-		prefer.s.enableInfiniteScroll &&
-		!newerHistoryFailed.value &&
-		shouldPrefetchNewerHistory(visibleStart, paginator.hasNewerHistory.value)
-	) {
-		void restoreNewerHistory();
-	}
-}
-
-async function restoreNewerHistory() {
-	if (scrollTopSuppression.isActive()) return;
-	if (paginator.fetchingNewerHistory.value || !isListVisible()) return;
-	const result = await paginator.fetchNewerHistory({
-		// 先頭ちょうどでも追加前の先頭アイテムが動かないよう、items 変更直前にアンカーを保持する
-		beforeApply: () => {
-			if (scrollTopSuppression.isActive()) return false;
-			if (!isListVisible()) return false;
-			virtualList.keepAnchorForPrepend();
-			return true;
-		},
-	});
-	if (result === 'ok') {
-		newerHistoryFailed.value = false;
-	} else if (result === 'failed' && isListVisible() && paginator.hasNewerHistory.value) {
-		newerHistoryFailed.value = true;
-	} else if (result === 'stale' || result === 'cancelled') {
-		// 再読込やトリム、先頭移動で古くなったフェッチの完了後に、新しい状態で再開する
-		maintainWindow();
-	}
+	historyLoader.evaluate();
 }
 
 async function scrollToTop(container: HTMLElement) {
@@ -378,10 +471,12 @@ async function scrollToTop(container: HTMLElement) {
 		return;
 	}
 	clearDeferredSound();
+	historyLoader?.cancel();
 
 	const operation = scrollTopSuppression.begin(container, () => {
 		if (!scrollTopSuppression.isActive() && isListVisible()) maintainWindow();
 	});
+	virtualList.beginScrollToTop(timelineHistory?.newer.value.length ?? 0, operation.signal);
 	const refresh = paginator.hasNewerHistory.value
 		? paginator.refreshNewest({
 			signal: operation.signal,
@@ -391,7 +486,7 @@ async function scrollToTop(container: HTMLElement) {
 				if (!isListVisible()) return false;
 				virtualList.forgetAnchor();
 				adInsertionCounter = 0;
-				newerHistoryFailed.value = false;
+				historyLoader?.reset();
 				return true;
 			},
 		})
@@ -399,11 +494,7 @@ async function scrollToTop(container: HTMLElement) {
 	const [result] = await Promise.all([refresh, operation.arrival]);
 	if (!operation.isActive()) return;
 	operation.cancel();
-	if (result === 'ok') {
-		newerHistoryFailed.value = false;
-	} else if (result === 'failed') {
-		newerHistoryFailed.value = paginator.hasNewerHistory.value;
-	}
+	if (result === 'failed' && paginator.hasNewerHistory.value) historyLoader?.fail(releaseQueue);
 	if (isListVisible()) maintainWindow();
 }
 
@@ -414,10 +505,20 @@ if (useVirtualScroll) {
 	});
 
 	watch(
-		[virtualList.rows, paginator.fetchingOlder, paginator.hasNewerHistory],
+		[virtualList.rows, virtualList.visibleRange, paginator.fetchingOlder, paginator.hasNewerHistory],
 		maintainWindow,
 		{ flush: 'post' },
 	);
+
+	// 履歴の復元が先頭への到着より遅いと、スクロールイベントだけではキューが残り、次の新着が追い越してしまう。
+	watch(paginator.hasNewerHistory, async (hasNewerHistory) => {
+		if (hasNewerHistory || paginator.queuedAheadItemsCount.value === 0) return;
+		// ページを差し替え、読んでいた位置を復元してから先頭かを判定する
+		await nextTick();
+		if (paginator.hasNewerHistory.value || scrollTopSuppression.isActive() || !isListVisible() || !isTop()) return;
+		virtualList.forgetAnchor();
+		paginator.releaseQueue();
+	});
 
 	const preloadIds = provideTimelineImagePreload();
 	const emptyPreloadIds = preloadIds.value;
@@ -429,7 +530,7 @@ if (useVirtualScroll) {
 			const end = range.end + MIN_OVERSCAN_ITEMS;
 			const ids = new Set<string>();
 			for (const row of rows) {
-				if (row.index >= start && row.index < end) ids.add(row.item.id);
+				if (row.index >= start && row.index < end && !('placeholder' in row.item)) ids.add(row.item.id);
 			}
 			preloadIds.value = ids;
 		}, 300);
@@ -445,7 +546,9 @@ let isPausingUpdate = false;
 watch(visibility, () => {
 	if (visibility.value === 'hidden') {
 		isPausingUpdate = true;
+		releaseHeightLock?.();
 		scrollTopSuppression.cancel();
+		historyLoader?.cancel();
 		clearDeferredSound();
 	} else { // 'visible'
 		isPausingUpdate = false;
@@ -707,7 +810,7 @@ function reloadTimeline() {
 	clearDeferredSound();
 	lastIsTop = true;
 	adInsertionCounter = 0;
-	newerHistoryFailed.value = false;
+	historyLoader?.reset();
 	return paginator.reload();
 }
 
@@ -773,6 +876,68 @@ defineExpose({
 
 .history {
 	display: flex;
+}
+
+.historyStatus {
+	position: sticky;
+	top: calc(var(--MI-stickyTop, 0px) + 56px); // 新着ボタンと重ねない
+	z-index: 999;
+	height: 0;
+	overflow-anchor: none;
+}
+
+.historyStatusContent {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	pointer-events: none;
+}
+
+.historyError {
+	background: var(--MI_THEME-panel);
+	color: var(--MI_THEME-error);
+	font-size: 90%;
+}
+
+.historyButton {
+	pointer-events: auto;
+	padding: 6px 12px;
+	border-radius: 999px;
+	background: var(--MI_THEME-panel);
+	box-shadow: 0 2px 8px var(--MI_THEME-shadow);
+	font-size: 90%;
+}
+
+.placeholder {
+	position: relative;
+	box-sizing: border-box;
+	overflow: hidden;
+	border-bottom: solid 0.5px var(--MI_THEME-divider);
+
+	// アイコンと本文の位置だけを薄く示す
+	&::before, &::after {
+		content: '';
+		position: absolute;
+		top: 24px;
+		background: var(--MI_THEME-fg);
+		opacity: 0.07;
+	}
+
+	&::before {
+		left: 24px;
+		width: 46px;
+		height: 46px;
+		border-radius: 100%;
+	}
+
+	&::after {
+		left: 84px;
+		width: 40%;
+		height: 12px;
+		border-radius: 6px;
+	}
 }
 
 .new {

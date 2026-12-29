@@ -265,12 +265,20 @@ export function useVirtualList<T extends { id: string }>(options: {
 		window.removeEventListener('resize', onScroll);
 	}
 
+	// ミュート解除などで行のコンポーネントのルート要素が置き換わると items が変わらないまま行の要素が変わるため、
+	// listEl の直接の子の入れ替わりを監視して計測対象を同期し直す
+	const mutationObserver = new MutationObserver(() => {
+		syncObservedRows();
+	});
+
 	watch(listEl, (el) => {
+		mutationObserver.disconnect();
 		if (el != null) {
 			if (!listening) {
 				scrollContainer.value = getScrollContainer(el);
 				addListeners();
 			}
+			mutationObserver.observe(el, { childList: true });
 			syncObservedRows();
 			updateRange();
 		} else {
@@ -321,6 +329,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 	onUnmounted(() => {
 		removeListeners();
 		if (observeRafId != null) window.cancelAnimationFrame(observeRafId);
+		mutationObserver.disconnect();
 		resizeObserver.disconnect();
 		observedRows.clear();
 		pendingRows.clear();

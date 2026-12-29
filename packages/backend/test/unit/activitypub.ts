@@ -11,9 +11,12 @@ import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { describe, beforeAll, beforeEach, test, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
+import type { Redis } from 'ioredis';
 import type { Repository } from 'typeorm';
 
 import { MockResolver } from '../misc/mock-resolver.js';
+import { StatusError } from '@/misc/status-error.js';
+import { IdentifiableError } from '@/misc/identifiable-error.js';
 import type { IActor, IApDocument, ICollection, IObject, IPost } from '@/core/activitypub/type.js';
 import type { MiRemoteUser, MiUser } from '@/models/User.js';
 import type { MiDriveFile } from '@/models/DriveFile.js';
@@ -114,6 +117,7 @@ describe('ActivityPub', () => {
 	let jsonLdService: JsonLdService;
 	let usersRepository: Repository<MiUser>;
 	let resolver: MockResolver;
+	let redis: Redis;
 
 	const metaInitial = {
 		cacheRemoteFiles: true,
@@ -160,6 +164,7 @@ describe('ActivityPub', () => {
 		app.enableShutdownHooks();
 
 		userProfilesRepository = app.get(DI.userProfilesRepository);
+		redis = app.get(DI.redis);
 		userNotePiningsRepository = app.get(DI.userNotePiningsRepository);
 
 		noteService = app.get<ApNoteService>(ApNoteService);
@@ -242,6 +247,156 @@ describe('ActivityPub', () => {
 				factory.mockRestore();
 			}
 		}
+
+		test('records the result and retries users without notes after five minutes', async () => {
+			const actor = createRandomActor();
+			const busy = createRandomActor();
+			for (const target of [actor, busy]) {
+				resolver.register(target.id, target);
+				resolver.register(target.outbox as string, { type: 'OrderedCollection', orderedItems: [] });
+			}
+			const user = await personService.createPerson(actor.id, resolver);
+			const busyUser = await personService.createPerson(busy.id, resolver);
+
+			const factory = vi.spyOn(resolverService, 'createResolver').mockResolvedValue(resolver);
+			try {
+				assert.strictEqual(await noteService.getOutboxBackfillStatus(user), null);
+				await noteService.backfillOutbox(user);
+				await noteService.backfillOutbox({ ...busyUser, notesCount: 1 });
+				assert.strictEqual(await noteService.getOutboxBackfillStatus(user), 'done');
+				const ttl = await redis.ttl(`outboxBackfill:${user.id}`);
+				assert.ok(ttl > 0 && ttl <= 60 * 5);
+				assert.ok(await redis.ttl(`outboxBackfill:${busyUser.id}`) > 60 * 5);
+			} finally {
+				factory.mockRestore();
+			}
+		});
+
+		test('records running before the fetch starts, then failed when the outbox is unavailable', async () => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+			const user = await personService.createPerson(actor.id, resolver);
+
+			let release = () => {};
+			const factory = vi.spyOn(resolverService, 'createResolver')
+				.mockReturnValue(new Promise(resolve => release = () => resolve(resolver)));
+			try {
+				await noteService.startOutboxBackfill(user);
+				assert.strictEqual(await noteService.getOutboxBackfillStatus(user), 'running');
+				release();
+				await vi.waitFor(async () => {
+					assert.strictEqual(await noteService.getOutboxBackfillStatus(user), 'failed');
+				});
+			} finally {
+				factory.mockRestore();
+			}
+		});
+
+		test('claims once and never starts without recording running', async () => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+			const user = await personService.createPerson(actor.id, resolver);
+			const factory = vi.spyOn(resolverService, 'createResolver').mockReturnValue(new Promise(() => {}));
+			try {
+				await Promise.all([1, 2, 3].map(async () => {
+					await noteService.startOutboxBackfill(user);
+					assert.strictEqual(await noteService.getOutboxBackfillStatus(user), 'running');
+				}));
+				assert.strictEqual(factory.mock.calls.length, 1);
+			} finally {
+				factory.mockRestore();
+			}
+		});
+
+		test('does not let an older run overwrite the status of a newer run', async () => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+			resolver.register(actor.outbox as string, { type: 'OrderedCollection', orderedItems: [] });
+			const user = await personService.createPerson(actor.id, resolver);
+
+			const releases: (() => void)[] = [];
+			const factory = vi.spyOn(resolverService, 'createResolver')
+				.mockImplementation(() => new Promise(resolve => releases.push(() => resolve(resolver))));
+			try {
+				const older = noteService.backfillOutbox(user);
+				await vi.waitFor(() => assert.strictEqual(releases.length, 1));
+				await redis.del(`outboxBackfill:${user.id}`);
+				const newer = noteService.backfillOutbox(user);
+				await vi.waitFor(() => assert.strictEqual(releases.length, 2));
+
+				releases[0]();
+				await older;
+				assert.strictEqual(await noteService.getOutboxBackfillStatus(user), 'running');
+				releases[1]();
+				await newer;
+				assert.strictEqual(await noteService.getOutboxBackfillStatus(user), 'done');
+			} finally {
+				factory.mockRestore();
+			}
+		});
+
+		test('hides the previous status once the user is no longer a target', async () => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+			const user = await personService.createPerson(actor.id, resolver);
+			const factory = vi.spyOn(resolverService, 'createResolver').mockResolvedValue(resolver);
+			const previous = { ...meta };
+			try {
+				await noteService.backfillOutbox(user);
+				assert.strictEqual(await noteService.getOutboxBackfillStatus(user), 'failed');
+				assert.strictEqual(await noteService.getOutboxBackfillStatus({ ...user, movedToUri: 'https://other.test/users/a' }), null);
+				updateMeta({ ...meta, blockedHosts: [new URL(actor.id).hostname] });
+				assert.strictEqual(await noteService.getOutboxBackfillStatus(user), null);
+			} finally {
+				updateMeta(previous);
+				factory.mockRestore();
+			}
+		});
+
+		test.each([
+			['failed', new StatusError('unavailable', 503)],
+			['failed', new Error('socket hang up')],
+			['done', new StatusError('gone', 410)],
+			['done', new IdentifiableError('09d79f9e-64f1-4316-9cfa-e75c4d091574', 'Instance is blocked')],
+		])('reports %s when an outbox post fails with %s, keeping imported posts', async (expected, error) => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+			const user = await personService.createPerson(actor.id, resolver);
+			const plain = publicPost(actor);
+			const broken = publicPost(actor);
+			resolver.register(actor.outbox as string, {
+				type: 'OrderedCollection',
+				orderedItems: [broken.id, plain].map(object => ({ type: 'Create', actor: actor.id, object })),
+			});
+			const original = resolver.resolve;
+			const resolve = vi.spyOn(resolver, 'resolve').mockImplementation(async value => {
+				if (value === broken.id) throw error;
+				return await original.call(resolver, value);
+			});
+			const factory = vi.spyOn(resolverService, 'createResolver').mockResolvedValue(resolver);
+			try {
+				await noteService.backfillOutbox(user);
+				assert.strictEqual(await noteService.getOutboxBackfillStatus(user), expected);
+				assert.ok(await noteService.fetchNote(plain.id));
+			} finally {
+				resolve.mockRestore();
+				factory.mockRestore();
+			}
+		});
+
+		test('does not block the caller while Redis is slow', async () => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+			const user = await personService.createPerson(actor.id, resolver);
+			const slow = vi.spyOn(redis, 'eval').mockReturnValue(new Promise(() => {}));
+			try {
+				const startedAt = Date.now();
+				await noteService.startOutboxBackfill(user);
+				assert.ok(Date.now() - startedAt < 3000);
+			} finally {
+				slow.mockRestore();
+			}
+		});
 
 		test('indexes and counts a backfilled note once without recording new instance activity', async () => {
 			const actor = createRandomActor({ actorHost: `https://${secureRndstr(8).toLowerCase()}.test` });

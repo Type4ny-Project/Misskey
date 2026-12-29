@@ -121,6 +121,18 @@ export interface Locale extends ILocale {
      */
     "noNotes": string;
     /**
+     * 投稿を取得しています…
+     */
+    "fetchingRemoteNotes": string;
+    /**
+     * まだ投稿がないみたいです
+     */
+    "noRemoteNotesYet": string;
+    /**
+     * 投稿を取得できませんでした
+     */
+    "failedToFetchRemoteNotes": string;
+    /**
      * 通知はありません
      */
     "noNotifications": string;

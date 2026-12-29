@@ -22,6 +22,7 @@ import { getLocalContent, getLocalUrlCard } from '@/utility/url-preview.js';
 import { getNoteClipMenu, getNoteMenu, getRenoteMenu, getAbuseNoteMenu, getCopyNoteLinkMenu } from '@/utility/get-note-menu.js';
 import { noteEvents, useNoteCapture } from '@/composables/use-note-capture.js';
 import { deepClone } from '@/utility/clone.js';
+import { cloneNoteForView } from '@/utility/clone-note.js';
 import { useTooltip } from '@/composables/use-tooltip.js';
 import { claimAchievement } from '@/utility/achievements.js';
 import { showMovedDialog } from '@/utility/show-moved-dialog.js';
@@ -80,12 +81,13 @@ export function checkBuiltinSoftMute(
  */
 function createNoteState(props: UseNoteProps, inTimeline: boolean, tl_withSensitive: Ref<boolean>) {
 	// プラグインの割り込み処理
-	let rawNote = deepClone(props.note);
+	let rawNote: Misskey.entities.Note;
 	let hideByPlugin = false;
 	const noteViewInterruptors = getPluginHandlers('note_view_interruptor');
 
 	if (noteViewInterruptors.length > 0) {
-		let result: Misskey.entities.Note | null = deepClone(rawNote);
+		// プラグインが自由に書き換えられるよう、有効な場合だけ独立した深いコピーを渡す
+		let result: Misskey.entities.Note | null = deepClone(props.note);
 		for (const interruptor of noteViewInterruptors) {
 			try {
 				result = interruptor.handler(result!) as Misskey.entities.Note | null;
@@ -100,9 +102,12 @@ function createNoteState(props: UseNoteProps, inTimeline: boolean, tl_withSensit
 		}
 		if (result == null) {
 			hideByPlugin = true;
+			rawNote = cloneNoteForView(props.note);
 		} else {
 			rawNote = result;
 		}
+	} else {
+		rawNote = cloneNoteForView(props.note);
 	}
 
 	// 基本状態
@@ -128,12 +133,7 @@ function createNoteState(props: UseNoteProps, inTimeline: boolean, tl_withSensit
 	const muted = ref($i ? checkNoteWordMute(appearNote, $i, $i.mutedWords) || checkBuiltinSoftMute(appearNote, inTimeline && !tl_withSensitive.value) : false);
 	const hardMuted = props.withHardMute && $i ? checkNoteWordMute(appearNote, $i, $i.hardMutedWords) : false;
 
-	const parsed = computed(() => appearNote.text ? mfm.parse(appearNote.text) : null);
-	const urls = computed(() => parsed.value ? extractUrlFromMfm(parsed.value).filter(url =>
-		getLocalUrlCard(url) == null && getLocalContent(url) == null && appearNote.renote?.url !== url && appearNote.renote?.uri !== url,
-	) : null);
-	const isLong = computed(() => shouldCollapsed(appearNote, urls.value ?? []));
-	const collapsed = ref(appearNote.cw == null && isLong.value);
+	const collapsed = ref(false);
 	const renoteCollapsed = ref(prefer.s.collapseRenotes && isRenote && (($i && ($i.id === note.userId || $i.id === appearNote.userId)) || ($appearNote.myReaction != null)));
 
 	// グローバルイベントの監視
@@ -172,9 +172,6 @@ function createNoteState(props: UseNoteProps, inTimeline: boolean, tl_withSensit
 		translation,
 		muted,
 		hardMuted,
-		parsed,
-		urls,
-		isLong,
 		collapsed,
 		renoteCollapsed,
 	};
@@ -210,9 +207,6 @@ export function useNote(
 		translation,
 		muted,
 		hardMuted,
-		parsed,
-		urls,
-		isLong,
 		collapsed,
 		renoteCollapsed,
 	} = noteStateStore != null ? noteStateStore.getOrCreate(props.note.id, createState) : createState();
@@ -220,6 +214,12 @@ export function useNote(
 	if (isStateKept) renewNoteCapture();
 
 	// 導出値
+	const parsed = computed(() => appearNote.text ? mfm.parse(appearNote.text) : null);
+	const urls = computed(() => parsed.value ? extractUrlFromMfm(parsed.value).filter(url =>
+		getLocalUrlCard(url) == null && getLocalContent(url) == null && appearNote.renote?.url !== url && appearNote.renote?.uri !== url,
+	) : null);
+	const isLong = computed(() => shouldCollapsed(appearNote, urls.value ?? []));
+	if (!isStateKept) collapsed.value = appearNote.cw == null && isLong.value;
 	const isMyRenote = $i != null && ($i.id === note.userId);
 	const canRenote = ['public', 'home'].includes(appearNote.visibility) || (appearNote.visibility === 'followers' && appearNote.userId === $i?.id);
 	const showTicker = (prefer.s.instanceTicker === 'always') || (prefer.s.instanceTicker === 'remote' && appearNote.user.instance);
@@ -408,6 +408,7 @@ export function useNote(
 		} else {
 			const { menu, cleanup } = getNoteMenu({
 				note,
+				myReactions: $appearNote.myReactions,
 				translating,
 				translation,
 				currentClip: currentClip?.value,
@@ -421,6 +422,7 @@ export function useNote(
 		if (props.mock || els.menuButton == null) return;
 		const { menu, cleanup } = getNoteMenu({
 			note,
+			myReactions: $appearNote.myReactions,
 			translating,
 			translation,
 			currentClip: currentClip?.value,

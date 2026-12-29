@@ -26,6 +26,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 			href: image.url,
 			style: 'cursor: zoom-in;'
 		}"
+		@load.capture="onImageLoad"
 	>
 		<MkImgWithBlurhash
 			v-if="prefer.s.enableHighQualityImagePlaceholders"
@@ -42,18 +43,20 @@ SPDX-License-Identifier: AGPL-3.0-only
 			:marker="marker"
 		/>
 		<div
-		v-else-if="prefer.s.dataSaver.media || isActuallyHidden"
+			v-else-if="isActuallyHidden"
 			:title="image.comment || image.name"
-			:style="isActuallyHidden ? 'background: #888;' : null"
+			style="background: #888;"
 			:class="$style.image"
 		></div>
 		<img
 			v-else
-			:src="url"
+			:ref="plainImgRef"
+			:src="plainImgNearViewport ? url : undefined"
 			:alt="image.comment || image.name"
 			:title="image.comment || image.name"
 			:class="$style.image"
 			:data-marker="marker"
+			decoding="async"
 		/>
 	</component>
 	<template v-if="isActuallyHidden">
@@ -78,9 +81,10 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { watch, ref, computed } from 'vue';
+import { watch, ref, computed, inject, useTemplateRef } from 'vue';
 import * as Misskey from 'misskey-js';
 import type { MediaComponentExposes } from '@/types/media-component.js';
+import { useLazyImage } from '@/composables/use-lazy-image.js';
 import { getStaticImageUrl } from '@/utility/media-proxy.js';
 import bytes from '@/filters/bytes.js';
 import MkImgWithBlurhash from '@/components/MkImgWithBlurhash.vue';
@@ -89,6 +93,7 @@ import * as os from '@/os.js';
 import { prefer } from '@/preferences.js';
 import { shouldHideFileByDefault, canRevealFile } from '@/utility/sensitive-file.js';
 import { getFileMenu } from '@/utility/get-file-menu.js';
+import { DI } from '@/di.js';
 
 const props = withDefaults(defineProps<{
 	image: Misskey.entities.DriveFile;
@@ -107,6 +112,12 @@ const emit = defineEmits<{
 	(event: 'mediaClick', ev: PointerEvent): void;
 }>();
 
+const inTimeline = inject<boolean>('inTimeline', false);
+const thumbnailCache = inject(DI.timelineThumbnailCache, null);
+const lazyPlainImg = inTimeline && !prefer.s.enableHighQualityImagePlaceholders && !prefer.s.dataSaver.media;
+const plainImgRef = lazyPlainImg ? 'plainImg' : undefined;
+const plainImg = lazyPlainImg ? useTemplateRef<HTMLImageElement>('plainImg') : null;
+const plainImgNearViewport = plainImg != null ? useLazyImage(plainImg) : true;
 const hide = ref(true);
 const isRevealingByTap = ref(false);
 const isActuallyHidden = computed(() => hide.value && !isRevealingByTap.value);
@@ -117,6 +128,19 @@ const url = computed(() => (props.raw || prefer.s.loadRawImages)
 		? getStaticImageUrl(props.image.url)
 		: props.image.thumbnailUrl!,
 );
+
+const onImageLoad = thumbnailCache == null ? undefined : (ev: Event) => {
+	const target = ev.target;
+	if (!(target instanceof HTMLImageElement) || !target.isConnected || window.document.hidden) return;
+	if (isActuallyHidden.value || props.image.isSensitive || prefer.s.dataSaver.media) return;
+	if (props.raw || prefer.s.loadRawImages || prefer.s.disableShowingAnimatedImages) return;
+	if (['image/gif', 'image/apng'].includes(props.image.type)) return;
+
+	const thumbnail = props.image.thumbnailUrl;
+	if (!thumbnail || thumbnail === props.image.url || target.getAttribute('src') !== thumbnail) return;
+	// 元ファイルの寸法ではなく、実際に読み込んだサムネイルの画素数を上限に使う。
+	thumbnailCache.record(target.currentSrc, target.naturalWidth, target.naturalHeight);
+};
 
 async function onClick(ev: PointerEvent) {
 	if (!props.controls) {

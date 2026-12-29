@@ -99,9 +99,9 @@ function pollingSubscribe(props: {
 	const { note, $note } = props;
 
 	function onFetched(data: Pick<Misskey.entities.Note, 'reactions' | 'reactionEmojis'>): void {
-		$note.reactions = data.reactions;
+		$note.reactions = { ...data.reactions };
 		$note.reactionCount = Object.values(data.reactions).reduce((a, b) => a + b, 0);
-		$note.reactionEmojis = data.reactionEmojis;
+		$note.reactionEmojis = { ...data.reactionEmojis };
 	}
 
 	pollingEnqueue(note);
@@ -163,33 +163,38 @@ function realtimeSubscribe(props: {
 		}
 	}
 
-	function capture(withHandler = false): void {
-		connection.send('sr', { id: note.id });
-		if (withHandler) connection.on('noteUpdated', onStreamNoteUpdated);
+	let disposed = false;
+
+	function subscribe(): void {
+		if (connection.state === 'connected') connection.send('sr', { id: note.id });
 	}
 
-	function decapture(withHandler = false): void {
-		connection.send('un', { id: note.id });
-		if (withHandler) connection.off('noteUpdated', onStreamNoteUpdated);
+	function unsubscribe(): void {
+		if (connection.state === 'connected') connection.send('un', { id: note.id });
 	}
 
-	function onStreamConnected() {
-		capture(false);
+	function onStreamConnected(): void {
+		if (disposed) return;
+		subscribe();
 	}
 
-	capture(true);
+	connection.on('noteUpdated', onStreamNoteUpdated);
 	connection.on('_connected_', onStreamConnected);
+	subscribe();
 
 	onScopeDispose(() => {
-		decapture(true);
+		disposed = true;
 		connection.off('_connected_', onStreamConnected);
+		connection.off('noteUpdated', onStreamNoteUpdated);
+		unsubscribe();
 	});
 
 	return () => {
+		if (connection.state !== 'connected') return;
 		// サーバーは購読数が上限を超えると古いものから解除するため、購読し直す。
 		// サーバー側は参照数を数えているので、増えないよう先に解除する
-		decapture(false);
-		capture(false);
+		unsubscribe();
+		subscribe();
 	};
 }
 
@@ -228,10 +233,10 @@ export function useNoteCapture(props: {
 			return acc;
 		}, {} as Misskey.entities.Note['reactions']),
 		reactionCount: note.reactionCount,
-		reactionEmojis: note.reactionEmojis,
+		reactionEmojis: { ...note.reactionEmojis },
 		myReaction: note.myReaction,
-		myReactions: (note as any).myReactions ?? (note.myReaction ? [note.myReaction] : []),
-		pollChoices: note.poll?.choices ?? [],
+		myReactions: [...((note as any).myReactions ?? (note.myReaction ? [note.myReaction] : []))],
+		pollChoices: (note.poll?.choices ?? []).map(choice => ({ ...choice })),
 	});
 
 	noteEvents.on(`reacted:${note.id}`, onReacted);

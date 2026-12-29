@@ -12,7 +12,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		<div v-else-if="!thin_ && narrow && !hideTitle" :class="$style.buttons"></div>
 
 		<template v-if="pageMetadata">
-			<div v-if="!hideTitle" :class="$style.titleContainer" @click="top">
+			<div v-if="!hideTitle" :class="$style.titleContainer" @click="top()">
 				<div v-if="pageMetadata.avatar" :class="$style.titleAvatarContainer">
 					<MkAvatar :class="$style.titleAvatar" :user="pageMetadata.avatar" indicator/>
 				</div>
@@ -26,7 +26,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 					</div>
 				</div>
 			</div>
-			<XTabs v-if="!narrow || hideTitle" :class="$style.tabs" :tab="tab" :tabs="tabs" :rootEl="el" @update:tab="key => emit('update:tab', key)" @tabClick="onTabClick"/>
+			<XTabs v-if="!narrow || hideTitle" :class="$style.tabs" :tab="tab" :tabs="tabs" :rootEl="el" @update:tab="key => emit('update:tab', key)" @tabClick="top(false)" @tabReselect="emit('scrollToTop')"/>
 		</template>
 		<div v-if="(!thin_ && narrow && !hideTitle) || (actions && actions.length > 0)" :class="$style.buttons">
 			<template v-for="action in actions">
@@ -35,7 +35,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		</div>
 	</div>
 	<div v-if="(narrow && !hideTitle) && hasTabs" :class="[$style.lower, { [$style.slim]: narrow, [$style.thin]: thin_ }]">
-		<XTabs :class="$style.tabs" :tab="tab" :tabs="tabs" :rootEl="el" @update:tab="key => emit('update:tab', key)" @tabClick="onTabClick"/>
+		<XTabs :class="$style.tabs" :tab="tab" :tabs="tabs" :rootEl="el" @update:tab="key => emit('update:tab', key)" @tabClick="top(false)" @tabReselect="emit('scrollToTop')"/>
 	</div>
 </div>
 </template>
@@ -73,6 +73,7 @@ const props = withDefaults(defineProps<PageHeaderProps>(), {
 
 const emit = defineEmits<{
 	(ev: 'update:tab', key: string): void;
+	(ev: 'scrollToTop'): void;
 }>();
 
 //const viewId = inject(DI.viewId);
@@ -94,10 +95,11 @@ const preventDrag = (ev: TouchEvent) => {
 	ev.stopPropagation();
 };
 
-const top = () => {
+const top = (notify = true) => {
 	if (el.value) {
 		scrollToTop(el.value as HTMLElement, { behavior: 'smooth' });
 	}
+	if (notify) emit('scrollToTop');
 };
 
 async function openAccountMenu(ev: PointerEvent) {
@@ -106,10 +108,6 @@ async function openAccountMenu(ev: PointerEvent) {
 	});
 
 	os.popupMenu(menuItems, ev.currentTarget ?? ev.target);
-}
-
-function onTabClick(): void {
-	top();
 }
 
 let ro: ResizeObserver | null;

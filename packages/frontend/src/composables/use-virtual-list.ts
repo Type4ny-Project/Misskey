@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { computed, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { computed, inject, nextTick, onActivated, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { getScrollContainer } from '@@/js/scroll.js';
 import type { ComputedRef, Ref } from 'vue';
+import { DI } from '@/di.js';
 import { computeOffsets, computeRange, findFirstItemEndingAfter } from '@/utility/virtual-list.js';
 
 const DEFAULT_ESTIMATED_ITEM_HEIGHT = 200;
@@ -20,12 +21,12 @@ export type VirtualListRow<T> = {
 /**
  * 可変高さのアイテムを持つリストを、表示範囲付近だけ描画する。
  *
- * - スクロールコンテナはリスト要素の祖先 (なければ window) を使う
- * - 描画範囲外のアイテムは上下の padding で高さを確保する
  * - 各行は listEl の直接の子要素として `data-virtual-id` 属性を付けて描画すること
  * - 表示範囲より上のアイテムの高さが変わったり、上にアイテムが増減したときは、
  *   表示中のアイテムが動かないようにスクロール位置を補正する。
  *   ただしリスト先頭が見えている場合は補正しない (新着を先頭に表示するため)
+ * - KeepAlive で非表示になったときは計測・イベントを止め、行を描画しない
+ *   戻ったときは保存したアンカー (アイテムIDとビューポート上端からの距離) に位置を戻す
  */
 export function useVirtualList<T extends { id: string }>(options: {
 	items: Readonly<Ref<readonly T[]>>;
@@ -41,6 +42,11 @@ export function useVirtualList<T extends { id: string }>(options: {
 	paddingTop: ComputedRef<number>;
 	paddingBottom: ComputedRef<number>;
 	forgetAnchor: () => void;
+	/**
+	 * 先頭が見えている状態 (viewportTop <= 0) から履歴を先頭に追加する直前に呼ぶ。
+	 * 通常の新着 prepend と違い、追加前の先頭アイテムが動かないようアンカーを維持する。
+	 */
+	keepAnchorForPrepend: () => void;
 } {
 	const { items, listEl, enabled } = options;
 	const estimatedItemHeight = options.estimatedItemHeight ?? DEFAULT_ESTIMATED_ITEM_HEIGHT;
@@ -54,21 +60,29 @@ export function useVirtualList<T extends { id: string }>(options: {
 			paddingTop: computed(() => 0),
 			paddingBottom: computed(() => 0),
 			forgetAnchor: () => {},
+			keepAnchorForPrepend: () => {},
 		};
 	}
 
+	const stickyTop = inject(DI.currentStickyTop, null);
 	const heights = new Map<string, number>();
 	const heightsVersion = ref(0);
 	const start = ref(0);
 	const end = ref(INITIAL_RENDER_COUNT);
 
+	// KeepAlive で非アクティブになっている間は行を描画せず、高さの合計だけを維持する
+	const deactivated = ref(false);
+	const savedTotalHeight = ref<number | null>(null);
+
 	const offsets = computed(() => {
+		if (deactivated.value) return [0];
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 		heightsVersion.value;
 		return computeOffsets(ids.value, heights, estimatedItemHeight);
 	});
 
 	const rows = computed(() => {
+		if (deactivated.value) return [];
 		const all = items.value;
 		const s = Math.min(start.value, all.length);
 		const e = Math.min(end.value, all.length);
@@ -79,22 +93,27 @@ export function useVirtualList<T extends { id: string }>(options: {
 		return result;
 	});
 
-	const paddingTop = computed(() => offsets.value[Math.min(start.value, ids.value.length)]);
+	const paddingTop = computed(() => {
+		if (deactivated.value) return 0;
+		return offsets.value[Math.min(start.value, ids.value.length)];
+	});
 	const paddingBottom = computed(() => {
+		if (deactivated.value) return savedTotalHeight.value ?? 0;
 		const o = offsets.value;
-		const total = o[o.length - 1];
-		return total - o[Math.min(end.value, ids.value.length)];
+		return o[o.length - 1] - o[Math.min(end.value, ids.value.length)];
 	});
 
 	// 表示範囲の先頭にあるアイテムと、そのビューポート上端からの距離
 	let anchor: { id: string; index: number; relTop: number; } | null = null;
+	let lastViewportTop: number | null = null;
+	// 先頭が見えている状態でも restoreAnchor で補正するかどうか
+	let restoreAtTop = false;
 
 	const scrollContainer = shallowRef<HTMLElement | null>(null);
 	let listening = false;
 
 	function isVisible(): boolean {
 		const el = listEl.value;
-		// KeepAlive で非表示になっているときなどは計測しない
 		return el != null && el.isConnected && el.getClientRects().length > 0;
 	}
 
@@ -120,14 +139,18 @@ export function useVirtualList<T extends { id: string }>(options: {
 		}
 	}
 
-	function captureAnchor(viewportTop: number) {
-		if (viewportTop <= 0) {
+	function captureAnchor(viewportTop: number, keepAtTop = false) {
+		lastViewportTop = viewportTop;
+		if (viewportTop <= 0 && !keepAtTop) {
 			anchor = null;
+			restoreAtTop = false;
 			return;
 		}
-		const index = findFirstItemEndingAfter(offsets.value, viewportTop);
+		// 固定ヘッダーに隠れた行の高さが変わっても、実際に見えている先頭行を動かさない。
+		const index = findFirstItemEndingAfter(offsets.value, Math.max(viewportTop + (stickyTop?.value ?? 0), 0));
 		if (index >= ids.value.length) {
 			anchor = null;
+			restoreAtTop = false;
 			return;
 		}
 		anchor = {
@@ -135,6 +158,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 			index,
 			relTop: offsets.value[index] - viewportTop,
 		};
+		restoreAtTop = viewportTop <= 0;
 	}
 
 	function restoreAnchor() {
@@ -143,20 +167,22 @@ export function useVirtualList<T extends { id: string }>(options: {
 		const index = ids.value.indexOf(anchor.id);
 		if (index === -1) {
 			anchor = null;
+			restoreAtTop = false;
 			return;
 		}
 		const viewportTop = getViewport(el).top;
-		// 先頭にスクロールされた (または先頭へ戻ろうとしている) ときは補正しない
-		if (viewportTop <= 0) return;
+		// 先頭にスクロールされたときは補正しない (明示的に保持したアンカーは補正する)
+		if (viewportTop <= 0 && !restoreAtTop) return;
 		const delta = (offsets.value[index] - viewportTop) - anchor.relTop;
 		if (Math.abs(delta) >= 1) {
 			scrollBy(delta);
 		}
+		restoreAtTop = false;
 	}
 
-	function updateRange() {
+	function updateRange(capture = true) {
 		const el = listEl.value;
-		if (el == null || !isVisible()) return;
+		if (el == null || deactivated.value || !isVisible()) return;
 
 		const viewport = getViewport(el);
 		const overscan = Math.max(viewport.height, MIN_OVERSCAN);
@@ -164,7 +190,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 		if (range.start !== start.value) start.value = range.start;
 		if (range.end !== end.value) end.value = range.end;
 
-		captureAnchor(viewport.top);
+		if (capture) captureAnchor(viewport.top);
 	}
 
 	function setHeight(row: HTMLElement, height: number): boolean {
@@ -175,6 +201,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 	}
 
 	function onHeightsChanged() {
+		if (deactivated.value) return;
 		heightsVersion.value++;
 		restoreAnchor();
 		updateRange();
@@ -182,7 +209,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 
 	// リアクションの増減、CWや長文の展開、画像の読み込みなどによる高さの変化を拾う
 	const resizeObserver = new ResizeObserver((entries) => {
-		if (!isVisible()) return;
+		if (deactivated.value || !isVisible()) return;
 
 		let changed = false;
 		for (const entry of entries) {
@@ -214,6 +241,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 	}
 
 	function syncObservedRows() {
+		if (deactivated.value) return;
 		const el = listEl.value;
 		const current = new Set<HTMLElement>(el != null ? el.querySelectorAll<HTMLElement>(':scope > [data-virtual-id]') : []);
 		for (const row of observedRows) {
@@ -269,23 +297,39 @@ export function useVirtualList<T extends { id: string }>(options: {
 		window.removeEventListener('resize', onScroll);
 	}
 
+	function startObserving(el: HTMLElement) {
+		if (!listening) {
+			scrollContainer.value = getScrollContainer(el);
+			addListeners();
+		}
+		mutationObserver.observe(el, { childList: true });
+	}
+
+	function stopObserving() {
+		removeListeners();
+		if (observeRafId != null) {
+			window.cancelAnimationFrame(observeRafId);
+			observeRafId = null;
+		}
+		mutationObserver.disconnect();
+		resizeObserver.disconnect();
+		observedRows.clear();
+		pendingRows.clear();
+	}
+
 	// ミュート解除などで行のコンポーネントのルート要素が置き換わると items が変わらないまま行の要素が変わるため、
 	// listEl の直接の子の入れ替わりを監視して計測対象を同期し直す
 	const mutationObserver = new MutationObserver(() => {
-		syncObservedRows();
+		if (!deactivated.value) syncObservedRows();
 	});
 
 	watch(listEl, (el) => {
 		mutationObserver.disconnect();
-		if (el != null) {
-			if (!listening) {
-				scrollContainer.value = getScrollContainer(el);
-				addListeners();
-			}
-			mutationObserver.observe(el, { childList: true });
+		if (el != null && !deactivated.value) {
+			startObserving(el);
 			syncObservedRows();
 			updateRange();
-		} else {
+		} else if (el == null) {
 			syncObservedRows();
 		}
 	}, { immediate: true, flush: 'post' });
@@ -297,7 +341,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 	watch(ids, (newIds, oldIds) => {
 		// アンカーが無い (= 先頭が見えている) ときに先頭へ追加された場合だけアニメーションする
 		const el = listEl.value;
-		if (options.animatePrepend && anchor == null && el != null && oldIds.length > 0 && newIds[0] !== oldIds[0] && isVisible() && getViewport(el).top <= 0) {
+		if (!deactivated.value && options.animatePrepend && anchor == null && el != null && oldIds.length > 0 && newIds[0] !== oldIds[0] && isVisible() && getViewport(el).top <= 0) {
 			const index = newIds.indexOf(oldIds[0]);
 			pendingPrependCount = index > 0 ? index : 0;
 		} else {
@@ -313,27 +357,32 @@ export function useVirtualList<T extends { id: string }>(options: {
 			const index = newIds.indexOf(anchor.id);
 			if (index === -1) {
 				anchor = null;
+				restoreAtTop = false;
 			} else {
 				const shift = index - anchor.index;
-				if (shift !== 0) {
+				if (!deactivated.value && shift !== 0) {
 					start.value = Math.max(0, start.value + shift);
 					end.value = Math.max(start.value + 1, end.value + shift);
-					anchor.index = index;
 				}
+				anchor.index = index;
 			}
 		}
 
+		if (deactivated.value) return;
 		if (start.value >= newIds.length) {
 			start.value = Math.max(0, newIds.length - INITIAL_RENDER_COUNT);
+			end.value = newIds.length;
+		} else if (end.value > newIds.length) {
 			end.value = newIds.length;
 		}
 	}, { flush: 'pre' });
 
 	watch(rows, () => {
-		syncObservedRows();
+		if (!deactivated.value) syncObservedRows();
 	}, { flush: 'post' });
 
 	watch(ids, () => {
+		if (deactivated.value) return;
 		restoreAnchor();
 		updateRange();
 
@@ -378,15 +427,63 @@ export function useVirtualList<T extends { id: string }>(options: {
 
 	function forgetAnchor() {
 		anchor = null;
+		restoreAtTop = false;
 	}
 
+	function keepAnchorForPrepend() {
+		if (deactivated.value) return;
+		const el = listEl.value;
+		if (el == null || !isVisible()) return;
+		captureAnchor(getViewport(el).top, true);
+	}
+
+	function deactivate() {
+		if (deactivated.value) return;
+
+		// onDeactivated 時点では DOM が切り離されているため、最後に計測した位置から復元する
+		if (anchor == null && ids.value.length > 0 && lastViewportTop != null && lastViewportTop <= 0) {
+			anchor = { id: ids.value[0], index: 0, relTop: -lastViewportTop };
+		}
+		if (anchor != null) restoreAtTop = true;
+		pendingPrependCount = 0;
+
+		// 行を消してもリスト全体の高さが変わらないように、高さの合計を保存してから計測値を解放する
+		savedTotalHeight.value = offsets.value[offsets.value.length - 1] ?? 0;
+		deactivated.value = true;
+		start.value = 0;
+		end.value = 0;
+		heights.clear();
+		heightsVersion.value++;
+
+		stopObserving();
+	}
+
+	function activate() {
+		if (!deactivated.value) return;
+		deactivated.value = false;
+		savedTotalHeight.value = null;
+
+		const el = listEl.value;
+		if (el != null) startObserving(el);
+
+		// padding が推定高さベースの全体高さに切り替わった DOM を反映してから位置を復元する
+		nextTick(() => {
+			if (deactivated.value) return;
+			const currentEl = listEl.value;
+			if (currentEl == null) return;
+			restoreAnchor();
+			// 推定高さのままアンカーを取り直すと隣の行にずれるため、実測後の再取得に任せる
+			updateRange(false);
+			syncObservedRows();
+		});
+	}
+
+	onActivated(activate);
+	onDeactivated(deactivate);
 	onUnmounted(() => {
-		removeListeners();
-		if (observeRafId != null) window.cancelAnimationFrame(observeRafId);
-		mutationObserver.disconnect();
-		resizeObserver.disconnect();
-		observedRows.clear();
-		pendingRows.clear();
+		stopObserving();
+		heights.clear();
+		anchor = null;
 	});
 
 	return {
@@ -394,5 +491,6 @@ export function useVirtualList<T extends { id: string }>(options: {
 		paddingTop,
 		paddingBottom,
 		forgetAnchor,
+		keepAnchorForPrepend,
 	};
 }

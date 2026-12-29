@@ -7,8 +7,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 <div ref="rootEl" :class="reversed ? '_pageScrollableReversed' : '_pageScrollable'">
 	<MkStickyContainer>
 		<template #header>
-			<MkPageHeader v-if="prefer.s.showPageTabBarBottom && (props.tabs?.length ?? 0) > 0" v-bind="pageHeaderPropsWithoutTabs"/>
-			<MkPageHeader v-else v-model:tab="tab" v-bind="pageHeaderProps"/>
+			<MkPageHeader v-if="prefer.s.showPageTabBarBottom && (props.tabs?.length ?? 0) > 0" v-bind="pageHeaderPropsWithoutTabs" @scrollToTop="notifyScrollToTop"/>
+			<MkPageHeader v-else v-model:tab="tab" v-bind="pageHeaderProps" @scrollToTop="notifyScrollToTop"/>
 		</template>
 		<div :class="[$style.body, { [$style.withPinned]: isSwiperEnabled && slots.pinned != null }]">
 			<!-- MkSwiperはタブを切り替えるたびに中身を作り直すので、作り直したくないものはここに置く -->
@@ -21,7 +21,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		<template #footer>
 			<slot name="footer"></slot>
 			<div v-if="prefer.s.showPageTabBarBottom && (props.tabs?.length ?? 0) > 0" :class="$style.footerTabs">
-				<MkTabs v-model:tab="tab" :tabs="props.tabs" :centered="true" :tabHighlightUpper="true"/>
+				<MkTabs v-model:tab="tab" :tabs="props.tabs" :centered="true" :tabHighlightUpper="true" @tabReselect="scrollToTop"/>
 			</div>
 		</template>
 	</MkStickyContainer>
@@ -31,6 +31,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 <script lang="ts" setup>
 import { computed, useTemplateRef } from 'vue';
 import { scrollInContainer } from '@@/js/scroll.js';
+import { globalEvents } from '@/events.js';
 import type { PageHeaderProps } from './MkPageHeader.vue';
 import { useScrollPositionKeeper } from '@/composables/use-scroll-position-keeper.js';
 import MkSwiper from '@/components/MkSwiper.vue';
@@ -76,8 +77,14 @@ router.useListener('same', () => {
 	scrollToTop();
 });
 
+function notifyScrollToTop() {
+	const el = rootEl.value;
+	if (el?.isConnected) globalEvents.emit('scrollToTop', el);
+}
+
 function scrollToTop() {
 	if (rootEl.value) scrollInContainer(rootEl.value, { top: 0, behavior: 'smooth' });
+	notifyScrollToTop();
 }
 
 defineExpose({

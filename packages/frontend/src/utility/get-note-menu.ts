@@ -179,6 +179,7 @@ function getNoteEmbedCodeMenu(note: Misskey.entities.Note, text: string): MenuIt
 
 export function getNoteMenu(props: {
 	note: Misskey.entities.Note;
+	myReactions?: string[];
 	translation: Ref<Misskey.entities.NotesTranslateResponse | null>;
 	translating: Ref<boolean>;
 	currentClip?: Misskey.entities.Clip | null;
@@ -466,7 +467,7 @@ export function getNoteMenu(props: {
 		}
 
 		// 自分のリアクションを削除するメニュー
-		const myReactions = (appearNote as any).myReactions ?? (appearNote.myReaction ? [appearNote.myReaction] : []);
+		const myReactions = [...(props.myReactions ?? (appearNote as any).myReactions ?? (appearNote.myReaction ? [appearNote.myReaction] : []))];
 		if (myReactions.length > 0) {
 			if (myReactions.length === 1) {
 				// リアクションが1つの場合は直接削除

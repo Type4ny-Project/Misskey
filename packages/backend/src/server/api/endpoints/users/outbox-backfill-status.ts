@@ -3,9 +3,12 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { Endpoint } from '@/server/api/endpoint-base.js';
 import { ApNoteService } from '@/core/activitypub/models/ApNoteService.js';
+import { UserEntityService } from '@/core/entities/UserEntityService.js';
+import { DI } from '@/di-symbols.js';
+import type { UsersRepository } from '@/models/_.js';
 
 export const meta = {
 	tags: ['users'],
@@ -44,11 +47,16 @@ export const paramDef = {
 @Injectable()
 export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-disable-line import/no-default-export
 	constructor(
+		@Inject(DI.usersRepository)
+		private usersRepository: UsersRepository,
+
+		private userEntityService: UserEntityService,
 		private apNoteService: ApNoteService,
 	) {
 		super(meta, paramDef, async (ps) => {
+			const user = await this.usersRepository.findOneBy({ id: ps.userId });
 			return {
-				status: await this.apNoteService.getOutboxBackfillStatus(ps.userId),
+				status: user && this.userEntityService.isRemoteUser(user) ? await this.apNoteService.getOutboxBackfillStatus(user) : null,
 			};
 		});
 	}

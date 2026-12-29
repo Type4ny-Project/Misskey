@@ -28,13 +28,12 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { ref, computed, markRaw, onUnmounted } from 'vue';
+import { ref, computed, markRaw } from 'vue';
 import * as Misskey from 'misskey-js';
 import MkNotesTimeline from '@/components/MkNotesTimeline.vue';
 import MkTab from '@/components/MkTab.vue';
 import { i18n } from '@/i18n.js';
-import { $i } from '@/i.js';
-import { misskeyApi } from '@/utility/misskey-api.js';
+import { useOutboxBackfill } from '@/composables/use-outbox-backfill.js';
 import { Paginator } from '@/utility/paginator.js';
 
 const props = defineProps<{
@@ -61,39 +60,13 @@ const notesPaginator = markRaw(new Paginator('users/notes', {
 	})),
 }));
 
-// ノートが無いリモートユーザーは、サーバーが過去の投稿を取得し終えるまで待つ。
 // 一覧は表示し直す時に読み込み直されるので、取得中は一覧を出さない。
-const shouldWaitForBackfill = $i != null && props.user.host != null && props.user.notesCount === 0;
-const backfillStatus = ref<'running' | 'done' | 'failed' | null>(shouldWaitForBackfill ? 'running' : null);
+const backfillStatus = useOutboxBackfill(() => props.user);
 const emptyText = computed(() => {
 	if (backfillStatus.value === 'done') return i18n.ts.noRemoteNotesYet;
 	if (backfillStatus.value === 'failed') return i18n.ts.failedToFetchRemoteNotes;
 	return undefined;
 });
-
-let disposed = false;
-onUnmounted(() => {
-	disposed = true;
-});
-
-async function waitForBackfill() {
-	for (let i = 0; i < 30 && !disposed; i++) {
-		const { status } = await misskeyApi('users/outbox-backfill-status', { userId: props.user.id });
-		if (status !== 'running') {
-			backfillStatus.value = status;
-			return;
-		}
-		await new Promise(resolve => window.setTimeout(resolve, 2000));
-	}
-	// 1分待っても終わらなければ、取得済みの分だけ表示する。
-	backfillStatus.value = null;
-}
-
-if (shouldWaitForBackfill) {
-	waitForBackfill().catch(() => {
-		backfillStatus.value = null;
-	});
-}
 
 defineExpose({
 	reload: () => (tab.value === 'featured' ? featuredPaginator : notesPaginator).reload(),

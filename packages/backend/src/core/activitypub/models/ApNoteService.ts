@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { forwardRef, Inject, Injectable } from '@nestjs/common';
 import promiseLimit from 'promise-limit';
 import { In } from 'typeorm';
@@ -10,7 +12,7 @@ import * as Redis from 'ioredis';
 import { DI } from '@/di-symbols.js';
 import type { PollsRepository, EmojisRepository, MiMeta, NotesRepository } from '@/models/_.js';
 import type { Config } from '@/config.js';
-import type { MiRemoteUser, MiUser } from '@/models/User.js';
+import type { MiRemoteUser } from '@/models/User.js';
 import type { MiNote } from '@/models/Note.js';
 import { acquireApObjectLock } from '@/misc/distributed-lock.js';
 import { toArray, toSingle, unique } from '@/misc/prelude/array.js';
@@ -46,6 +48,22 @@ const backfillDepthLimit = 2;
 const outboxBackfillInterval = 60 * 60;
 const outboxBackfillEmptyInterval = 60 * 5;
 const outboxBackfillRunningTimeout = 60 * 10;
+const outboxBackfillStartTimeout = 500;
+
+// 取得枠の確保と状態の記録を同時に行い、片方だけが残らないようにする。
+const claimOutboxBackfillScript = `
+if not redis.call('SET', KEYS[1], '1', 'EX', ARGV[2], 'NX') then return 0 end
+redis.call('SET', KEYS[2], 'running:' .. ARGV[1], 'EX', ARGV[3])
+return 1
+`;
+
+// 後から始まった取得の状態を、先に始まった取得が上書きしないようにする。
+const finishOutboxBackfillScript = `
+local current = redis.call('GET', KEYS[1])
+if current and current ~= 'running:' .. ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+return 1
+`;
 
 export type OutboxBackfillStatus = 'running' | 'done' | 'failed';
 
@@ -175,44 +193,65 @@ export class ApNoteService {
 	// プロフィール表示とフォロー成立時で同じ取得枠を使う。
 	@bindThis
 	public async backfillOutbox(user: MiRemoteUser): Promise<void> {
-		if (await this.claimOutboxBackfill(user)) await this.runOutboxBackfill(user);
+		const runId = await this.claimOutboxBackfill(user);
+		if (runId) await this.runOutboxBackfill(user, runId);
 	}
 
 	// 取得を始めるかの判定と状態の記録までを待ち、取得自体は待たない。
+	// Redisの応答が遅い時は、呼び出し元を止めないよう記録も待たずに戻る。
 	@bindThis
 	public async startOutboxBackfill(user: MiRemoteUser): Promise<void> {
-		if (await this.claimOutboxBackfill(user)) void this.runOutboxBackfill(user);
+		const started = this.claimOutboxBackfill(user).then(runId => {
+			if (runId) void this.runOutboxBackfill(user, runId);
+		});
+		await Promise.race([started, delay(outboxBackfillStartTimeout, undefined, { ref: false })]);
 	}
 
 	@bindThis
-	public async getOutboxBackfillStatus(userId: MiUser['id']): Promise<OutboxBackfillStatus | null> {
-		const status = await this.redisClient.get(`outboxBackfill:status:${userId}`);
-		return status === 'running' || status === 'done' || status === 'failed' ? status : null;
+	public async getOutboxBackfillStatus(user: MiRemoteUser): Promise<OutboxBackfillStatus | null> {
+		// 取得した後に対象外になったユーザーには、以前の状態を返さない。
+		if (!this.isOutboxBackfillTarget(user)) return null;
+		const status = await this.redisClient.get(`outboxBackfill:status:${user.id}`);
+		if (status?.startsWith('running:')) return 'running';
+		return status === 'done' || status === 'failed' ? status : null;
 	}
 
 	@bindThis
-	private async claimOutboxBackfill(user: MiRemoteUser): Promise<boolean> {
+	private isOutboxBackfillTarget(user: MiRemoteUser): boolean {
+		if (user.isDeleted || user.isSuspended || user.movedToUri || !user.uri) return false;
+		return this.utilityService.isFederationAllowedUri(user.uri) && !this.utilityService.isUriLocal(user.uri);
+	}
+
+	@bindThis
+	private async claimOutboxBackfill(user: MiRemoteUser): Promise<string | null> {
 		try {
-			if (user.isDeleted || user.isSuspended || user.movedToUri || !user.uri) return false;
-			if (!this.utilityService.isFederationAllowedUri(user.uri) || this.utilityService.isUriLocal(user.uri)) return false;
+			if (!this.isOutboxBackfillTarget(user)) return null;
 			// ノートが1件も無い間は、取得に失敗しても早めに取り直す。
 			const interval = user.notesCount === 0 ? outboxBackfillEmptyInterval : outboxBackfillInterval;
-			if (!await this.redisClient.set(`outboxBackfill:${user.id}`, '1', 'EX', interval, 'NX')) return false;
-			await this.redisClient.set(`outboxBackfill:status:${user.id}`, 'running', 'EX', outboxBackfillRunningTimeout);
-			return true;
+			const runId = randomUUID();
+			const claimed = await this.redisClient.eval(
+				claimOutboxBackfillScript,
+				2,
+				`outboxBackfill:${user.id}`,
+				`outboxBackfill:status:${user.id}`,
+				runId,
+				interval,
+				outboxBackfillRunningTimeout,
+			);
+			return claimed === 1 ? runId : null;
 		} catch (err) {
 			this.logger.debug(`Failed to start outbox backfill for ${user.id}: ${err}`);
-			return false;
+			return null;
 		}
 	}
 
 	@bindThis
-	private async runOutboxBackfill(user: MiRemoteUser): Promise<void> {
+	private async runOutboxBackfill(user: MiRemoteUser, runId: string): Promise<void> {
 		const status = await this.fetchOutbox(user).catch(err => {
 			this.logger.debug(`Failed to backfill outbox for ${user.id}: ${err}`);
 			return 'failed' as const;
 		});
-		await this.redisClient.set(`outboxBackfill:status:${user.id}`, status, 'EX', outboxBackfillInterval)
+		await this.redisClient.eval(finishOutboxBackfillScript, 1, `outboxBackfill:status:${user.id}`, runId, status, outboxBackfillInterval)
 			.catch(err => this.logger.debug(`Failed to record outbox backfill status for ${user.id}: ${err}`));
 	}
 
@@ -225,7 +264,7 @@ export class ApNoteService {
 		const actorUrl = new URL(user.uri);
 		const resolve = async (value: string | IObject) => {
 			if (typeof value === 'string' && new URL(value).origin !== actorUrl.origin) {
-				throw new Error('Outbox reference has a different origin');
+				throw new IdentifiableError('fe830092-4e37-431b-8882-145fef39e8b8', 'Outbox reference has a different origin');
 			}
 			return await resolver.resolve(value);
 		};
@@ -242,6 +281,7 @@ export class ApNoteService {
 			items = (page as IObject & { orderedItems?: ApObject }).orderedItems;
 		}
 
+		let failed = false;
 		for (const item of toArray(items).slice(0, 20)) {
 			try {
 				const activity = await resolve(item);
@@ -254,10 +294,12 @@ export class ApNoteService {
 				await this.backfillPost(post, uri, context, [], user);
 			} catch (err) {
 				this.logger.debug(`Skipping outbox item for ${user.id}: ${err}`);
+				// 取り込まないと判断した投稿や、削除済み・非公開の投稿は失敗に数えない。
+				if (!(err instanceof IdentifiableError || (err instanceof StatusError && !err.isRetryable))) failed = true;
 			}
 		}
 
-		return 'done';
+		return failed ? 'failed' : 'done';
 	}
 
 	/**

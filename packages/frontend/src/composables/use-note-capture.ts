@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { onUnmounted, reactive } from 'vue';
+import { getCurrentScope, onScopeDispose, reactive } from 'vue';
 import * as Misskey from 'misskey-js';
 import { EventEmitter } from 'eventemitter3';
 import { createVisibilityAwareInterval } from '@@/js/interval.js';
@@ -95,7 +95,7 @@ createVisibilityAwareInterval(() => {
 function pollingSubscribe(props: {
 	note: Pick<Misskey.entities.Note, 'id' | 'createdAt'>;
 	$note: ReactiveNoteData;
-}) {
+}): () => void {
 	const { note, $note } = props;
 
 	function onFetched(data: Pick<Misskey.entities.Note, 'reactions' | 'reactionEmojis'>): void {
@@ -107,15 +107,21 @@ function pollingSubscribe(props: {
 	pollingEnqueue(note);
 	fetchEvent.on(note.id, onFetched);
 
-	onUnmounted(() => {
+	onScopeDispose(() => {
 		pollingDequeue(note);
 		fetchEvent.off(note.id, onFetched);
 	});
+
+	return () => {
+		// 参照数は変えずに期限だけ延ばす
+		const data = pollingQueue.get(note.id);
+		if (data != null) pollingQueue.set(note.id, { ...data, lastAddedAt: Date.now() });
+	};
 }
 
 function realtimeSubscribe(props: {
 	note: Pick<Misskey.entities.Note, 'id' | 'createdAt'>;
-}): void {
+}): () => void {
 	const note = props.note;
 	const connection = useStream();
 
@@ -174,10 +180,17 @@ function realtimeSubscribe(props: {
 	capture(true);
 	connection.on('_connected_', onStreamConnected);
 
-	onUnmounted(() => {
+	onScopeDispose(() => {
 		decapture(true);
 		connection.off('_connected_', onStreamConnected);
 	});
+
+	return () => {
+		// サーバーは購読数が上限を超えると古いものから解除するため、購読し直す。
+		// サーバー側は参照数を数えているので、増えないよう先に解除する
+		decapture(false);
+		capture(false);
+	};
 }
 
 export type ReactiveNoteData = {
@@ -198,6 +211,8 @@ export function useNoteCapture(props: {
 }): {
 	$note: Reactive<ReactiveNoteData>;
 	subscribe: () => void;
+	/** 購読中であれば、購読の期限切れやサーバー側での解除に備えて更新する */
+	renew: () => void;
 } {
 	const { note, parentNote, mock } = props;
 
@@ -224,14 +239,17 @@ export function useNoteCapture(props: {
 	noteEvents.on(`pollVoted:${note.id}`, onPollVoted);
 
 	// 操作がダブっていないかどうかを簡易的に記録するためのMap
-	const reactionUserMap = new Map<Misskey.entities.User['id'], string | typeof noReaction>();
+	// 1ユーザーが複数のリアクションを付けられるため、ユーザーIDとリアクションの組ごとに重複イベントを抑止する
+	const reactionUserMap = new Map<string, string | typeof noReaction>();
+	const reactionSyncKey = (userId: Misskey.entities.User['id'], normalizedName: string): string => `${userId}/${normalizedName}`;
 	let latestPollVotedKey: string | null = null;
 
 	function onReacted(ctx: { userId: Misskey.entities.User['id']; reaction: string; emoji?: { name: string; url: string; } | null; }): void {
 		let normalizedName = ctx.reaction.replace(/^:(\w+):$/, ':$1@.:');
 		normalizedName = normalizedName.match('\u200d') ? normalizedName : normalizedName.replace(/\ufe0f/g, '');
-		if (reactionUserMap.has(ctx.userId) && reactionUserMap.get(ctx.userId) === normalizedName) return;
-		reactionUserMap.set(ctx.userId, normalizedName);
+		const syncKey = reactionSyncKey(ctx.userId, normalizedName);
+		if (reactionUserMap.get(syncKey) === normalizedName) return;
+		reactionUserMap.set(syncKey, normalizedName);
 
 		if (ctx.emoji && !(ctx.emoji.name in $note.reactionEmojis)) {
 			$note.reactionEmojis[ctx.emoji.name] = ctx.emoji.url;
@@ -255,8 +273,9 @@ export function useNoteCapture(props: {
 		normalizedName = normalizedName.match('\u200d') ? normalizedName : normalizedName.replace(/\ufe0f/g, '');
 
 		// 確実に一度リアクションされて取り消されている場合のみ処理をとめる（APIで初回読み込み→Streamでアップデート等の場合、reactionUserMapに情報がないため）
-		if (reactionUserMap.has(ctx.userId) && reactionUserMap.get(ctx.userId) === noReaction) return;
-		reactionUserMap.set(ctx.userId, noReaction);
+		const syncKey = reactionSyncKey(ctx.userId, normalizedName);
+		if (reactionUserMap.get(syncKey) === noReaction) return;
+		reactionUserMap.set(syncKey, noReaction);
 
 		const currentCount = $note.reactions[normalizedName] || 0;
 
@@ -287,25 +306,38 @@ export function useNoteCapture(props: {
 		$note.pollChoices = choices;
 	}
 
+	const scope = getCurrentScope();
+	let renewSubscription: (() => void) | null = null;
+
+	function renew() {
+		if (scope?.active) renewSubscription?.();
+	}
+
 	function subscribe() {
-		if (mock) {
-			// モックモードでは購読しない
+		// モックモードでは購読しない
+		if (mock || scope == null || !scope.active) return;
+
+		if (renewSubscription != null) {
+			renewSubscription();
 			return;
 		}
 
-		if ($i && store.s.realtimeMode) {
-			realtimeSubscribe({
-				note,
-			});
-		} else {
-			pollingSubscribe({
-				note,
-				$note,
-			});
-		}
+		// 操作時に後から呼ばれた場合も、破棄時に購読を解除できるようにする
+		renewSubscription = scope.run(() => {
+			if ($i && store.s.realtimeMode) {
+				return realtimeSubscribe({
+					note,
+				});
+			} else {
+				return pollingSubscribe({
+					note,
+					$note,
+				});
+			}
+		}) ?? null;
 	}
 
-	onUnmounted(() => {
+	onScopeDispose(() => {
 		noteEvents.off(`reacted:${note.id}`, onReacted);
 		noteEvents.off(`unreacted:${note.id}`, onUnreacted);
 		noteEvents.off(`pollVoted:${note.id}`, onPollVoted);
@@ -322,6 +354,7 @@ export function useNoteCapture(props: {
 				subscribe: () => {
 					subscribe();
 				},
+				renew,
 			};
 		}
 	} else {
@@ -332,6 +365,7 @@ export function useNoteCapture(props: {
 				subscribe: () => {
 					subscribe();
 				},
+				renew,
 			};
 		}
 	}
@@ -343,5 +377,6 @@ export function useNoteCapture(props: {
 		subscribe: () => {
 			// すでに購読しているので何もしない
 		},
+		renew,
 	};
 }

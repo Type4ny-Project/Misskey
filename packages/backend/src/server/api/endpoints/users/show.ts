@@ -10,7 +10,8 @@ import type { MiUser } from '@/models/User.js';
 import { Endpoint } from '@/server/api/endpoint-base.js';
 import { UserEntityService } from '@/core/entities/UserEntityService.js';
 import { ApNoteService } from '@/core/activitypub/models/ApNoteService.js';
-import { RemoteUserResolveService } from '@/core/RemoteUserResolveService.js';
+import { RemoteUserResolveService, WebfingerLookupError } from '@/core/RemoteUserResolveService.js';
+import { IdentifiableError } from '@/misc/identifiable-error.js';
 import { DI } from '@/di-symbols.js';
 import PerUserPvChart from '@/core/chart/charts/per-user-pv.js';
 import { RoleService } from '@/core/RoleService.js';
@@ -56,8 +57,16 @@ export const meta = {
 			id: '4362f8dc-731f-4ad8-a694-be5a88922a24',
 			httpStatusCode: 404,
 		},
+
+		tooManyUserIds: {
+			message: 'Too many userIds.',
+			code: 'TOO_MANY_USER_IDS',
+			id: '3c2b5348-2d79-4fc9-b7fa-0ea4d3325ab3',
+		},
 	},
 } as const;
+
+const MAX_USER_IDS = 100;
 
 export const paramDef = {
 	allOf: [
@@ -73,7 +82,7 @@ export const paramDef = {
 				{
 					type: 'object',
 					properties: {
-						userIds: { type: 'array', uniqueItems: true, items: {
+						userIds: { type: 'array', uniqueItems: true, maxItems: MAX_USER_IDS, items: {
 							type: 'string', format: 'misskey:id',
 						} },
 					},
@@ -135,6 +144,11 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 					return [];
 				}
 
+				// userId などと同時に指定されると userIds の maxItems を検証せずにスキーマを通過するため、ここでも確認する
+				if (ps.userIds.length > MAX_USER_IDS) {
+					throw new ApiError(meta.errors.tooManyUserIds);
+				}
+
 				const users = await this.usersRepository.findBy(isModerator ? {
 					id: In(ps.userIds),
 				} : {
@@ -145,9 +159,10 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 
 				// リクエストされた通りに並べ替え
 				// 順番は保持されるけど数は減ってる可能性がある
+				const userMap = new Map(users.map(u => [u.id, u]));
 				const _users: MiUser[] = [];
 				for (const id of ps.userIds) {
-					const user = users.find(x => x.id === id);
+					const user = userMap.get(id);
 					if (user != null) _users.push(user);
 				}
 
@@ -161,8 +176,17 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 						throw new ApiError(meta.errors.noSuchUser);
 					}
 
-					user = await this.remoteUserResolveService.resolveUser(ps.username, ps.host).catch(err => {
-						this.apiLoggerService.logger.warn(`failed to resolve remote user: ${err}`);
+					user = await this.remoteUserResolveService.resolveUser(ps.username, ps.host).catch((err: unknown) => {
+						// ブロック理由やアカウントの存在は外部に開示しない。
+						if (err instanceof IdentifiableError && err.id === '09d79f9e-64f1-4316-9cfa-e75c4d091574') {
+							throw new ApiError(meta.errors.noSuchUser);
+						}
+						if (err instanceof WebfingerLookupError && err.reason !== 'internal') {
+							if (err.reason === 'not-found') throw new ApiError(meta.errors.noSuchUser);
+							this.apiLoggerService.logger.warn(`failed to resolve remote user: WebFinger ${err.reason}`);
+							throw new ApiError({ ...meta.errors.failedToResolveRemoteUser, httpStatusCode: 502 });
+						}
+						this.apiLoggerService.logger.warn(`failed to resolve remote user: ${err instanceof Error ? err.name : 'unknown'}`);
 						throw new ApiError(meta.errors.failedToResolveRemoteUser);
 					});
 				} else {

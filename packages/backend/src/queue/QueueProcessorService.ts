@@ -12,6 +12,7 @@ import { bindThis } from '@/decorators.js';
 import { TelemetryService } from '@/core/telemetry/TelemetryService.js';
 import { CheckModeratorsActivityProcessorService } from '@/queue/processors/CheckModeratorsActivityProcessorService.js';
 import { runQueueJob } from './queue-job-runner.js';
+import { describeInboxFailure, reportInboxFailure } from './inbox-failure.js';
 import { UserWebhookDeliverProcessorService } from './processors/UserWebhookDeliverProcessorService.js';
 import { SystemWebhookDeliverProcessorService } from './processors/SystemWebhookDeliverProcessorService.js';
 import { EndedPollNotificationProcessorService } from './processors/EndedPollNotificationProcessorService.js';
@@ -312,14 +313,7 @@ export class QueueProcessorService implements OnApplicationShutdown {
 					this.telemetryService,
 					'Queue: Inbox',
 					() => this.inboxProcessorService.process(job),
-					err => {
-						const activityId = job.data.activity ? job.data.activity.id : 'none';
-						logger.error(`failed(${err.name}: ${err.message}) ${getJobInfo(job)} activity=${activityId}`, { job: renderJob(job), e: renderError(err) });
-						this.telemetryService.captureMessage(`Queue: Inbox: ${err.name}: ${err.message}`, {
-							level: 'error',
-							extra: { job, err },
-						});
-					},
+					err => reportInboxFailure(logger, this.telemetryService, job, err),
 				);
 			}, {
 				...baseWorkerOptions(this.config, QUEUE.INBOX),
@@ -337,7 +331,11 @@ export class QueueProcessorService implements OnApplicationShutdown {
 			this.inboxQueueWorker
 				.on('active', (job) => logger.debug(`active ${getJobInfo(job, true)}`))
 				.on('completed', (job, result) => logger.debug(`completed(${result}) ${getJobInfo(job, true)}`))
-				.on('error', (err: Error) => logger.error(`error ${err.name}: ${err.message}`, { e: renderError(err) }))
+				.on('error', (err: Error) => logger.error({
+					message: 'Inbox worker error',
+					eventName: 'queue.inbox.worker_error',
+					attributes: describeInboxFailure(err),
+				}))
 				.on('stalled', (jobId) => logger.warn(`stalled id=${jobId}`));
 		}
 		//#endregion

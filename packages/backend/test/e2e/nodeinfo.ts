@@ -17,6 +17,11 @@ describe('nodeinfo', () => {
 
 		const nodeInfo = await res.json() as any;
 		assert.strictEqual(nodeInfo.software.name, 'misskey');
+		assert.strictEqual(nodeInfo.metadata.upstream.name, 'misskey');
+		assert.ok(typeof nodeInfo.metadata.upstream.version === 'string');
+		assert.ok(nodeInfo.metadata.features.includes('emoji_reaction'));
+		assert.ok(Number.isInteger(nodeInfo.metadata.maxReactionsPerAccount));
+		assert.ok(nodeInfo.metadata.maxReactionsPerAccount >= 1);
 	});
 
 	test('nodeinfo 2.0', async () => {
@@ -26,5 +31,6 @@ describe('nodeinfo', () => {
 
 		const nodeInfo = await res.json() as any;
 		assert.strictEqual(nodeInfo.software.name, 'misskey');
+		assert.ok(nodeInfo.metadata.features.includes('emoji_reaction'));
 	});
 });

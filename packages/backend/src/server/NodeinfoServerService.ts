@@ -12,7 +12,7 @@ import { MemorySingleCache } from '@/misc/cache.js';
 import { bindThis } from '@/decorators.js';
 import NotesChart from '@/core/chart/charts/notes.js';
 import UsersChart from '@/core/chart/charts/users.js';
-import { DEFAULT_POLICIES } from '@/core/RoleService.js';
+import { DEFAULT_POLICIES, RoleService } from '@/core/RoleService.js';
 import { SystemAccountService } from '@/core/SystemAccountService.js';
 import type { FastifyInstance, FastifyPluginOptions } from 'fastify';
 
@@ -30,6 +30,7 @@ export class NodeinfoServerService {
 		private metaService: MetaService,
 		private notesChart: NotesChart,
 		private usersChart: UsersChart,
+		private roleService: RoleService,
 	) {
 		//this.createServer = this.createServer.bind(this);
 	}
@@ -56,10 +57,12 @@ export class NodeinfoServerService {
 
 			const [
 				meta,
+				roles,
 				//activeHalfyear,
 				//activeMonth,
 			] = await Promise.all([
 				this.metaService.fetch(true),
+				this.roleService.getRoles(),
 				// 重い
 				//this.usersRepository.count({ where: { host: IsNull(), lastActiveDate: MoreThan(new Date(now - 15552000000)) } }),
 				//this.usersRepository.count({ where: { host: IsNull(), lastActiveDate: MoreThan(new Date(now - 2592000000)) } }),
@@ -71,6 +74,12 @@ export class NodeinfoServerService {
 			const proxyAccount = await this.systemAccountService.fetch('proxy');
 
 			const basePolicies = { ...DEFAULT_POLICIES, ...meta.policies };
+
+			// サーバー全体で許容されうる1投稿あたりのリアクション上限（ロール依存の実際値はユーザーごとに異なる）
+			const maxReactionsPerAccount = Math.max(
+				this.roleService.computePoliciesFromRoles([]).reactionLimit,
+				...roles.map(role => this.roleService.computePoliciesFromRoles([role]).reactionLimit),
+			);
 
 			// eslint-disable-next-line @typescript-eslint/no-explicit-any
 			const document: any = {
@@ -92,6 +101,18 @@ export class NodeinfoServerService {
 					localComments: 0,
 				},
 				metadata: {
+					// フォークであることと追従元 (kmyblue 互換の慣習)
+					// 広告形式の参考: kmyblue (upstream / features) と mkkey / Cluckey (maxReactionsPerAccount)
+					// https://github.com/kmyblue/kmyblue , https://github.com/emtkmkk/mkkey
+					upstream: {
+						name: 'misskey',
+						version: this.config.version,
+					},
+					// 絵文字リアクション対応の広告 (kmyblue / mkkey 互換の慣習)
+					features: [
+						'emoji_reaction',
+					],
+					maxReactionsPerAccount,
 					nodeName: meta.name,
 					nodeDescription: meta.description,
 					nodeAdmins: [{

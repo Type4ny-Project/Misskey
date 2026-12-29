@@ -22,11 +22,22 @@ import { isQuotePacked, isRenotePacked } from '@/misc/is-renote.js';
 import { ReactionsBufferingService } from '@/core/ReactionsBufferingService.js';
 import { CacheService } from '@/core/CacheService.js';
 import { hiddenReactionsFromPairs, reactionPairsCoverCounts, subtractUserReactions, type MutedReactionExclusion } from '@/misc/hide-muted-user-reactions.js';
+import { getEffectiveReactionLimit, getEmojiReactionCapability, needsInstanceMetadataRefresh } from '@/misc/emoji-reaction-capability.js';
+import { trackPromise } from '@/misc/promise-tracker.js';
 import type { OnModuleInit } from '@nestjs/common';
 import type { CustomEmojiService } from '../CustomEmojiService.js';
 import type { ReactionService } from '../ReactionService.js';
 import type { UserEntityService } from './UserEntityService.js';
 import type { DriveFileEntityService } from './DriveFileEntityService.js';
+import type { FederatedInstanceService } from '../FederatedInstanceService.js';
+import type { FetchInstanceMetadataService } from '../FetchInstanceMetadataService.js';
+import type { RoleService } from '../RoleService.js';
+
+/**
+ * renote 先を detail: true で pack する深さの上限
+ * (リノート → そのリノート先の引用 → 引用先 までを表示に必要な範囲とする)
+ */
+const MAX_RENOTE_DETAIL_DEPTH = 2;
 
 function collectLoadedNotes(notes: readonly MiNote[]): MiNote[] {
 	const byId = new Map<MiNote['id'], MiNote>();
@@ -75,6 +86,9 @@ export class NoteEntityService implements OnModuleInit {
 	private reactionsBufferingService: ReactionsBufferingService;
 	private idService: IdService;
 	private cacheService: CacheService;
+	private federatedInstanceService: FederatedInstanceService;
+	private fetchInstanceMetadataService: FetchInstanceMetadataService;
+	private roleService: RoleService;
 	private noteLoader = new DebounceLoader(this.findNoteOrFail);
 
 	constructor(
@@ -122,6 +136,9 @@ export class NoteEntityService implements OnModuleInit {
 		this.reactionsBufferingService = this.moduleRef.get('ReactionsBufferingService');
 		this.idService = this.moduleRef.get('IdService');
 		this.cacheService = this.moduleRef.get('CacheService');
+		this.federatedInstanceService = this.moduleRef.get('FederatedInstanceService');
+		this.fetchInstanceMetadataService = this.moduleRef.get('FetchInstanceMetadataService');
+		this.roleService = this.moduleRef.get('RoleService');
 	}
 
 	@bindThis
@@ -525,6 +542,7 @@ export class NoteEntityService implements OnModuleInit {
 			detail?: boolean;
 			skipHide?: boolean;
 			withReactionAndUserPairCache?: boolean;
+			_depth_?: number;
 			_hint_?: {
 				bufferedReactions: Map<MiNote['id'], { deltas: Record<string, number>; pairs: ([MiUser['id'], string])[] }> | null;
 				myReactions: Map<MiNote['id'], string | null>;
@@ -544,6 +562,7 @@ export class NoteEntityService implements OnModuleInit {
 		}, options);
 
 		const meId = me ? me.id : null;
+		const depth = opts._depth_ ?? 0;
 		const note = typeof src === 'object' ? src : await this.noteLoader.load(src);
 		const host = note.userHost;
 
@@ -585,6 +604,29 @@ export class NoteEntityService implements OnModuleInit {
 		const packedFiles = options?._hint_?.packedFiles;
 		const packedUsers = options?._hint_?.packedUsers;
 
+		// 相手サーバーが絵文字リアクション非対応と分かっている場合は likeOnly 相当として扱う
+		let reactionAcceptance = note.reactionAcceptance;
+		let targetCapability = getEmojiReactionCapability(null);
+		if (note.userHost != null && this.federatedInstanceService != null) {
+			const instance = await this.federatedInstanceService.fetch(note.userHost);
+			if (instance != null && this.fetchInstanceMetadataService != null && needsInstanceMetadataRefresh(instance)) {
+				trackPromise(this.fetchInstanceMetadataService.fetchInstanceMetadata(instance).catch(() => {}));
+			}
+			targetCapability = getEmojiReactionCapability(instance);
+			if (reactionAcceptance !== 'likeOnly' && !targetCapability.supported) {
+				reactionAcceptance = 'likeOnly';
+			}
+		}
+
+		// この閲覧者がこのノートに付けられるリアクションの実効上限 (フロントの + / - ボタン切替用)
+		let reactionLimit: number | null = null;
+		if (meId != null && this.roleService != null) {
+			const policies = await this.roleService.getUserPolicies(meId);
+			reactionLimit = getEffectiveReactionLimit(policies.reactionLimit, [
+				note.userHost != null ? (targetCapability.maxPerAccount ?? 1) : null,
+			]);
+		}
+
 		const packed: Packed<'Note'> = await awaitAll({
 			id: note.id,
 			createdAt: this.idService.parse(note.id).date.toISOString(),
@@ -597,7 +639,8 @@ export class NoteEntityService implements OnModuleInit {
 			cw: note.cw,
 			visibility: note.visibility,
 			localOnly: note.localOnly,
-			reactionAcceptance: note.reactionAcceptance,
+			reactionAcceptance,
+			reactionLimit,
 			visibleUserIds: note.visibility === 'specified' ? note.visibleUserIds : undefined,
 			renoteCount: note.renoteCount,
 			repliesCount: note.repliesCount,
@@ -638,9 +681,11 @@ export class NoteEntityService implements OnModuleInit {
 
 				// そもそもJOINしていない場合はundefined、JOINしたけど存在していなかった場合はnullで区別される
 				renote: (note.renoteId && note.renote === null) ? null : note.renoteId ? nullIfEntityNotFound(this.pack(note.renote ?? note.renoteId, me, {
-					detail: true,
+					// renote 先を詳細に含めるのは一定の深さまでとする
+					detail: depth < MAX_RENOTE_DETAIL_DEPTH,
 					skipHide: opts.skipHide,
 					withReactionAndUserPairCache: opts.withReactionAndUserPairCache,
+					_depth_: depth + 1,
 					_hint_: options?._hint_,
 				})) : undefined,
 

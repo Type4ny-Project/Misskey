@@ -6,10 +6,12 @@
 process.env.NODE_ENV = 'test';
 
 import * as assert from 'assert';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { Test } from '@nestjs/testing';
-import { afterAll, beforeAll, describe, test } from 'vitest';
+import { afterAll, beforeAll, describe, test, vi } from 'vitest';
+import { sharpBmp } from '@misskey-dev/sharp-read-bmp';
 import { mockDeep } from 'vitest-mock-extended';
 import { GlobalModule } from '@/GlobalModule.js';
 import { FileInfo, FileInfoService } from '@/core/FileInfoService.js';
@@ -17,6 +19,8 @@ import { FileInfo, FileInfoService } from '@/core/FileInfoService.js';
 import { SensitiveMediaDetectionService } from '@/core/SensitiveMediaDetectionService.js';
 import { LoggerService } from '@/core/LoggerService.js';
 import type { TestingModule } from '@nestjs/testing';
+
+vi.mock('@misskey-dev/sharp-read-bmp', { spy: true });
 
 const _filename = fileURLToPath(import.meta.url);
 const _dirname = dirname(_filename);
@@ -33,7 +37,7 @@ describe('FileInfoService', () => {
 		delete fi.porn;
 
 		return fi;
-	}
+	};
 
 	beforeAll(async () => {
 		app = await Test.createTestingModule({
@@ -82,6 +86,29 @@ describe('FileInfoService', () => {
 	});
 
 	describe('IMAGE', () => {
+		test.each(['192.jpg', 'rotate.jpg', 'with-alpha.png', 'with-alpha.webp', 'with-alpha.avif', 'anime.gif', 'anime.png', 'image.svg'])('uses the linked image bytes for both sharp operations: %s', async name => {
+			const path = `${resources}/${name}`;
+			const data = await readFile(path);
+			const detect = vi.spyOn(app.get(SensitiveMediaDetectionService), 'detectSensitive')
+				.mockResolvedValue([{ className: 'Porn', probability: 0.9 }]);
+			try {
+				const sharp = vi.mocked(sharpBmp);
+				sharp.mockClear();
+				const expected = await fileInfoService.getFileInfo(path, { skipSensitiveDetection: false });
+				assert.deepStrictEqual(sharp.mock.calls.map(call => call[0]), [path, path]);
+				assert.ok(expected.blurhash && expected.sensitive && expected.porn);
+				sharp.mockClear();
+				const actual = await fileInfoService.getFileInfo(path, { skipSensitiveDetection: false, imageBuffer: data });
+				assert.strictEqual(sharp.mock.calls.length, 2);
+				assert.ok(sharp.mock.calls.every(call => call[0] === data));
+				assert.deepStrictEqual(actual, expected);
+				assert.strictEqual(detect.mock.calls.length, 2);
+				assert.ok(detect.mock.calls[1][0].equals(detect.mock.calls[0][0]));
+			} finally {
+				detect.mockRestore();
+			}
+		});
+
 		test('Generic JPEG', async () => {
 			const path = `${resources}/192.jpg`;
 			const info = strip(await fileInfoService.getFileInfo(path, { skipSensitiveDetection: true }));

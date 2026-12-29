@@ -5,11 +5,15 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 <template>
 <PageWithHeader v-model:tab="src" :actions="headerActions" :tabs="$i ? headerTabs : headerTabsWhenNotLogin" :swipable="true" :displayMyAvatar="true" :canOmitTitle="true">
-	<div class="_spacer" style="--MI_SPACER-w: 800px;">
-		<MkTip v-if="isBasicTimeline(src)" :k="`tl.${src}`" style="margin-bottom: var(--MI-margin);">
-			{{ i18n.ts._timelineDescription[src] }}
-		</MkTip>
-		<MkPostForm v-if="prefer.r.showFixedPostForm.value || (src.startsWith('channel:') && prefer.r.showFixedPostFormInChannel)" :class="$style.postForm" class="_panel" fixed style="margin-bottom: var(--MI-margin);" :channel="src.startsWith('channel:') ? currentChannel : undefined"/>
+	<template #pinned>
+		<div class="_spacer" :class="$style.pinned" style="--MI_SPACER-w: 800px;">
+			<MkTip v-if="isBasicTimeline(src)" :k="`tl.${src}`" style="margin-bottom: var(--MI-margin);">
+				{{ i18n.ts._timelineDescription[src] }}
+			</MkTip>
+			<MkPostForm v-if="prefer.r.showFixedPostForm.value || (src.startsWith('channel:') && prefer.r.showFixedPostFormInChannel)" :class="$style.postForm" class="_panel" fixed style="margin-bottom: var(--MI-margin);" :channel="src.startsWith('channel:') ? currentChannel : undefined"/>
+		</div>
+	</template>
+	<div class="_spacer" :class="$style.main" style="--MI_SPACER-w: 800px;">
 		<MkStreamingNotesTimeline
 			ref="tlComponent"
 			:key="src + withRenotes + withReplies + onlyFiles + withSensitive"
@@ -30,13 +34,14 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { computed, watch, provide, useTemplateRef, ref, shallowRef, onMounted, onActivated, onUnmounted } from 'vue';
+import { computed, watch, provide, useTemplateRef, ref, shallowRef, onMounted, onActivated, onDeactivated, onUnmounted } from 'vue';
 import * as Misskey from 'misskey-js';
 import type { Tab } from '@/components/global/MkPageHeader.tabs.vue';
 import type { MenuItem } from '@/types/menu.js';
 import type { BasicTimelineType } from '@/timelines.js';
 import type { PageHeaderItem } from '@/types/page-header.js';
 import type { TimelineHeaderItem } from '@/timeline-header.js';
+import type { Cache } from '@/utility/cache.js';
 import MkStreamingNotesTimeline from '@/components/MkStreamingNotesTimeline.vue';
 import MkPostForm from '@/components/MkPostForm.vue';
 import * as os from '@/os.js';
@@ -51,7 +56,7 @@ import { deepMerge } from '@/utility/merge.js';
 import { miLocalStorage } from '@/local-storage.js';
 import { availableBasicTimelines, hasWithReplies, isAvailableBasicTimeline, isBasicTimeline, basicTimelineIconClass } from '@/timelines.js';
 import { prefer } from '@/preferences.js';
-import { getTimelineHeaderItemDef } from '@/timeline-header.js';
+import { getTimelineHeaderItemDef, loadTimelineHeaderItems } from '@/timeline-header.js';
 import { isLocalTimelineAvailable, isGlobalTimelineAvailable } from '@/scripts/get-timeline-available.js';
 
 const tlComponent = useTemplateRef('tlComponent');
@@ -146,8 +151,40 @@ const withSensitive = computed<boolean>({
 
 const showFixedPostForm = prefer.model('showFixedPostForm');
 
+// タブの名前は後から反映する。取得を待つと、タイムラインの表示まで遅れる
+watch(store.r.timelineHeader, (items) => {
+	loadTimelineHeaderItems(items);
+}, { immediate: true });
+
+let lastMenuRequest = 0;
+
+/**
+ * メニューに出す一覧を取得します。
+ * 待っている間に別のメニューが選ばれたり画面を離れたりしたときは、undefinedを返します。
+ */
+async function fetchMenuItems<T>(cache: Cache<T>): Promise<T | undefined> {
+	const request = ++lastMenuRequest;
+	try {
+		const value = await cache.fetch();
+		return request === lastMenuRequest ? value : undefined;
+	} catch (error) {
+		if (request === lastMenuRequest) {
+			os.alert({ type: 'error', text: i18n.ts.somethingHappened, error });
+		}
+		return undefined;
+	}
+}
+
+function cancelMenuRequest() {
+	lastMenuRequest++;
+}
+
+watch(src, cancelMenuRequest);
+
 async function chooseList(ev: PointerEvent): Promise<void> {
-	const lists = await userListsCache.fetch();
+	const anchorElement = ev.currentTarget ?? ev.target;
+	const lists = await fetchMenuItems(userListsCache);
+	if (lists == null) return;
 	const items: (MenuItem | undefined)[] = [
 		...lists.map(list => ({
 			type: 'link' as const,
@@ -162,11 +199,13 @@ async function chooseList(ev: PointerEvent): Promise<void> {
 			to: '/my/lists',
 		},
 	];
-	os.popupMenu(items.filter(i => i != null), ev.currentTarget ?? ev.target);
+	os.popupMenu(items.filter(i => i != null), anchorElement);
 }
 
 async function chooseAntenna(ev: PointerEvent): Promise<void> {
-	const antennas = await antennasCache.fetch();
+	const anchorElement = ev.currentTarget ?? ev.target;
+	const antennas = await fetchMenuItems(antennasCache);
+	if (antennas == null) return;
 	const items: (MenuItem | undefined)[] = [
 		...antennas.map(antenna => ({
 			type: 'link' as const,
@@ -182,11 +221,13 @@ async function chooseAntenna(ev: PointerEvent): Promise<void> {
 			to: '/my/antennas',
 		},
 	];
-	os.popupMenu(items.filter(i => i != null), ev.currentTarget ?? ev.target);
+	os.popupMenu(items.filter(i => i != null), anchorElement);
 }
 
 async function chooseChannel(ev: PointerEvent): Promise<void> {
-	const channels = await favoritedChannelsCache.fetch();
+	const anchorElement = ev.currentTarget ?? ev.target;
+	const channels = await fetchMenuItems(favoritedChannelsCache);
+	if (channels == null) return;
 	const items: (MenuItem | undefined)[] = [
 		...channels.map(channel => {
 			const lastReadedAt = miLocalStorage.getItemAsJson(`channelLastReadedAt:${channel.id}`) ?? null;
@@ -207,7 +248,7 @@ async function chooseChannel(ev: PointerEvent): Promise<void> {
 			to: '/channels/new',
 		},
 	];
-	os.popupMenu(items.filter(i => i != null), ev.currentTarget ?? ev.target);
+	os.popupMenu(items.filter(i => i != null), anchorElement);
 }
 
 function saveSrc(newSrc: TimelinePageSrc): void {
@@ -243,7 +284,9 @@ onMounted(() => {
 onActivated(() => {
 	switchTlIfNeeded();
 });
+onDeactivated(cancelMenuRequest);
 onUnmounted(() => {
+	cancelMenuRequest();
 	if (timelineHashtagContext.value != null && store.s.postFormHashtags === timelineHashtagContext.value) {
 		store.set('postFormHashtags', '');
 		store.set('postFormWithHashtags', false);
@@ -255,6 +298,8 @@ const headerActions = computed<PageHeaderItem[]>(() => {
 		icon: 'ti ti-dots',
 		text: i18n.ts.options,
 		handler: (ev) => {
+			cancelMenuRequest();
+
 			const menuItems: MenuItem[] = [];
 
 			menuItems.push({
@@ -372,6 +417,14 @@ definePage(() => ({
 	margin: var(--MI-margin) auto 0 auto;
 	padding: 8px 16px;
 	border-radius: 32px;
+}
+
+.pinned.pinned {
+	padding-bottom: 0;
+}
+
+.main.main {
+	padding-top: 0;
 }
 
 .postForm {

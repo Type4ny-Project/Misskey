@@ -4,13 +4,12 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import * as fs from 'node:fs';
 import { Inject, Injectable } from '@nestjs/common';
 import sharp from 'sharp';
 import type { Sharp } from 'sharp';
 import { sharpBmp } from '@misskey-dev/sharp-read-bmp';
 import { In, IsNull } from 'typeorm';
-import { DeleteObjectCommandInput, PutObjectCommandInput, NoSuchKey } from '@aws-sdk/client-s3';
+import type { PutObjectCommandInput } from '@aws-sdk/client-s3';
 import { DI } from '@/di-symbols.js';
 import type { DriveFilesRepository, UsersRepository, DriveFoldersRepository, UserProfilesRepository, MiMeta } from '@/models/_.js';
 import type { Config } from '@/config.js';
@@ -29,12 +28,12 @@ import { ImageProcessingService } from '@/core/ImageProcessingService.js';
 import type { IImage } from '@/core/ImageProcessingService.js';
 import { QueueService } from '@/core/QueueService.js';
 import type { MiDriveFolder } from '@/models/DriveFolder.js';
-import { createTemp } from '@/misc/create-temp.js';
+import { createDriveDownload } from '@/misc/drive-download.js';
 import DriveChart from '@/core/chart/charts/drive.js';
 import PerUserDriveChart from '@/core/chart/charts/per-user-drive.js';
 import InstanceChart from '@/core/chart/charts/instance.js';
 import { DownloadService } from '@/core/DownloadService.js';
-import { S3Service } from '@/core/S3Service.js';
+import { S3Service, type S3UploadSource } from '@/core/S3Service.js';
 import { InternalStorageService } from '@/core/InternalStorageService.js';
 import { DriveFileEntityService } from '@/core/entities/DriveFileEntityService.js';
 import { UserEntityService } from '@/core/entities/UserEntityService.js';
@@ -53,6 +52,8 @@ type AddFileArgs = {
 	user: { id: MiUser['id']; host: MiUser['host'] } | null;
 	/** File path */
 	path: string;
+	/** リンク登録用の一時ファイルと同じ受信データ。 */
+	buffered?: Buffer;
 	/** Name */
 	name?: string | null;
 	/** Comment */
@@ -196,7 +197,7 @@ export class DriveService {
 			//#region Uploads
 			this.registerLogger.info(`uploading original: ${key}`);
 			const uploads = [
-				this.upload(key, fs.createReadStream(path), type, null, name),
+				this.upload(key, { path, size }, type, null, name),
 			];
 
 			if (alts.webpublic) {
@@ -215,7 +216,20 @@ export class DriveService {
 				uploads.push(this.upload(thumbnailKey, alts.thumbnail.data, alts.thumbnail.type, alts.thumbnail.ext, `${name}.thumbnail`));
 			}
 
-			await Promise.all(uploads);
+			// 原本の一時ファイルを使い終えるまで待ち、途中で失敗した場合は送信済みのファイルを片付ける。
+			const results = await Promise.allSettled(uploads);
+			const failure = results.find(result => result.status === 'rejected');
+			if (failure) {
+				await Promise.all(results.map(async result => {
+					if (result.status !== 'fulfilled') return;
+					try {
+						await this.deleteObjectStorageFile(result.value);
+					} catch (err) {
+						this.deleteLogger.warn({ message: `Failed to clean up ${result.value}`, error: err });
+					}
+				}));
+				throw failure.reason;
+			}
 			//#endregion
 
 			file.url = url;
@@ -381,17 +395,16 @@ export class DriveService {
 	 * Upload to ObjectStorage
 	 */
 	@bindThis
-	private async upload(key: string, stream: fs.ReadStream | Buffer, type: string, ext?: string | null, filename?: string) {
+	private async upload(key: string, source: S3UploadSource, type: string, ext?: string | null, filename?: string) {
 		if (type === 'image/apng') type = 'image/png';
 		if (!FILE_TYPE_BROWSERSAFE.includes(type)) type = 'application/octet-stream';
 
-		const params = {
-			Bucket: this.getStorageConfig().objectStorageBucket!,
+		const params: Omit<PutObjectCommandInput, 'Body'> = {
+			Bucket: this.getStorageConfig().objectStorageBucket ?? undefined,
 			Key: key,
-			Body: stream,
 			ContentType: type,
 			CacheControl: 'max-age=31536000, immutable',
-		} as PutObjectCommandInput;
+		};
 
 		if (filename) params.ContentDisposition = contentDisposition(
 			'inline',
@@ -401,20 +414,9 @@ export class DriveService {
 		);
 		if (this.getStorageConfig().objectStorageSetPublicRead) params.ACL = 'public-read';
 
-		await this.s3Service.upload(this.meta, params)
-			.then(
-				result => {
-					if ('Bucket' in result) { // CompleteMultipartUploadCommandOutput
-						this.registerLogger.debug(`Uploaded: ${result.Bucket}/${result.Key} => ${result.Location}`);
-					} else { // AbortMultipartUploadCommandOutput
-						this.registerLogger.error(`Upload Result Aborted: key = ${key}, filename = ${filename}`);
-					}
-				})
-			.catch(
-				err => {
-					this.registerLogger.error(`Upload Failed: key = ${key}, filename = ${filename}`, err);
-				},
-			);
+		await this.s3Service.upload(this.meta, params, source);
+		this.registerLogger.debug(`Uploaded: ${params.Bucket}/${key}`);
+		return key;
 	}
 
 	// Expire oldest file (without avatar or banner) of remote user
@@ -455,6 +457,7 @@ export class DriveService {
 		reservedId,
 		user,
 		path,
+		buffered,
 		name = null,
 		comment = null,
 		folderId = null,
@@ -480,6 +483,7 @@ export class DriveService {
 
 		const info = await this.fileInfoService.getFileInfo(path, {
 			fileName: name,
+			imageBuffer: isLink ? buffered : undefined,
 			skipSensitiveDetection: skipNsfwCheck,
 			sensitiveThreshold: // 感度が高いほどしきい値は低くすることになる
 				this.meta.sensitiveMediaDetectionSensitivity === 'veryHigh' ? 0.1 :
@@ -859,12 +863,7 @@ export class DriveService {
 	@bindThis
 	public async deleteObjectStorageFile(key: string) {
 		try {
-			const param = {
-				Bucket: this.getStorageConfig().objectStorageBucket!,
-				Key: key,
-			} as DeleteObjectCommandInput;
-
-			await this.s3Service.delete(this.meta, param);
+			await this.s3Service.delete(this.meta, key);
 		} catch (err: any) {
 			if (err.name === 'NoSuchKey') {
 				this.deleteLogger.warn(`The object storage had no such key to delete: ${key}. Skipping this.`, err as Error);
@@ -890,12 +889,10 @@ export class DriveService {
 		requestIp = null,
 		requestHeaders = null,
 	}: UploadFromUrlArgs): Promise<MiDriveFile> {
-		// Create temp file
-		const [path, cleanup] = await createTemp();
+		const download = await createDriveDownload(isLink ? this.config.remoteLinkTempDir : undefined);
 
 		try {
-			// write content at URL to temp file
-			const { filename: name } = await this.downloadService.downloadUrl(url, path);
+			const { filename: name } = await this.downloadService.downloadUrl(url, download.target);
 
 			// If the comment is same as the name, skip comment
 			// (image.name is passed in when receiving attachment)
@@ -903,7 +900,7 @@ export class DriveService {
 				comment = null;
 			}
 
-			const driveFile = await this.addFile({ user, path, name, comment, folderId, force, isLink, url, uri, sensitive, requestIp, requestHeaders });
+			const driveFile = await this.addFile({ user, path: download.path, buffered: download.buffered, name, comment, folderId, force, isLink, url, uri, sensitive, requestIp, requestHeaders });
 			this.downloaderLogger.succ(`Got: ${driveFile.id}`);
 			return driveFile!;
 		} catch (err) {
@@ -913,7 +910,12 @@ export class DriveService {
 			});
 			throw err;
 		} finally {
-			cleanup();
+			try {
+				await download.cleanup();
+			} catch {
+				// 登録に成功したファイルの再配送や、元の例外の上書きを避ける。
+				this.downloaderLogger.warn('Failed to remove a temporary drive file');
+			}
 		}
 	}
 }

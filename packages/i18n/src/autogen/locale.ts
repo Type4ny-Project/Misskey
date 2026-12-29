@@ -6690,6 +6690,18 @@ export interface Locale extends ILocale {
          * 期間が正しくありません。1秒以上の期間を、指定できる範囲内で入力してください。
          */
         "invalidPeriod": string;
+        /**
+         * フォローしている人からのフォローリクエストだけを受け付ける
+         */
+        "onlyFromFollowing": string;
+        /**
+         * フォローを承認制にしているときだけ使えます。オンにすると、あなたがフォローしていない人はフォローリクエストを送れなくなります。すでに届いているフォローリクエストは残ります。
+         */
+        "onlyFromFollowingDescription": string;
+        /**
+         * この人はフォローしている人からのリクエストだけを受け付けています
+         */
+        "onlyFromFollowingNotice": string;
     };
     "_accountSettings": {
         /**
@@ -14778,6 +14790,10 @@ export interface Locale extends ILocale {
              */
             "saturation": string;
             /**
+             * ホワイトバランス
+             */
+            "whiteBalance": string;
+            /**
              * 最大値
              */
             "max": string;
@@ -15195,4 +15211,26 @@ export interface Locale extends ILocale {
      * Workersの /v1/suggest を指定します。現在のAI処理には数十秒かかるため、タイムアウトは120000msを目安に設定してください。
      */
     "emojiSuggestionsEndpointHelp": string;
+    "_urlContentCard": {
+        /**
+         * センシティブな内容を含みます
+         */
+        "sensitive": string;
+        /**
+         * センシティブな画像を含みます
+         */
+        "sensitiveImage": string;
+        /**
+         * あなただけが見られます
+         */
+        "onlyYou": string;
+        /**
+         * URLを知っている人だけが見られます
+         */
+        "unlisted": string;
+        /**
+         * 非公開か、削除されています
+         */
+        "privateOrDeleted": string;
+    };
 }

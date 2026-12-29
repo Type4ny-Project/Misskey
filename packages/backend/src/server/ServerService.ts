@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import { Inject, Injectable, OnApplicationShutdown } from '@nestjs/common';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
-import fastifyRawBody from 'fastify-raw-body';
 import { IsNull } from 'typeorm';
 import { SignupService } from '@/core/SignupService.js';
 import { RoleService } from '@/core/RoleService.js';
@@ -35,6 +34,7 @@ import { ClientServerService } from './web/ClientServerService.js';
 import { OpenApiServerService } from './api/openapi/OpenApiServerService.js';
 import { OAuth2ProviderService } from './oauth/OAuth2ProviderService.js';
 import { registerHttpAccessLog } from './http-access-log.js';
+import { registerHttpDrain } from './http-drain.js';
 
 const _dirname = fileURLToPath(new URL('.', import.meta.url));
 
@@ -90,6 +90,7 @@ export class ServerService implements OnApplicationShutdown {
 		// Node.js requires headersTimeout > keepAliveTimeout.
 		fastify.server.headersTimeout = 100_000;
 		this.#fastify = fastify;
+		registerHttpDrain(fastify);
 		registerHttpAccessLog(fastify);
 
 		// HSTS
@@ -100,13 +101,6 @@ export class ServerService implements OnApplicationShutdown {
 				done();
 			});
 		}
-
-		// Register raw-body parser for ActivityPub HTTP signature validation.
-		await fastify.register(fastifyRawBody, {
-			global: false,
-			encoding: null,
-			runFirst: true,
-		});
 
 		// Register non-serving static server so that the child services can use reply.sendFile.
 		// `root` here is just a placeholder and each call must use its own `rootPath`.
@@ -347,8 +341,8 @@ export class ServerService implements OnApplicationShutdown {
 
 	@bindThis
 	public async dispose(): Promise<void> {
-		await this.streamingApiServerService.detach();
-		await this.#fastify.close();
+		// 長時間接続の終了待ちと同時に HTTP の新規受付を止め、処理中の応答を待つ。
+		await Promise.all([this.#fastify.close(), this.streamingApiServerService.detach()]);
 	}
 
 	/**

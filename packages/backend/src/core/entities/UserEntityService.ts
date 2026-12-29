@@ -47,6 +47,7 @@ import { IdService } from '@/core/IdService.js';
 import type { AnnouncementEntityService } from '@/core/entities/AnnouncementEntityService.js';
 import type { AnnouncementService } from '@/core/AnnouncementService.js';
 import type { CustomEmojiService } from '@/core/CustomEmojiService.js';
+import type { AccountMoveService } from '@/core/AccountMoveService.js';
 import { AvatarDecorationService } from '@/core/AvatarDecorationService.js';
 import { ChatService } from '@/core/ChatService.js';
 import type { OnModuleInit } from '@nestjs/common';
@@ -97,6 +98,7 @@ export class UserEntityService implements OnModuleInit {
 	private idService: IdService;
 	private avatarDecorationService: AvatarDecorationService;
 	private chatService: ChatService;
+	private accountMoveService: AccountMoveService;
 
 	constructor(
 		private moduleRef: ModuleRef,
@@ -154,6 +156,7 @@ export class UserEntityService implements OnModuleInit {
 		this.idService = this.moduleRef.get('IdService');
 		this.avatarDecorationService = this.moduleRef.get('AvatarDecorationService');
 		this.chatService = this.moduleRef.get('ChatService');
+		this.accountMoveService = this.moduleRef.get('AccountMoveService');
 	}
 
 	//#region Validators
@@ -167,6 +170,97 @@ export class UserEntityService implements OnModuleInit {
 
 	public isLocalUser = isLocalUser;
 	public isRemoteUser = isRemoteUser;
+
+	/**
+	 * followee に新しくフォローリクエストを送れるかどうか
+	 * @param followee フォローされる側
+	 * @param isFollowedByFollowee followee がフォローする側をフォローしているかどうか
+	 */
+	@bindThis
+	public canSendFollowRequest(
+		followee: Pick<MiUser, 'isLocked' | 'followRequestsOnlyFromFollowing'>,
+		isFollowedByFollowee: boolean,
+	): boolean {
+		if (!followee.isLocked || !followee.followRequestsOnlyFromFollowing) return true;
+		return isFollowedByFollowee;
+	}
+
+	/**
+	 * follower が followee に新しくフォローリクエストを送れるかどうか
+	 * 移行前のアカウントが followee にフォローを承認されていれば、移行後のアカウントからのフォローは自動承認されるので送れるものとする
+	 */
+	@bindThis
+	public async resolveCanSendFollowRequest(
+		followerId: MiUser['id'],
+		followee: MiUser,
+		isFollowedByFollowee: boolean,
+	): Promise<boolean> {
+		if (this.canSendFollowRequest(followee, isFollowedByFollowee)) return true;
+
+		const follower = await this.usersRepository.findOneBy({ id: followerId });
+		if (follower == null || follower.alsoKnownAs == null || follower.alsoKnownAs.length === 0) return false;
+
+		const oldAccount = await this.accountMoveService.validateAlsoKnownAs(
+			follower as MiLocalUser | MiRemoteUser,
+			(_, src) => this.followingsRepository.exists({
+				where: {
+					followeeId: followee.id,
+					followerId: src.id,
+				},
+			}),
+			true,
+		);
+		return oldAccount != null;
+	}
+
+	/**
+	 * packMany 用: follower が各 followee に新しくフォローリクエストを送れるかどうかを一括で解決する
+	 * 対象ユーザーごとに usersRepository や validateAlsoKnownAs を繰り返し呼ばない
+	 */
+	@bindThis
+	private async resolveCanSendFollowRequestMap(
+		followerId: MiUser['id'],
+		followees: MiUser[],
+		relations: Map<MiUser['id'], UserRelation>,
+	): Promise<Map<MiUser['id'], boolean>> {
+		const result = new Map<MiUser['id'], boolean>();
+		const candidates: MiUser[] = [];
+		for (const followee of followees) {
+			if (followee.id === followerId) continue;
+			const relation = relations.get(followee.id);
+			if (relation == null) continue;
+
+			const canSend = this.canSendFollowRequest(followee, relation.isFollowed);
+			result.set(followee.id, canSend);
+			if (!canSend) candidates.push(followee);
+		}
+		if (candidates.length === 0) return result;
+
+		const follower = await this.usersRepository.findOneBy({ id: followerId });
+		if (follower == null || follower.alsoKnownAs == null || follower.alsoKnownAs.length === 0) {
+			for (const followee of candidates) result.set(followee.id, false);
+			return result;
+		}
+
+		const candidateIds = candidates.map(followee => followee.id);
+		const followedByOldAccount = new Set<MiUser['id']>();
+		await this.accountMoveService.validateAlsoKnownAs(
+			follower as MiLocalUser | MiRemoteUser,
+			async (_, src) => {
+				const followings = await this.followingsRepository.findBy({
+					followerId: src.id,
+					followeeId: In(candidateIds),
+				});
+				for (const following of followings) followedByOldAccount.add(following.followeeId);
+				return false;
+			},
+			false,
+		);
+		for (const followee of candidates) {
+			result.set(followee.id, followedByOldAccount.has(followee.id));
+		}
+		return result;
+	}
 
 	@bindThis
 	public async getRelation(me: MiUser['id'], target: MiUser['id']): Promise<UserRelation> {
@@ -323,6 +417,7 @@ export class UserEntityService implements OnModuleInit {
 			includeSecrets?: boolean,
 			userProfile?: MiUserProfile,
 			userRelations?: Map<MiUser['id'], UserRelation>,
+			canSendFollowRequestMap?: Map<MiUser['id'], boolean>,
 			userMemos?: Map<MiUser['id'], string | null>,
 			pinNotes?: Map<MiUser['id'], MiUserNotePining[]>,
 		},
@@ -493,6 +588,7 @@ export class UserEntityService implements OnModuleInit {
 				bannerUrl: user.bannerId == null ? null : user.bannerUrl,
 				bannerBlurhash: user.bannerId == null ? null : user.bannerBlurhash,
 				isLocked: user.isLocked,
+				followRequestsOnlyFromFollowing: user.followRequestsOnlyFromFollowing,
 				isSilenced: !userPolicies!.canPublicNote,
 				isSuspended: user.isSuspended,
 				description: profile!.description,
@@ -595,6 +691,9 @@ export class UserEntityService implements OnModuleInit {
 				isFollowed: relation.isFollowed,
 				hasPendingFollowRequestFromYou: relation.hasPendingFollowRequestFromYou,
 				hasPendingFollowRequestToYou: relation.hasPendingFollowRequestToYou,
+				canSendFollowRequest: meId
+					? (opts.canSendFollowRequestMap?.get(user.id) ?? this.resolveCanSendFollowRequest(meId, user, relation.isFollowed))
+					: this.canSendFollowRequest(user, relation.isFollowed),
 				isBlocking: relation.isBlocking,
 				isBlocked: relation.isBlocked,
 				isMuted: relation.isMuted,
@@ -618,15 +717,24 @@ export class UserEntityService implements OnModuleInit {
 	): Promise<Packed<S>[]> {
 		// -- IDのみの要素を補完して完全なエンティティ一覧を作る
 
-		const _users = users.filter((user): user is MiUser => typeof user !== 'string');
-		if (_users.length !== users.length) {
-			const missingIds = [...new Set(users.filter((user): user is string => typeof user === 'string'))];
-			if (missingIds.length > 0) {
-				_users.push(
-					...await this.usersRepository.findBy({
-						id: In(missingIds),
-					}),
-				);
+		// DBからの取得結果は順序が保証されないため、引数で渡された順序に並べ直す
+		const idsToFetch = new Set(users.filter((user): user is string => typeof user === 'string'));
+		const fetchedUsers = idsToFetch.size > 0
+			? new Map((await this.usersRepository.findBy({ id: In([...idsToFetch]) })).map(u => [u.id, u]))
+			: new Map<MiUser['id'], MiUser>();
+
+		const _users: MiUser[] = [];
+		for (const user of users) {
+			if (typeof user !== 'string') {
+				_users.push(user);
+				continue;
+			}
+
+			const fetchedUser = fetchedUsers.get(user);
+			if (fetchedUser != null) {
+				_users.push(fetchedUser);
+				// 同じIDが複数回指定されても結果に含めるのは1回だけ
+				fetchedUsers.delete(user);
 			}
 		}
 		if (_users.length === 0) return [];
@@ -685,6 +793,10 @@ export class UserEntityService implements OnModuleInit {
 			rolePrefetchIds.length > 0 ? this.roleService.prefetchUserAssigns(rolePrefetchIds) : Promise.resolve(),
 		]);
 
+		const canSendFollowRequestMap = isDetailed && meId
+			? await this.resolveCanSendFollowRequestMap(meId, _users, userRelations)
+			: undefined;
+
 		return Promise.all(
 			_users.map(u => this.pack(
 				u,
@@ -694,6 +806,7 @@ export class UserEntityService implements OnModuleInit {
 					schema,
 					userProfile: profilesMap.get(u.id),
 					userRelations: userRelations,
+					canSendFollowRequestMap: canSendFollowRequestMap,
 					userMemos: userMemos,
 					pinNotes: pinNotes,
 				},

@@ -31,7 +31,7 @@ test.each(['共有', 'ノートで共有'])('uses the current-account Stats link
 	} as unknown as CanvasRenderingContext2D);
 	vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(callback => callback(new Blob(['image'], { type: 'image/png' })));
 	vi.stubGlobal('navigator', { share: fixture.share });
-	const view = render(WeeklyStats, { global: { stubs: {
+	const view = render(WeeklyStats, { props: { user: { notesCount: 1, createdAt: '2026-09-28T00:00:00Z' } }, global: { stubs: {
 		MkNumber: { props: ['value'], template: '<span>{{ value }}</span>' },
 		MkLoading: true, MkError: true,
 	} } });

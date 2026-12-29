@@ -10,8 +10,10 @@ SPDX-License-Identifier: AGPL-3.0-only
 			<MkPageHeader v-if="prefer.s.showPageTabBarBottom && (props.tabs?.length ?? 0) > 0" v-bind="pageHeaderPropsWithoutTabs"/>
 			<MkPageHeader v-else v-model:tab="tab" v-bind="pageHeaderProps"/>
 		</template>
-		<div :class="$style.body">
-			<MkSwiper v-if="prefer.s.enableHorizontalSwipe && swipable && (props.tabs?.length ?? 1) > 1" v-model:tab="tab" :class="$style.swiper" :tabs="props.tabs ?? []">
+		<div :class="[$style.body, { [$style.withPinned]: isSwiperEnabled && slots.pinned != null }]">
+			<!-- MkSwiperはタブを切り替えるたびに中身を作り直すので、作り直したくないものはここに置く -->
+			<slot name="pinned"></slot>
+			<MkSwiper v-if="isSwiperEnabled" v-model:tab="tab" :class="$style.swiper" :tabs="props.tabs ?? []">
 				<slot></slot>
 			</MkSwiper>
 			<slot v-else></slot>
@@ -44,6 +46,8 @@ const props = withDefaults(defineProps<PageHeaderProps & {
 	swipable: true,
 });
 
+const isSwiperEnabled = computed(() => prefer.s.enableHorizontalSwipe && props.swipable && (props.tabs?.length ?? 1) > 1);
+
 const pageHeaderProps = computed(() => {
 	const { reversed, tab, ...rest } = props;
 	return rest;
@@ -53,6 +57,13 @@ const pageHeaderPropsWithoutTabs = computed(() => {
 	const { reversed, tabs, ...rest } = props;
 	return rest;
 });
+
+const slots = defineSlots<{
+	default?: () => unknown;
+	/** タブを切り替えても維持され、横スワイプでも動かない、本文の上の領域 */
+	pinned?: () => unknown;
+	footer?: () => unknown;
+}>();
 
 const tab = defineModel<string>('tab');
 const rootEl = useTemplateRef('rootEl');
@@ -77,6 +88,16 @@ defineExpose({
 <style lang="scss" module>
 .body, .swiper {
 	min-height: calc(100cqh - (var(--MI-stickyTop, 0px) + var(--MI-stickyBottom, 0px)));
+}
+
+.withPinned {
+	display: flex;
+	flex-direction: column;
+
+	> .swiper {
+		flex: 1;
+		min-height: auto;
+	}
 }
 
 .footerTabs {

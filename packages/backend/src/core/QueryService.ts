@@ -341,7 +341,9 @@ export class QueryService {
 		if (this.meta.blockedHosts.length === 0) {
 			nonBlockedHostQuery = () => '1=1';
 		} else {
-			nonBlockedHostQuery = (match: string) => `${match} NOT ILIKE ALL(ARRAY[:...blocked])`;
+			// 配列を展開すると、PostgreSQL が計画時にホストの各列と全パターンの一致率を推定する。
+			// 非相関サブクエリで実行時に配列を渡す。外側の型指定で ALL は配列比較になる。
+			nonBlockedHostQuery = (match: string) => `${match} NOT ILIKE ALL((SELECT :blocked::text[])::text[])`;
 			q.setParameters({ blocked: this.meta.blockedHosts.flatMap(x => [x, `%.${x}`]) });
 		}
 

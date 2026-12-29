@@ -547,6 +547,12 @@ const extension_context_definition = {
 	schema: 'http://schema.org#',
 	PropertyValue: 'schema:PropertyValue',
 	value: 'schema:value',
+	// FEP-844e: Capability discovery
+	implements: {
+		'@id': 'https://w3id.org/fep/844e/implements',
+		'@type': '@id',
+		'@container': '@set',
+	},
 	// Misskey
 	misskey: 'https://misskey-hub.net/ns#',
 	'_misskey_content': 'misskey:_misskey_content',
@@ -558,6 +564,7 @@ const extension_context_definition = {
 	'_misskey_requireSigninToViewContents': 'misskey:_misskey_requireSigninToViewContents',
 	'_misskey_makeNotesFollowersOnlyBefore': 'misskey:_misskey_makeNotesFollowersOnlyBefore',
 	'_misskey_makeNotesHiddenBefore': 'misskey:_misskey_makeNotesHiddenBefore',
+	'_misskey_followRequestsOnlyFromFollowing': 'misskey:_misskey_followRequestsOnlyFromFollowing',
 	'_misskey_license': 'misskey:_misskey_license',
 	'freeText': {
 		'@id': 'misskey:freeText',

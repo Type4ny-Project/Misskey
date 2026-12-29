@@ -14,7 +14,7 @@ import { setTimeout } from 'node:timers/promises';
 import { entities } from 'misskey-js';
 import { Redis } from 'ioredis';
 import { SignupResponse, Note } from 'misskey-js/entities.js';
-import { api, initTestDb, post, randomString, sendEnvUpdateRequest, signup, uploadUrl, UserToken } from '../utils.js';
+import { api, initTestDb, post, randomString, sendEnvUpdateRequest, signup, uploadFixture, UserToken } from '../utils.js';
 import { loadConfig } from '@/config.js';
 
 function genHost() {
@@ -105,6 +105,56 @@ describe('Timelines', () => {
 		}, 1000 * 60 * 2);
 
 		describe('Home TL', () => {
+			test('過去ページでは表示条件を満たした投稿を全投稿者から順に返し、境界を重複させない', async () => {
+				const [viewer, author, muted, other] = await Promise.all([signup(), signup(), signup(), signup()]);
+				await api('following/create', { userId: author.id }, viewer);
+				await api('following/create', { userId: muted.id }, viewer);
+				await api('mute/create', { userId: muted.id }, viewer);
+
+				const original = await post(author, { text: 'original', visibility: 'followers' });
+				const own = await post(viewer, { text: 'own' });
+				const reply = await post(author, { text: 'self reply', replyId: original.id });
+				const excluded = await post(other, { text: 'not followed' });
+				await post(author, { text: 'reply to another user', replyId: excluded.id });
+				await post(author, { text: 'direct', visibility: 'specified', visibleUserIds: [other.id] });
+				await post(muted, { text: 'muted' });
+				const boundary = await post(viewer, { text: 'upper boundary' });
+
+				await vi.waitFor(async () => {
+					const first = await api('notes/timeline', { untilId: boundary.id, limit: 2 }, viewer);
+					assert.strictEqual(first.status, 200);
+					assert.deepStrictEqual(first.body.map(n => n.id), [reply.id, own.id]);
+					assert.strictEqual(first.body[0].reply?.user.id, author.id);
+					const next = await api('notes/timeline', { untilId: own.id, limit: 2 }, viewer);
+					assert.strictEqual(next.status, 200);
+					assert.deepStrictEqual(next.body.map(n => n.id), [original.id]);
+				}, waitForPushToTlOptions);
+			});
+
+			test('過去ページでは対象外のチャンネルや引用を飛ばし、自分宛ての投稿と通常のリノートを含める', async () => {
+				const [viewer, author, muted, other] = await Promise.all([signup(), signup(), signup(), signup()]);
+				await api('following/create', { userId: author.id }, viewer);
+				await api('mute/create', { userId: muted.id }, viewer);
+				const channel = await createChannel('quiet', author);
+				await muteChannel(channel.id, viewer);
+
+				const original = await post(other, { text: 'original' });
+				const shared = await renote(original.id, author);
+				const direct = await post(author, { text: 'direct', visibility: 'specified', visibleUserIds: [viewer.id] });
+				const channelNote = await post(author, { text: 'channel', channelId: channel.id });
+				await renote(channelNote.id, author);
+				const mutedNote = await post(muted, { text: 'muted' });
+				await post(author, { text: 'quote', renoteId: mutedNote.id });
+				const boundary = await post(viewer, { text: 'upper boundary' });
+
+				await vi.waitFor(async () => {
+					const page = await api('notes/timeline', { untilId: boundary.id, limit: 30 }, viewer);
+					assert.strictEqual(page.status, 200);
+					assert.deepStrictEqual(page.body.map(n => n.id), [direct.id, shared.id]);
+					assert.strictEqual(page.body[1].renote?.user.id, other.id);
+				}, waitForPushToTlOptions);
+			});
+
 			test('自分の visibility: followers なノートが含まれる', async () => {
 				const [alice] = await Promise.all([signup()]);
 
@@ -358,8 +408,8 @@ describe('Timelines', () => {
 
 				await api('following/create', { userId: bob.id }, alice);
 				const [bobFile, carolFile] = await Promise.all([
-					uploadUrl(bob, 'https://raw.githubusercontent.com/misskey-dev/assets/main/public/icon.png'),
-					uploadUrl(carol, 'https://raw.githubusercontent.com/misskey-dev/assets/main/public/icon.png'),
+					uploadFixture(bob, '192.png'),
+					uploadFixture(carol, '192.png'),
 				]);
 				const bobNote = await post(bob, { fileIds: [bobFile.id] });
 				const carolNote = await post(carol, { fileIds: [carolFile.id] });
@@ -526,8 +576,8 @@ describe('Timelines', () => {
 
 				await api('following/create', { userId: bob.id }, alice);
 				const [bobFile, carolFile] = await Promise.all([
-					uploadUrl(bob, 'https://raw.githubusercontent.com/misskey-dev/assets/main/public/icon.png'),
-					uploadUrl(carol, 'https://raw.githubusercontent.com/misskey-dev/assets/main/public/icon.png'),
+					uploadFixture(bob, '192.png'),
+					uploadFixture(carol, '192.png'),
 				]);
 				const bobNote1 = await post(bob, { text: 'hi' });
 				const bobNote2 = await post(bob, { fileIds: [bobFile.id] });
@@ -1328,7 +1378,7 @@ describe('Timelines', () => {
 			test('[withFiles: true] ファイル付きノートのみ含まれる', async () => {
 				const [alice, bob] = await Promise.all([signup(), signup()]);
 
-				const file = await uploadUrl(bob, 'https://raw.githubusercontent.com/misskey-dev/assets/main/public/icon.png');
+				const file = await uploadFixture(bob, '192.png');
 				const bobNote1 = await post(bob, { text: 'hi' });
 				const bobNote2 = await post(bob, { fileIds: [file.id] });
 
@@ -1819,7 +1869,7 @@ describe('Timelines', () => {
 			test('[withFiles: true] ファイル付きノートのみ含まれる', async () => {
 				const [alice, bob] = await Promise.all([signup(), signup()]);
 
-				const file = await uploadUrl(bob, 'https://raw.githubusercontent.com/misskey-dev/assets/main/public/icon.png');
+				const file = await uploadFixture(bob, '192.png');
 				const bobNote1 = await post(bob, { text: 'hi' });
 				const bobNote2 = await post(bob, { fileIds: [file.id] });
 
@@ -2395,7 +2445,7 @@ describe('Timelines', () => {
 
 				const list = await api('users/lists/create', { name: 'list' }, alice).then(res => res.body);
 				await api('users/lists/push', { listId: list.id, userId: bob.id }, alice);
-				const file = await uploadUrl(bob, 'https://raw.githubusercontent.com/misskey-dev/assets/main/public/icon.png');
+				const file = await uploadFixture(bob, '192.png');
 				const bobNote1 = await post(bob, { text: 'hi' });
 				const bobNote2 = await post(bob, { fileIds: [file.id] });
 
@@ -2859,7 +2909,7 @@ describe('Timelines', () => {
 			test('[withFiles: true] ファイル付きノートのみ含まれる', async () => {
 				const [alice, bob] = await Promise.all([signup(), signup()]);
 
-				const file = await uploadUrl(bob, 'https://raw.githubusercontent.com/misskey-dev/assets/main/public/icon.png');
+				const file = await uploadFixture(bob, '192.png');
 				const bobNote1 = await post(bob, { text: 'hi' });
 				const bobNote2 = await post(bob, { fileIds: [file.id] });
 
@@ -3010,7 +3060,8 @@ describe('Timelines', () => {
 				const note3 = await post(alice, { text: '3' });
 
 				const res = await api('users/notes', { userId: alice.id, sinceId: noteSince.id });
-				assert.deepStrictEqual(res.body, [note1, note2, note3]);
+				// 作成時はログイン済みだが、ここで取得するのは未ログイン閲覧者向けのノート。
+				assert.deepStrictEqual(res.body, [note1, note2, note3].map(note => ({ ...note, reactionLimit: null })));
 			});
 
 			test('FTT: sinceId にキャッシュより古いノートを指定しても、sinceId と untilId による絞り込みが正しく動作する', async () => {
@@ -3024,7 +3075,7 @@ describe('Timelines', () => {
 				await post(alice, { text: '4' });
 
 				const res = await api('users/notes', { userId: alice.id, sinceId: noteSince.id, untilId: noteUntil.id });
-				assert.deepStrictEqual(res.body, [note3, note2, note1]);
+				assert.deepStrictEqual(res.body, [note3, note2, note1].map(note => ({ ...note, reactionLimit: null })));
 			});
 
 			describe('Channel', () => {

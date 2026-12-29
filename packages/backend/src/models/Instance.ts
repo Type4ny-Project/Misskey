@@ -114,6 +114,25 @@ export class MiInstance {
 	})
 	public openRegistrations: boolean | null;
 
+	/**
+	 * 相手が広告した1投稿あたりのリアクション上限 (NodeInfo metadata.maxReactionsPerAccount)。
+	 * null は未確認または未広告。
+	 */
+	@Column('integer', {
+		nullable: true,
+		comment: 'Max emoji reactions per account advertised by the Instance, or null if unknown.',
+	})
+	public maxReactionsPerAccount: number | null;
+
+	/**
+	 * 相手が絵文字リアクションを解釈できるか。null は未確認。
+	 */
+	@Column('boolean', {
+		nullable: true,
+		comment: 'Whether the Instance advertises emoji reaction support, or null if unknown.',
+	})
+	public supportsEmojiReactions: boolean | null;
+
 	@Column('varchar', {
 		length: 256, nullable: true,
 	})

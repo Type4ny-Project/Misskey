@@ -13,6 +13,7 @@ import { type WebhookEventTypes } from '@/models/Webhook.js';
 import { CustomEmojiService } from '@/core/CustomEmojiService.js';
 import { type UserWebhookPayload, UserWebhookService } from '@/core/UserWebhookService.js';
 import { QueueService } from '@/core/QueueService.js';
+import { RoleService } from '@/core/RoleService.js';
 import { ModeratorInactivityRemainingTime } from '@/queue/processors/CheckModeratorsActivityProcessorService.js';
 
 const oneDayMillis = 24 * 60 * 60 * 1000;
@@ -51,6 +52,7 @@ function generateDummyUser(override?: Partial<MiUser>): MiUser {
 		isHibernated: false,
 		isDeleted: false,
 		requireSigninToViewContents: false,
+		followRequestsOnlyFromFollowing: false,
 		makeNotesFollowersOnlyBefore: null,
 		makeNotesHiddenBefore: null,
 		chatScope: 'mutual',
@@ -151,6 +153,7 @@ export class WebhookTestService {
 		private userWebhookService: UserWebhookService,
 		private systemWebhookService: SystemWebhookService,
 		private queueService: QueueService,
+		private roleService: RoleService,
 	) {
 	}
 
@@ -216,21 +219,26 @@ export class WebhookTestService {
 			mentions: [dummyUser2.id],
 		});
 
+		// 受信者向けのイベントだけ、所有者の上限を使う。ダミーのノートはすべてローカル。
+		const reactionLimit = params.type === 'reply' || params.type === 'renote' || params.type === 'mention'
+			? (await this.roleService.getUserPolicies(webhook.userId)).reactionLimit
+			: null;
+
 		switch (params.type) {
 			case 'note': {
-				send('note', { note: await this.toPackedNote(dummyNote1) });
+				send('note', { note: await this.toPackedNote(dummyNote1, null) });
 				break;
 			}
 			case 'reply': {
-				send('reply', { note: await this.toPackedNote(dummyReply1) });
+				send('reply', { note: await this.toPackedNote(dummyReply1, reactionLimit) });
 				break;
 			}
 			case 'renote': {
-				send('renote', { note: await this.toPackedNote(dummyRenote1) });
+				send('renote', { note: await this.toPackedNote(dummyRenote1, reactionLimit) });
 				break;
 			}
 			case 'mention': {
-				send('mention', { note: await this.toPackedNote(dummyMention1) });
+				send('mention', { note: await this.toPackedNote(dummyMention1, reactionLimit) });
 				break;
 			}
 			case 'follow': {
@@ -366,7 +374,7 @@ export class WebhookTestService {
 	}
 
 	@bindThis
-	private async toPackedNote(note: MiNote, detail = true, override?: Packed<'Note'>): Promise<Packed<'Note'>> {
+	private async toPackedNote(note: MiNote, reactionLimit: number | null, detail = true): Promise<Packed<'Note'>> {
 		return {
 			id: note.id,
 			createdAt: new Date().toISOString(),
@@ -390,6 +398,7 @@ export class WebhookTestService {
 			channel: note.channel,
 			localOnly: note.localOnly,
 			reactionAcceptance: note.reactionAcceptance,
+			reactionLimit,
 			reactionEmojis: {},
 			reactions: {},
 			reactionCount: 0,
@@ -400,11 +409,10 @@ export class WebhookTestService {
 			reactionAndUserPairCache: note.reactionAndUserPairCache,
 			...(detail ? {
 				clippedCount: note.clippedCount,
-				reply: note.reply ? await this.toPackedNote(note.reply, false) : null,
-				renote: note.renote ? await this.toPackedNote(note.renote, true) : null,
+				reply: note.reply ? await this.toPackedNote(note.reply, reactionLimit, false) : null,
+				renote: note.renote ? await this.toPackedNote(note.renote, reactionLimit) : null,
 				myReaction: null,
 			} : {}),
-			...override,
 		};
 	}
 
@@ -448,6 +456,7 @@ export class WebhookTestService {
 			bannerUrl: user.bannerId == null ? null : user.bannerUrl,
 			bannerBlurhash: user.bannerId == null ? null : user.bannerBlurhash,
 			isLocked: user.isLocked,
+			followRequestsOnlyFromFollowing: user.followRequestsOnlyFromFollowing,
 			isSilenced: false,
 			isSuspended: user.isSuspended,
 			description: null,

@@ -47,6 +47,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 <MkUrlCallsCard v-else-if="localCard?.kind === 'calls'" :roomId="localCard.id"/>
 <MkUrlEventCard v-else-if="localCard?.kind === 'event'" :eventId="localCard.id"/>
+<MkUrlContentCard v-else-if="content != null" :content="content"/>
 <div v-else>
 	<component :is="self ? 'MkA' : 'a'" :class="[$style.link, { [$style.compact]: compact }]" :[attr]="maybeRelativeUrl" rel="nofollow noopener" :target="target" :title="url">
 		<div v-if="thumbnail && !sensitive" :class="$style.thumbnail" :style="prefer.s.dataSaver.urlPreviewThumbnail ? '' : { backgroundImage: `url('${thumbnail}')` }">
@@ -98,7 +99,8 @@ import { deviceKind } from '@/utility/device-kind.js';
 import MkButton from '@/components/MkButton.vue';
 import MkUrlCallsCard from '@/components/MkUrlCallsCard.vue';
 import MkUrlEventCard from '@/components/MkUrlEventCard.vue';
-import { getLocalUrlCard, transformPlayerUrl } from '@/utility/url-preview.js';
+import MkUrlContentCard from '@/components/MkUrlContentCard.vue';
+import { getLocalContent, getLocalUrlCard, transformPlayerUrl } from '@/utility/url-preview.js';
 import { store } from '@/store.js';
 import { prefer } from '@/preferences.js';
 
@@ -157,6 +159,7 @@ onDeactivated(() => {
 const requestUrl = new URL(props.url, local);
 if (!['http:', 'https:'].includes(requestUrl.protocol)) throw new Error('invalid url');
 const localCard = getLocalUrlCard(requestUrl.href);
+const content = getLocalContent(requestUrl.href);
 
 if (requestUrl.hostname === 'twitter.com' || requestUrl.hostname === 'mobile.twitter.com' || requestUrl.hostname === 'x.com' || requestUrl.hostname === 'mobile.x.com') {
 	const m = requestUrl.pathname.match(/^\/.+\/status(?:es)?\/(\d+)/);
@@ -169,7 +172,7 @@ if (requestUrl.hostname === 'music.youtube.com' && requestUrl.pathname.match('^/
 
 requestUrl.hash = '';
 
-if (localCard == null) {
+if (localCard == null && content == null) {
 	window.fetch(`/url?url=${encodeURIComponent(requestUrl.href)}&lang=${versatileLang}`)
 		.then(res => {
 			if (!res.ok) {

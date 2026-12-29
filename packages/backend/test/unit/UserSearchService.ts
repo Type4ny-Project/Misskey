@@ -135,6 +135,25 @@ describe('UserSearchService', () => {
 	});
 
 	describe('searchByUsernameAndHost', () => {
+		test('1文字の候補をフォローと更新の優先順で並べ、残りの件数だけを補う', async () => {
+			await createFollowings(root, [alyson, alyssa]);
+			await setActive([alice, alyce, alycia, alyssa, bob]);
+			await setInactive([alyson, alysha]);
+			await setSuspended([alice]);
+
+			const result = await service.searchByUsernameAndHost({ username: 'A' }, { limit: 3 }, root);
+			expect(result).toEqual([alyssa.id, alyson.id, alyce.id]);
+		});
+
+		test('1文字のアンダースコアをワイルドカードとして扱わない', async () => {
+			const first = await createUser({ username: '_Alice', usernameLower: '_alice' });
+			const second = await createUser({ username: '_Bob', usernameLower: '_bob', host: 'example.com' });
+			await setActive([second, alice, bob, first]);
+
+			const result = await service.searchByUsernameAndHost({ username: '_' }, { limit: 10 }, root);
+			expect(result).toEqual([first.id, second.id]);
+		});
+
 		test('フォロー中のアクティブユーザのうち、"al"から始まる人が全員ヒットする', async () => {
 			await createFollowings(root, [alice, alyce, alycia, alysha, alyson, alyssa, bob, bobbi, bobbie, bobby]);
 			await setActive([alice, alyce, alyssa, bob, bobbi, bobbie, bobby]);

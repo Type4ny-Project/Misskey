@@ -38,14 +38,27 @@ describe('misc:MemoryKVCache', () => {
 		cache.dispose();
 	});
 
-	test('keeps current behavior when limit is omitted', () => {
+	test('stays bounded when limit is omitted', () => {
 		const cache = new MemoryKVCache<number>(1000 * 60);
+		for (let i = 0; i < 10000; i++) cache.set(String(i), i);
+		expect([...cache.entries]).toHaveLength(2000);
+		expect(cache.get('0')).toBeUndefined();
+		expect(cache.get('9999')).toBe(9999);
+		cache.dispose();
+	});
+
+	test.each([0, -1, 1.5, NaN, Infinity])('rejects limit=%s', limit => {
+		expect(() => new MemoryKVCache<number>(1000, limit)).toThrow();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	test('updating an existing key at the limit does not evict other entries', () => {
+		const cache = new MemoryKVCache<number>(1000 * 60, 2);
 		cache.set('a', 1);
 		cache.set('b', 2);
-		cache.set('c', 3);
+		cache.set('b', 3);
 		expect(cache.get('a')).toBe(1);
-		expect(cache.get('b')).toBe(2);
-		expect(cache.get('c')).toBe(3);
+		expect(cache.get('b')).toBe(3);
 		cache.dispose();
 	});
 

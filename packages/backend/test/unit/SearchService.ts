@@ -3,13 +3,17 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
+import { SelectQueryBuilder } from 'typeorm';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { Index, Meilisearch } from 'meilisearch';
 import { type Config, loadConfig } from '@/config.js';
 import { GlobalModule } from '@/GlobalModule.js';
 import { CoreModule } from '@/core/CoreModule.js';
 import { SearchService } from '@/core/SearchService.js';
+import { QueryService } from '@/core/QueryService.js';
+import SearchByTag from '@/server/api/endpoints/notes/search-by-tag.js';
+import type { MiLocalUser } from '@/models/User.js';
 import { CacheService } from '@/core/CacheService.js';
 import { IdService } from '@/core/IdService.js';
 import { DI } from '@/di-symbols.js';
@@ -539,6 +543,211 @@ describe('SearchService', () => {
 		defineSearchNoteTests(() => ctx, { supportsFollowersVisibility: true, sinceIdOrder: 'asc' });
 	});
 
+	describe('notes/search-by-tag', () => {
+		let ctx: TestContext;
+		let endpoint: SearchByTag;
+
+		beforeAll(async () => {
+			ctx = await buildContext();
+			endpoint = new SearchByTag(ctx.notesRepository, {
+				packMany: async (notes: MiNote[]) => notes,
+			} as never, ctx.app.get(QueryService));
+		});
+
+		afterEach(async () => {
+			await cleanupContext(ctx);
+		});
+
+		afterAll(async () => {
+			await ctx.app.close();
+		});
+
+		test('normalizes a single tag and applies visibility and attachment filters before the limit', async () => {
+			const author = await createUser(ctx);
+			const t = Date.now() - 60_000;
+			const older = await createNote(ctx, author, { tags: ['test'] }, t);
+			const reply = await createNote(ctx, author, {
+				tags: ['test', 'example'], replyId: older.id, replyUserId: author.id, fileIds: [ctx.idService.gen()],
+			}, t + 100);
+			const newer = await createNote(ctx, author, { tags: ['test'], hasPoll: true }, t + 200);
+			await createNote(ctx, author, { tags: ['test'], visibility: 'followers' }, t + 300);
+			await createNote(ctx, author, { tags: ['testing'] }, t + 400);
+			const search = (extra = {}): Promise<MiNote[]> => endpoint.exec({ tag: 'ＴeＳt', limit: 1, ...extra }, null, null);
+			expect((await search()).map(n => n.id)).toEqual([newer.id]);
+			const files = await search({ withFiles: true });
+			expect(files.map(n => n.id)).toEqual([reply.id]);
+			expect(files[0].reply?.user?.id).toBe(author.id);
+			expect((await search({ reply: false, poll: false })).map(n => n.id)).toEqual([older.id]);
+			expect((await search({ poll: true })).map(n => n.id)).toEqual([newer.id]);
+			expect((await search({ untilDate: t + 150 })).map(n => n.id)).toEqual([reply.id]);
+			expect((await search({ sinceDate: t + 50, limit: 10 })).map(n => n.id)).toEqual([reply.id, newer.id]);
+			expect((await search({ sinceId: older.id, untilId: newer.id })).map(n => n.id)).toEqual([reply.id]);
+			expect(await search({ tag: 'none' })).toEqual([]);
+		});
+
+		test('keeps visitor policy, quote hydration and multi-tag queries separate', async () => {
+			const meta = ctx.app.get(DI.meta);
+			const previous = meta.ugcVisibilityForVisitor;
+			try {
+				const author = await createUser(ctx);
+				const remote = await createUser(ctx, { host: 'remote.example' });
+				const t = Date.now() - 60_000;
+				const original = await createNote(ctx, author, { tags: ['original'] }, t);
+				const quote = await createNote(ctx, author, {
+					tags: ['tag', 'pair'], renoteId: original.id, renoteUserId: author.id,
+				}, t + 1);
+				const other = await createNote(ctx, remote, { tags: ['tag'] }, t + 2);
+				const page = (filters = {}): Promise<MiNote[]> => endpoint.exec({ tag: 'tag', limit: 1, ...filters }, null, null);
+				meta.ugcVisibilityForVisitor = 'all';
+				expect((await page({ renote: false })).map(n => n.id)).toEqual([other.id]);
+				const quotes = await page({ renote: true });
+				expect(quotes.map(n => n.id)).toEqual([quote.id]);
+				expect(quotes[0].renote?.user?.id).toBe(author.id);
+				const pair: MiNote[] = await endpoint.exec({ query: [['tag', 'pair']] }, null, null);
+				expect(pair.map(n => n.id)).toEqual([quote.id]);
+				meta.ugcVisibilityForVisitor = 'local';
+				expect((await page()).map(n => n.id)).toEqual([quote.id]);
+				meta.ugcVisibilityForVisitor = 'none';
+				expect(await page()).toEqual([]);
+			} finally {
+				meta.ugcVisibilityForVisitor = previous;
+			}
+		});
+
+		test('skips the query or packing if the client has already disconnected', async () => {
+			const socket = { destroyed: true };
+			const getMany = vi.spyOn(SelectQueryBuilder.prototype, 'getMany').mockImplementation(async () => {
+				socket.destroyed = true;
+				return [{ id: 'unpacked' }];
+			});
+			const run = () => endpoint.exec({ tag: 'test' }, null, null, undefined, undefined, undefined, { socket } as never);
+			try {
+				expect(await run()).toEqual([]);
+				expect(getMany).not.toHaveBeenCalled();
+				socket.destroyed = false;
+				expect(await run()).toEqual([]);
+				expect(getMany).toHaveBeenCalledOnce();
+			} finally {
+				getMany.mockRestore();
+			}
+		});
+
+		test('fills both directions beyond 512 muted or blocked matches without leaking excluded notes', async () => {
+			const viewer = await createUser(ctx) as MiLocalUser;
+			const author = await createUser(ctx);
+			const muted = await createUser(ctx);
+			const blocked = await createUser(ctx);
+			await createMuting(ctx, viewer, muted);
+			await createBlocking(ctx, blocked, viewer);
+			const t = Date.now() - 60_000;
+			const older = await createNote(ctx, author, { tags: ['boundary'] }, t);
+			await ctx.notesRepository.insert(Array.from({ length: 520 }, (_, i) => ({
+				id: ctx.idService.gen(t + i + 1),
+				userId: i % 2 ? muted.id : blocked.id,
+				visibility: 'public' as const,
+				tags: ['boundary'],
+			})));
+			const newer = await createNote(ctx, author, { tags: ['boundary'] }, t + 521);
+			const search = (extra = {}): Promise<MiNote[]> => endpoint.exec({ tag: 'boundary', limit: 2, ...extra }, viewer, null);
+			expect((await search()).map(n => n.id)).toEqual([newer.id, older.id]);
+			expect((await search({ untilId: newer.id })).map(n => n.id)).toEqual([older.id]);
+			expect((await search({ sinceId: older.id })).map(n => n.id)).toEqual([newer.id]);
+			expect(await search({ sinceId: older.id, untilId: newer.id })).toEqual([]);
+		});
+	});
+
+	// 通常の CI は標準の PostgreSQL。PGroonga のあるテスト DB では拡張を有効にし、
+	// TEST_PGROONGA=1 で同じ可視性・ページ境界のテストを実行する。
+	describe.skipIf(process.env.TEST_PGROONGA !== '1')('sqlPgroonga', () => {
+		let ctx: TestContext;
+
+		beforeAll(async () => {
+			ctx = await buildContext({ ...loadConfig(), fulltextSearch: { provider: 'sqlPgroonga' } });
+			await ctx.notesRepository.query('CREATE INDEX test_search_note_pgroonga ON note USING pgroonga (text)');
+		});
+
+		afterAll(async () => {
+			if (ctx) {
+				await ctx.notesRepository.query('DROP INDEX IF EXISTS test_search_note_pgroonga');
+				await ctx.app.close();
+			}
+		});
+
+		afterEach(async () => {
+			await cleanupContext(ctx);
+		});
+
+		defineSearchNoteTests(() => ctx, { supportsFollowersVisibility: true, sinceIdOrder: 'asc' });
+
+		test('fills visitor pages after filtering and hydrates the reply and renote authors', async () => {
+			const author = await createUser(ctx);
+			const suspended = await createUser(ctx, { isSuspended: true });
+			const t = Date.now() - 60_000;
+			const older = await createNote(ctx, author, { text: '検索テスト' }, t);
+			const original = await createNote(ctx, author, { text: 'original' }, t + 1);
+			const reply = await createNote(ctx, author, { text: '検索テスト', replyId: original.id, replyUserId: author.id }, t + 2);
+			const quote = await createNote(ctx, author, { text: '検索テスト', renoteId: original.id, renoteUserId: author.id }, t + 3);
+			await createNote(ctx, suspended, { text: '検索テスト' }, t + 4);
+			await createNote(ctx, author, { text: '検索テスト', visibility: 'followers' }, t + 5);
+			await createNote(ctx, author, { text: '検索テスト', visibility: 'specified' }, t + 6);
+
+			const first = await ctx.service.searchNote('検索テスト', null, {}, { limit: 2 });
+			expect(first.map(n => n.id)).toEqual([quote.id, reply.id]);
+			expect(first[0].renote?.user?.id).toBe(author.id);
+			expect(first[1].reply?.user?.id).toBe(author.id);
+			const next = await ctx.service.searchNote('検索テスト', null, {}, { limit: 2, untilId: reply.id });
+			expect(next.map(n => n.id)).toEqual([older.id]);
+		});
+
+		test('continues past a full window of excluded hits in both directions', async () => {
+			const viewer = await createUser(ctx);
+			const author = await createUser(ctx);
+			const muted = await createUser(ctx);
+			await createMuting(ctx, viewer, muted);
+			const t = Date.now() - 60_000;
+			const older = await createNote(ctx, author, { text: 'boundary' }, t);
+			await ctx.notesRepository.insert(Array.from({ length: 520 }, (_, i) => ({
+				id: ctx.idService.gen(t + i + 1),
+				userId: muted.id,
+				visibility: 'public' as const,
+				tags: [],
+				text: 'boundary',
+			})));
+			const newer = await createNote(ctx, author, { text: 'boundary' }, t + 521);
+
+			const both = await ctx.service.searchNote('boundary', viewer, {}, { limit: 2 });
+			expect(both.map(n => n.id)).toEqual([newer.id, older.id]);
+			const next = await ctx.service.searchNote('boundary', viewer, {}, { limit: 1, untilId: newer.id });
+			expect(next.map(n => n.id)).toEqual([older.id]);
+			const since = await ctx.service.searchNote('boundary', viewer, {}, { limit: 1, sinceId: older.id });
+			expect(since.map(n => n.id)).toEqual([newer.id]);
+			const between = await ctx.service.searchNote('boundary', viewer, {}, { limit: 2, sinceId: older.id, untilId: newer.id });
+			expect(between).toEqual([]);
+		});
+
+		test('applies visitor restrictions and blocked hosts before choosing a page', async () => {
+			const meta = ctx.app.get(DI.meta);
+			const original = { ugcVisibilityForVisitor: meta.ugcVisibilityForVisitor, blockedHosts: meta.blockedHosts };
+			try {
+				const local = await createUser(ctx);
+				const remote = await createUser(ctx, { host: 'remote.example' });
+				const t = Date.now() - 60_000;
+				const older = await createNote(ctx, local, { text: 'visitor' }, t);
+				await createNote(ctx, remote, { text: 'visitor' }, t + 1);
+				const getIds = async () => (await ctx.service.searchNote('visitor', null, {}, { limit: 1 })).map(n => n.id);
+				meta.ugcVisibilityForVisitor = 'local';
+				expect(await getIds()).toEqual([older.id]);
+				meta.ugcVisibilityForVisitor = 'all';
+				meta.blockedHosts = ['remote.example'];
+				expect(await getIds()).toEqual([older.id]);
+				meta.ugcVisibilityForVisitor = 'none';
+				expect(await getIds()).toEqual([]);
+			} finally {
+				Object.assign(meta, original);
+			}
+		});
+	});
+
 	describe('meilisearch', () => {
 		let ctx: TestContext;
 		let meilisearch: Meilisearch;
@@ -554,7 +763,7 @@ describe('SearchService', () => {
 				},
 				meilisearch: {
 					host: '127.0.0.1',
-					port: '57712',
+					port: process.env.MK_TEST_MEILISEARCH_PORT ?? '57712',
 					apiKey: '',
 					index: 'test-search-service',
 					scope: 'global',

@@ -79,15 +79,14 @@ export class UserSearchService {
 		},
 		me?: MiUser | null,
 	): Promise<Packed<'User'>[]> {
-		const queries = me ? this.buildSearchUserQueries(me, params) : this.buildSearchUserNoLoginQueries(params);
+		const limit = opts?.limit ?? 10;
+		const queries = me ? this.buildSearchUserQueries(me, params, limit) : this.buildSearchUserNoLoginQueries(params);
 
 		let resultSet = new Set<MiUser['id']>();
-		const limit = opts?.limit ?? 10;
 		for (const query of queries) {
 			const ids = await query
 				.select('user.id')
 				.limit(limit - resultSet.size)
-				.orderBy('user.usernameLower', 'ASC')
 				.getRawMany<{ user_id: MiUser['id'] }>()
 				.then(res => res.map(x => x.user_id));
 
@@ -108,6 +107,7 @@ export class UserSearchService {
 	 * ログイン済みユーザによる検索実行時のクエリ一覧を構築する.
 	 * @param me
 	 * @param params
+	 * @param limit
 	 * @private
 	 */
 	@bindThis
@@ -118,6 +118,7 @@ export class UserSearchService {
 			host?: string | null,
 			activeThreshold?: Date,
 		},
+		limit: number,
 	) {
 		// デフォルト30日以内に更新されたユーザーをアクティブユーザーとする
 		const activeThreshold = params.activeThreshold ?? defaultActiveThreshold();
@@ -145,6 +146,13 @@ export class UserSearchService {
 			.andWhere(`user.id NOT IN (${followingUserQuery.getQuery()})`)
 			.andWhere('user.updatedAt > :activeThreshold', { activeThreshold });
 		activeUserQuery.setParameters(followingUserQuery.getParameters());
+
+		if (params.username?.length === 1 && !params.host && params.activeThreshold == null && limit <= 10) {
+			// 照合順序によっては LIKE に索引の範囲条件が付かず、少数件のために
+			// ユーザー名索引を先頭から読む。空文字を連結して同じ照合順序を保ち、
+			// 直近に更新された非フォローの候補を絞ってからソートする。
+			activeUserQuery.orderBy('(user.usernameLower || \'\')', 'ASC');
+		}
 
 		const inactiveUserQuery = this.generateUserQueryBuilder(params)
 			.andWhere(`user.id NOT IN (${followingUserQuery.getQuery()})`)
@@ -191,7 +199,8 @@ export class UserSearchService {
 		username?: string | null,
 		host?: string | null,
 	}): SelectQueryBuilder<MiUser> {
-		const userQuery = this.usersRepository.createQueryBuilder('user');
+		const userQuery = this.usersRepository.createQueryBuilder('user')
+			.orderBy('user.usernameLower', 'ASC');
 
 		if (params.username) {
 			userQuery.andWhere('user.usernameLower LIKE :username', { username: sqlLikeEscape(params.username.toLowerCase()) + '%' });

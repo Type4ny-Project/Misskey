@@ -55,6 +55,10 @@ const nameLength = 128;
 const summaryLength = 2048;
 const MAX_REMOTE_PROFILE_FIELDS = 16;
 const MAX_REMOTE_PROFILE_FIELD_VALUE_HTML_LENGTH = 8192;
+/** ピン留めとして取り込むノートの最大数 */
+const MAX_FEATURED_NOTES = 5;
+/** featured コレクションのうち、解決を試みるアイテムの最大数 */
+const MAX_FEATURED_ITEMS_TO_RESOLVE = 10;
 
 type Field = Record<'name' | 'value', string>;
 
@@ -184,6 +188,14 @@ export class ApPersonService implements OnModuleInit {
 			}
 		}
 
+		if (x.featured != null) {
+			const featuredUri = typeof x.featured === 'string' ? x.featured : x.featured.id;
+			if (!(typeof featuredUri === 'string' && featuredUri.length > 0 && this.isSameHost(featuredUri, expectHost))) {
+				this.logger.warn(`invalid Actor: ignoring featured with different host, expected host: ${expectHost}, actual URL: ${featuredUri}`);
+				x.featured = undefined;
+			}
+		}
+
 		if (!(typeof x.preferredUsername === 'string' && x.preferredUsername.length > 0 && x.preferredUsername.length <= 128 && /^\w([\w-.]*\w)?$/.test(x.preferredUsername))) {
 			throw new Error('invalid Actor: wrong username');
 		}
@@ -224,6 +236,15 @@ export class ApPersonService implements OnModuleInit {
 		}
 
 		return x;
+	}
+
+	@bindThis
+	private isSameHost(url: string, expectHost: string): boolean {
+		try {
+			return this.utilityService.punyHost(url) === expectHost;
+		} catch {
+			return false;
+		}
 	}
 
 	/**
@@ -381,7 +402,8 @@ export class ApPersonService implements OnModuleInit {
 					movedToUri: person.movedTo,
 					movedAt: person.movedTo ? new Date() : null,
 					alsoKnownAs: toArray(person.alsoKnownAs),
-					isExplorable: person.discoverable,
+					// 省略なら従来の初期値。明示的な null で探索に掲載しない。
+					isExplorable: person.discoverable === null ? false : person.discoverable,
 					username: person.preferredUsername,
 					usernameLower: person.preferredUsername?.toLowerCase(),
 					host,
@@ -396,6 +418,7 @@ export class ApPersonService implements OnModuleInit {
 					requireSigninToViewContents: person._misskey_requireSigninToViewContents === true,
 					makeNotesFollowersOnlyBefore: person._misskey_makeNotesFollowersOnlyBefore ?? null,
 					makeNotesHiddenBefore: person._misskey_makeNotesHiddenBefore ?? null,
+					followRequestsOnlyFromFollowing: person._misskey_followRequestsOnlyFromFollowing === true,
 					emojis,
 				})) as MiRemoteUser;
 
@@ -500,8 +523,9 @@ export class ApPersonService implements OnModuleInit {
 		if (this.utilityService.isUriLocal(uri)) return;
 
 		//#region このサーバーに既に登録されているか
-		const exist = await this.fetchPerson(uri) as MiRemoteUser | null;
-		if (exist === null) return;
+		// プロフィール画像の取得・保存より前に、キャッシュに残った削除済みユーザーを除く。
+		const exist = await this.usersRepository.findOneBy({ uri, isDeleted: false });
+		if (exist == null || !this.userEntityService.isRemoteUser(exist)) return;
 		//#endregion
 
 		// eslint-disable-next-line no-param-reassign
@@ -575,11 +599,13 @@ export class ApPersonService implements OnModuleInit {
 			makeNotesFollowersOnlyBefore: person._misskey_makeNotesFollowersOnlyBefore ?? null,
 			makeNotesHiddenBefore: person._misskey_makeNotesHiddenBefore ?? null,
 			isLocked: person.manuallyApprovesFollowers,
+			followRequestsOnlyFromFollowing: person._misskey_followRequestsOnlyFromFollowing === true,
 			movedToUri: person.movedTo ?? null,
 			alsoKnownAs: person.alsoKnownAs ? toArray(person.alsoKnownAs) : null,
-			isExplorable: person.discoverable,
+			// null・省略なら DB と更新後のキャッシュの両方で今の設定を保つ。
+			...(person.discoverable == null ? {} : { isExplorable: person.discoverable }),
 			...(await this.resolveAvatarAndBanner(exist, person.icon, person.image).catch(() => ({}))),
-		} as Partial<MiRemoteUser> & Pick<MiRemoteUser, 'isBot' | 'isCat' | 'isLocked' | 'movedToUri' | 'alsoKnownAs' | 'isExplorable'>;
+		} as Partial<MiRemoteUser> & Pick<MiRemoteUser, 'isBot' | 'isCat' | 'isLocked' | 'followRequestsOnlyFromFollowing' | 'movedToUri' | 'alsoKnownAs'>;
 
 		const moving = ((): boolean => {
 			// 移行先がない→ある
@@ -735,6 +761,14 @@ export class ApPersonService implements OnModuleInit {
 
 		this.logger.info(`Updating the featured: ${user.uri}`);
 
+		const actorHost = this.utilityService.punyHost(user.uri);
+
+		// featured コレクションはアクターと同じホストにあるものだけを受け付ける
+		if (!this.isSameHost(user.featured, actorHost)) {
+			this.logger.warn(`Skipping the featured with different host: ${user.featured} (actor: ${user.uri})`);
+			return;
+		}
+
 		const _resolver = resolver ?? await this.apResolverService.createResolver();
 
 		// Resolve to (Ordered)Collection Object
@@ -742,32 +776,53 @@ export class ApPersonService implements OnModuleInit {
 		if (!isCollectionOrOrderedCollection(collection)) throw new Error('Object is not Collection or OrderedCollection');
 
 		// Resolve to Object(may be Note) arrays
-		const unresolvedItems = isCollection(collection) ? collection.items : collection.orderedItems;
-		const items = await Promise.all(toArray(unresolvedItems).map(x => _resolver.resolve(x)));
+		// 解決前に件数を制限し、アクターと同じホストのアイテムだけを一件ずつ解決する
+		const unresolvedItems = toArray(isCollection(collection) ? collection.items : collection.orderedItems)
+			.slice(0, MAX_FEATURED_ITEMS_TO_RESOLVE);
+		const items: IObject[] = [];
+		for (const unresolvedItem of unresolvedItems) {
+			if (items.length >= MAX_FEATURED_NOTES) break;
+
+			const itemUri = typeof unresolvedItem === 'string' ? unresolvedItem : unresolvedItem.id;
+			if (typeof itemUri !== 'string' || !this.isSameHost(itemUri, actorHost)) {
+				this.logger.warn(`Skipping the featured item with different host: ${itemUri} (actor: ${user.uri})`);
+				continue;
+			}
+
+			const item = await _resolver.resolve(unresolvedItem);
+			if (getApType(item) !== 'Note') continue;	// TODO: Noteでなくてもいいかも
+			items.push(item);
+		}
 
 		// Resolve and regist Notes
 		const limit = promiseLimit<MiNote | null>(2);
 		const featuredNotes = await Promise.all(items
-			.filter(item => getApType(item) === 'Note')	// TODO: Noteでなくてもいいかも
-			.slice(0, 5)
 			.map(item => limit(() => this.apNoteService.resolveNote(item, {
 				resolver: _resolver,
 				sentFrom: new URL(user.uri),
 			}))));
 
-		await this.db.transaction(async transactionalEntityManager => {
-			await transactionalEntityManager.delete(MiUserNotePining, { userId: user.id });
+		// 異なる参照が同じノートに解決されても、最初に現れた位置だけを使う。
+		const noteIds = [...new Set(featuredNotes.filter(note => note != null).map(note => note.id))];
+		await this.db.transaction(async manager => {
+			// 固定がまだないときも同じユーザーの入れ替えを直列化する。外部取得中はロックしない。
+			const owner = await manager.findOne(MiUser, {
+				select: { id: true },
+				where: { id: user.id, isDeleted: false },
+				lock: { mode: 'for_no_key_update' },
+			});
+			if (!owner) return;
 
-			// とりあえずidを別の時間で生成して順番を維持
-			let td = 0;
-			for (const note of featuredNotes.filter(x => x != null)) {
-				td -= 1000;
-				transactionalEntityManager.insert(MiUserNotePining, {
-					id: this.idService.gen(Date.now() + td),
-					userId: user.id,
-					noteId: note.id,
-				});
-			}
+			await manager.delete(MiUserNotePining, { userId: user.id });
+			if (noteIds.length === 0) return;
+
+			// ID の降順で元の順番になるようにする。挿入失敗時は削除もロールバックする。
+			const now = Date.now();
+			await manager.insert(MiUserNotePining, noteIds.map((noteId, index) => ({
+				id: this.idService.gen(now - (index + 1) * 1000),
+				userId: user.id,
+				noteId,
+			})));
 		});
 	}
 

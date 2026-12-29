@@ -85,9 +85,11 @@ describe('FetchInstanceMetadataService', () => {
 		vi.clearAllMocks();
 	});
 
-	test('Lock and update', async () => {
-		const now = Date.now();
-		federatedInstanceService.fetchOrRegister.mockResolvedValue({ infoUpdatedAt: { getTime: () => { return now - 10 * 1000 * 60 * 60 * 24; } } } as any);
+	test.each([
+		['expired', { infoUpdatedAt: new Date(Date.now() - 10 * 1000 * 60 * 60 * 24), maxReactionsPerAccount: null, supportsEmojiReactions: null }],
+		['legacy', { infoUpdatedAt: new Date() }],
+	] as const)('Lock and update a %s cache entry', async (_reason, instance) => {
+		federatedInstanceService.fetchOrRegister.mockResolvedValue(instance as any);
 		httpRequestService.getJson.mockImplementation(() => { throw Error(); });
 		const tryLockSpy = vi.spyOn(fetchInstanceMetadataService, 'tryLock');
 		const unlockSpy = vi.spyOn(fetchInstanceMetadataService, 'unlock');
@@ -100,8 +102,11 @@ describe('FetchInstanceMetadataService', () => {
 	});
 
 	test('Lock and don\'t update', async () => {
-		const now = Date.now();
-		federatedInstanceService.fetchOrRegister.mockResolvedValue({ infoUpdatedAt: { getTime: () => now } } as any);
+		federatedInstanceService.fetchOrRegister.mockResolvedValue({
+			infoUpdatedAt: new Date(),
+			maxReactionsPerAccount: null,
+			supportsEmojiReactions: null,
+		} as any);
 		httpRequestService.getJson.mockImplementation(() => { throw Error(); });
 		const tryLockSpy = vi.spyOn(fetchInstanceMetadataService, 'tryLock');
 		const unlockSpy = vi.spyOn(fetchInstanceMetadataService, 'unlock');

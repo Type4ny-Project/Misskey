@@ -6,6 +6,7 @@
 import type { InjectionKey, Ref, ComputedRef } from 'vue';
 import type { PageMetadata } from '@/page.js';
 import type { Router } from '@/router.js';
+import type { NoteStateStore } from '@/utility/note-state-store.js';
 
 export const DI = {
 	routerCurrentDepth: Symbol() as InjectionKey<number>,
@@ -19,5 +20,6 @@ export const DI = {
 	inModal: Symbol() as InjectionKey<boolean>,
 	inAppSearchMarkerId: Symbol() as InjectionKey<Ref<string | null>>,
 	inChannel: Symbol() as InjectionKey<ComputedRef<string | null> | null>, // 現在開いているチャンネルのID
+	noteStateStore: Symbol() as InjectionKey<NoteStateStore | null>, // ノートの状態をコンポーネントの外で保持する場合の保持先
 	mkLightboxItemMediaEl: Symbol() as InjectionKey<Ref<HTMLVideoElement | HTMLAudioElement | null>>,
 };

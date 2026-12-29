@@ -66,6 +66,7 @@ describe('ユーザー', () => {
 			bannerUrl: user.bannerUrl,
 			bannerBlurhash: user.bannerBlurhash,
 			isLocked: user.isLocked,
+			followRequestsOnlyFromFollowing: user.followRequestsOnlyFromFollowing,
 			isSilenced: user.isSilenced,
 			isSuspended: user.isSuspended,
 			description: user.description,
@@ -101,6 +102,7 @@ describe('ユーザー', () => {
 			isFollowed: user.isFollowed ?? false,
 			hasPendingFollowRequestFromYou: user.hasPendingFollowRequestFromYou ?? false,
 			hasPendingFollowRequestToYou: user.hasPendingFollowRequestToYou ?? false,
+			canSendFollowRequest: user.canSendFollowRequest ?? true,
 			isBlocking: user.isBlocking ?? false,
 			isBlocked: user.isBlocked ?? false,
 			isMuted: user.isMuted ?? false,
@@ -253,9 +255,11 @@ describe('ユーザー', () => {
 		await api('admin/suspend-user', { userId: userSuspended.id }, root);
 		userDeletedBySelf = await signup({ username: 'userDeletedBySelf', password: 'userDeletedBySelf' });
 		await post(userDeletedBySelf, { text: 'test' });
+		await successfulApiCall({ endpoint: 'i/update', parameters: { description: '#user_testuserDeletedBySelf' }, user: userDeletedBySelf });
 		await api('i/delete-account', { password: 'userDeletedBySelf' }, userDeletedBySelf);
 		userDeletedByAdmin = await signup({ username: 'userDeletedByAdmin' });
 		await post(userDeletedByAdmin, { text: 'test' });
+		await successfulApiCall({ endpoint: 'i/update', parameters: { description: '#user_testuserDeletedByAdmin' }, user: userDeletedByAdmin });
 		await api('admin/delete-account', { userId: userDeletedByAdmin.id }, root);
 		userFollowingAlice = await signup({ username: 'userFollowingAlice' });
 		await post(userFollowingAlice, { text: 'test' });
@@ -452,6 +456,8 @@ describe('ユーザー', () => {
 		{ parameters: () => ({ publicReactions: true }) },
 		{ parameters: () => ({ autoAcceptFollowed: true }) },
 		{ parameters: () => ({ autoAcceptFollowed: false }) },
+		{ parameters: () => ({ followRequestsOnlyFromFollowing: true }) },
+		{ parameters: () => ({ followRequestsOnlyFromFollowing: false }) },
 		{ parameters: () => ({ noCrawle: true }) },
 		{ parameters: () => ({ noCrawle: false }) },
 		{ parameters: () => ({ preventAiLearning: false }) },
@@ -648,10 +654,8 @@ describe('ユーザー', () => {
 		{ label: 'サイレンスになっている', user: () => userSilenced, selector: (user: misskey.entities.UserDetailed) => user.isSilenced },
 		// FIXME: 落ちる
 		//{ label: 'サスペンドになっている', user: () => userSuspended, selector: (user: misskey.entities.UserDetailed) => user.isSuspended },
-		{ label: '削除済みになっている', user: () => userDeletedBySelf, me: () => userDeletedBySelf, selector: (user: misskey.entities.MeDetailed) => user.isDeleted },
 		// @ts-expect-error UserDetailedNotMe doesn't include isDeleted
 		{ label: '自分以外から見たときは削除済みか判定できない', user: () => userDeletedBySelf, selector: (user: misskey.entities.UserDetailedNotMe) => user.isDeleted, expected: () => undefined },
-		{ label: '削除済み(byAdmin)になっている', user: () => userDeletedByAdmin, me: () => userDeletedByAdmin, selector: (user: misskey.entities.MeDetailed) => user.isDeleted },
 		// @ts-expect-error UserDetailedNotMe doesn't include isDeleted
 		{ label: '自分以外から見たときは削除済み(byAdmin)か判定できない', user: () => userDeletedByAdmin, selector: (user: misskey.entities.UserDetailedNotMe) => user.isDeleted, expected: () => undefined },
 		{ label: 'フォロー中になっている', user: () => userFollowedByAlice, selector: (user: misskey.entities.UserDetailed) => user.isFollowing },
@@ -665,6 +669,16 @@ describe('ユーザー', () => {
 	] as const)('を取得することができ、$labelこと', async ({ user, me, selector, expected }) => {
 		const response = await successfulApiCall({ endpoint: 'users/show', parameters: { userId: user().id }, user: me?.() ?? alice });
 		assert.strictEqual(selector(response as any), (expected ?? ((): true => true))());
+	});
+	test.each([
+		{ label: '削除済ユーザー', user: () => userDeletedBySelf },
+		{ label: '削除済(byAdmin)ユーザー', user: () => userDeletedByAdmin },
+	] as const)('を$label自身としては取得することができないこと', async ({ user }) => {
+		await failedApiCall({ endpoint: 'users/show', parameters: { userId: user().id }, user: user() }, {
+			status: 403,
+			code: 'USER_IS_DELETED',
+			id: 'e5b3b9f0-2b8f-4b9f-9c1f-8c5c1b2e1b1a',
+		});
 	});
 	test('を取得することができ、Publicなロールがセットされていること', async () => {
 		const response = await successfulApiCall({ endpoint: 'users/show', parameters: { userId: userRolePublic.id }, user: alice });
@@ -876,8 +890,8 @@ describe('ユーザー', () => {
 		{ label: '削除済(byAdmin)ユーザーが含まれる', user: () => userDeletedByAdmin },
 	] as const)('をハッシュタグ指定で取得することができ、結果に$label', async ({ user, excluded }) => {
 		const hashtag = `user_test${user().username}`;
-		if (user() !== userSuspended) {
-			// サスペンドユーザーはupdateできない。
+		if (![userSuspended, userDeletedBySelf, userDeletedByAdmin].includes(user())) {
+			// サスペンドユーザーと削除済ユーザーはupdateできないので、beforeAllで事前に設定している。
 			await successfulApiCall({ endpoint: 'i/update', parameters: { description: `#${hashtag}` }, user: user() });
 		}
 		const parameters = { tag: hashtag, limit: 100, sort: '-follower' } as const;
@@ -911,7 +925,48 @@ describe('ユーザー', () => {
 
 	//#endregion
 
-	test.todo('を管理人として確認することができる(admin/show-user)');
+	describe('admin/show-user', () => {
+		test('管理者は別の管理者の情報を取得できる', async () => {
+			const info = await successfulApiCall({ endpoint: 'admin/show-user', parameters: { userId: userAdmin.id }, user: root });
+			assert.strictEqual(info.isModerator, true);
+			assert.ok(info.roles.some(r => r.id === roleAdmin.id));
+			assert.ok(info.roleAssigns.some(a => a.roleId === roleAdmin.id));
+		});
+
+		test('モデレーターは一般ユーザーのポリシーとサイレンス状態を取得できる', async () => {
+			const info = await successfulApiCall({ endpoint: 'admin/show-user', parameters: { userId: userSilenced.id }, user: userModerator });
+			assert.strictEqual(info.isModerator, false);
+			assert.strictEqual(info.policies.canPublicNote, false);
+			assert.strictEqual(info.isSilenced, true);
+		});
+
+		test.each([
+			{ label: '管理者ロールのユーザー', target: () => userAdmin },
+			{ label: 'ルートユーザー', target: () => root },
+		])('モデレーターは$labelの情報を取得できない', async ({ target }) => {
+			await failedApiCall({ endpoint: 'admin/show-user', parameters: { userId: target().id }, user: userModerator }, {
+				status: 403,
+				code: 'ACCESS_DENIED',
+				id: 'f660c318-fa2c-4522-af7e-e6350a200e56',
+			});
+		});
+
+		test('一般ユーザーはエンドポイントを利用できない', async () => {
+			await failedApiCall({ endpoint: 'admin/show-user', parameters: { userId: bob.id }, user: alice }, {
+				status: 403,
+				code: 'ROLE_PERMISSION_DENIED',
+				id: 'd33d5333-db36-423d-a8f9-1a2b9549da41',
+			});
+		});
+
+		test('存在しないユーザーは404を返す', async () => {
+			await failedApiCall({ endpoint: 'admin/show-user', parameters: { userId: '000000000000000000000000' }, user: root }, {
+				status: 404,
+				code: 'NO_SUCH_USER',
+				id: 'e7d28789-4b6d-47c2-b058-5558ac456d2f',
+			});
+		});
+	});
 	test.todo('を管理人として確認することができる(admin/show-users)');
 	test.todo('をサーバー向けに取得することができる(federation/users)');
 });

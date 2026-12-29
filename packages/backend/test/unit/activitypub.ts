@@ -12,10 +12,11 @@ import { dirname } from 'node:path';
 import { describe, beforeAll, beforeEach, test, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
 import type { Redis } from 'ioredis';
+import type { Repository } from 'typeorm';
 
 import { MockResolver } from '../misc/mock-resolver.js';
 import type { IActor, IApDocument, ICollection, IObject, IPost } from '@/core/activitypub/type.js';
-import type { MiRemoteUser } from '@/models/User.js';
+import type { MiRemoteUser, MiUser } from '@/models/User.js';
 import type { MiDriveFile } from '@/models/DriveFile.js';
 import { ApImageService } from '@/core/activitypub/models/ApImageService.js';
 import { ApNoteService } from '@/core/activitypub/models/ApNoteService.js';
@@ -32,7 +33,7 @@ import { GlobalModule } from '@/GlobalModule.js';
 import { CoreModule } from '@/core/CoreModule.js';
 import { FederatedInstanceService } from '@/core/FederatedInstanceService.js';
 import { LoggerService } from '@/core/LoggerService.js';
-import { MiMeta, MiNote, UserProfilesRepository, type InstancesRepository } from '@/models/_.js';
+import { MiMeta, MiNote, UserProfilesRepository, type InstancesRepository, type UserNotePiningsRepository } from '@/models/_.js';
 import { DI } from '@/di-symbols.js';
 import { secureRndstr } from '@/misc/secure-rndstr.js';
 import { DownloadService } from '@/core/DownloadService.js';
@@ -100,6 +101,7 @@ async function createRandomRemoteUser(
 
 describe('ActivityPub', () => {
 	let userProfilesRepository: UserProfilesRepository;
+	let userNotePiningsRepository: UserNotePiningsRepository;
 	let imageService: ApImageService;
 	let noteService: ApNoteService;
 	let resolverService: ApResolverService;
@@ -111,6 +113,7 @@ describe('ActivityPub', () => {
 	let personService: ApPersonService;
 	let rendererService: ApRendererService;
 	let jsonLdService: JsonLdService;
+	let usersRepository: Repository<MiUser>;
 	let resolver: MockResolver;
 	let redis: Redis;
 
@@ -160,6 +163,7 @@ describe('ActivityPub', () => {
 
 		userProfilesRepository = app.get(DI.userProfilesRepository);
 		redis = app.get(DI.redis);
+		userNotePiningsRepository = app.get(DI.userNotePiningsRepository);
 
 		noteService = app.get<ApNoteService>(ApNoteService);
 		resolverService = app.get(ApResolverService);
@@ -172,6 +176,7 @@ describe('ActivityPub', () => {
 		rendererService = app.get<ApRendererService>(ApRendererService);
 		imageService = app.get<ApImageService>(ApImageService);
 		jsonLdService = app.get<JsonLdService>(JsonLdService);
+		usersRepository = app.get(DI.usersRepository);
 		resolver = new MockResolver(await app.resolve<LoggerService>(LoggerService));
 
 		// Prevent ApPersonService from fetching instance, as it causes Jest import-after-test error
@@ -479,6 +484,54 @@ describe('ActivityPub', () => {
 		});
 	});
 
+	describe('Remote actor updates', () => {
+		test('explicit null discoverable does not opt a new actor into discovery; omission keeps the default', async () => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, { ...actor, discoverable: null });
+			const user = await personService.createPerson(actor.id, resolver);
+			assert.strictEqual((await usersRepository.findOneByOrFail({ id: user.id })).isExplorable, false);
+			const other = await createRandomRemoteUser(resolver, personService);
+			assert.strictEqual((await usersRepository.findOneByOrFail({ id: other.id })).isExplorable, true);
+		});
+
+		test.each([true, false])('keeps discoverable=%s on null or omission and accepts an explicit change', async discoverable => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, { ...actor, discoverable });
+			const user = await personService.createPerson(actor.id, resolver);
+			const check = async (expected: boolean) => {
+				assert.strictEqual((await usersRepository.findOneByOrFail({ id: user.id })).isExplorable, expected);
+				assert.strictEqual((await personService.fetchPerson(actor.id))?.isExplorable, expected);
+			};
+			await check(discoverable);
+			for (const value of [null, undefined, !discoverable]) {
+				resolver.register(actor.id, { ...actor, discoverable: value });
+				await personService.updatePerson(actor.id, resolver);
+				await check(value ?? discoverable);
+			}
+		});
+
+		test.each(['deleted', 'removed'])('does not fetch media for a %s actor left in the URI cache', async state => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+			const user = await personService.createPerson(actor.id, resolver);
+			if (state === 'removed') {
+				await usersRepository.delete({ id: user.id });
+			} else {
+				await usersRepository.update({ id: user.id }, { isDeleted: true });
+			}
+			assert.strictEqual((await personService.fetchPerson(actor.id))?.isDeleted, false);
+			const icon = { type: 'Image', url: `${host}/actor.png` };
+			resolver.register(actor.id, { ...actor, icon, image: icon });
+			const resolve = vi.spyOn(imageService, 'resolveImage').mockResolvedValue(null);
+			try {
+				await personService.updatePerson(actor.id, resolver);
+				assert.strictEqual(resolve.mock.calls.length, 0);
+			} finally {
+				resolve.mockRestore();
+			}
+		});
+	});
+
 	describe('alsoKnownAs field', () => {
 		test('Handle alsoKnownAs as an array', async () => {
 			const actor = {
@@ -521,6 +574,40 @@ describe('ActivityPub', () => {
 
 			const updatedUser = await personService.fetchPerson(actor.id);
 			assert.deepStrictEqual(updatedUser?.alsoKnownAs, [updatedActor.alsoKnownAs]);
+		});
+	});
+
+	describe('_misskey_followRequestsOnlyFromFollowing field', () => {
+		test('Defaults to false', async () => {
+			const actor = createRandomActor();
+			resolver.register(actor.id, actor);
+
+			const user = await personService.createPerson(actor.id, resolver);
+
+			assert.strictEqual(user.followRequestsOnlyFromFollowing, false);
+		});
+
+		test('Saved on create and update', async () => {
+			const actor = {
+				...createRandomActor(),
+				manuallyApprovesFollowers: true,
+				_misskey_followRequestsOnlyFromFollowing: true,
+			};
+			resolver.register(actor.id, actor);
+
+			const user = await personService.createPerson(actor.id, resolver);
+			assert.strictEqual(user.followRequestsOnlyFromFollowing, true);
+
+			const updatedActor = {
+				...actor,
+				_misskey_followRequestsOnlyFromFollowing: false,
+			};
+			resolver.register(actor.id, updatedActor);
+
+			await personService.updatePerson(actor.id, resolver, updatedActor);
+
+			const updatedUser = await personService.fetchPerson(actor.id);
+			assert.strictEqual(updatedUser?.followRequestsOnlyFromFollowing, false);
 		});
 	});
 
@@ -581,6 +668,65 @@ describe('ActivityPub', () => {
 	});
 
 	describe('Featured', () => {
+		async function pinnedIds(userId: string): Promise<string[]> {
+			const pins = await userNotePiningsRepository.find({ where: { userId }, order: { id: 'DESC' } });
+			return pins.map(pin => pin.noteId);
+		}
+
+		test('keeps the first occurrence of each resolved note in the first five slots and clears empty collections', async () => {
+			const actor = createRandomActor();
+			actor.featured = `${actor.id}/collections/featured`;
+			const featured = createRandomFeaturedCollection(actor, 4);
+			const items = featured.items as NonTransientIPost[];
+			resolver.register(actor.id, actor);
+			resolver.register(actor.featured, featured);
+			const user = await personService.createPerson(actor.id, resolver);
+			const [a, b, c, d] = await pinnedIds(user.id);
+			assert.ok(a && b && c && d);
+
+			resolver.register(actor.featured, {
+				...featured,
+				items: [items[2], items[0], items[2], items[1], items[0], items[3]],
+				totalItems: 6,
+			});
+			await personService.updateFeatured(user.id, resolver);
+			assert.deepStrictEqual(await pinnedIds(user.id), [c, a, b]);
+
+			resolver.register(actor.featured, createRandomFeaturedCollection(actor, 0));
+			await personService.updateFeatured(user.id, resolver);
+			assert.deepStrictEqual(await pinnedIds(user.id), []);
+		});
+
+		test('rejects a failed insert and rolls back the previous pins', async () => {
+			const actor = createRandomActor();
+			actor.featured = `${actor.id}/collections/featured`;
+			resolver.register(actor.id, actor);
+			resolver.register(actor.featured, createRandomFeaturedCollection(actor, 2));
+			const user = await personService.createPerson(actor.id, resolver);
+			const before = await pinnedIds(user.id);
+			assert.strictEqual(before.length, 2);
+			// 解決したノートが固定の保存前に削除された場合と同じ外部キーエラーを起こす。
+			const resolve = vi.spyOn(noteService, 'resolveNote').mockResolvedValueOnce({ id: genAidx(Date.now()) } as MiNote);
+			try {
+				await assert.rejects(personService.updateFeatured(user.id, resolver), { code: '23503' });
+				assert.deepStrictEqual(await pinnedIds(user.id), before);
+			} finally {
+				resolve.mockRestore();
+			}
+		});
+
+		test('concurrent refreshes of the same remote actor leave a single ordered set', async () => {
+			const actor = createRandomActor();
+			actor.featured = `${actor.id}/collections/featured`;
+			resolver.register(actor.id, actor);
+			resolver.register(actor.featured, createRandomFeaturedCollection(actor, 3));
+			const user = await personService.createPerson(actor.id, resolver);
+			const before = await pinnedIds(user.id);
+			assert.strictEqual(before.length, 3);
+			await Promise.all(Array.from({ length: 4 }, () => personService.updateFeatured(user.id, resolver)));
+			assert.deepStrictEqual(await pinnedIds(user.id), before);
+		});
+
 		test('Fetch featured notes from IActor', async () => {
 			const actor = createRandomActor();
 			actor.featured = `${actor.id}/collections/featured`;
@@ -604,7 +750,7 @@ describe('ActivityPub', () => {
 			}
 		});
 
-		test('Fetch featured notes from IActor pointing to another remote server', async () => {
+		test('Ignore featured notes from IActor pointing to another remote server', async () => {
 			const actor1 = createRandomActor();
 			actor1.featured = `${actor1.id}/collections/featured`;
 			const actor2 = createRandomActor({ actorHost: 'https://host2.test' });
@@ -623,18 +769,56 @@ describe('ActivityPub', () => {
 
 			await personService.createPerson(actor1.id, resolver);
 
-			// actor2Note is from a different server and needs to be fetched again
+			// actor2Note is from a different server and must not be fetched
 			assert.deepStrictEqual(
 				resolver.remoteGetTrials(),
-				[actor1.id, actor1.featured, actor2Note.id, actor2.id],
+				[actor1.id, actor1.featured],
 			);
 
 			const note = await noteService.fetchNote(actor2Note.id);
-			assert.ok(note);
+			assert.strictEqual(note, null);
+		});
 
-			// Reflects the original content instead of the fraud
-			assert.strictEqual(note.text, 'test test foo');
-			assert.strictEqual(note.uri, actor2Note.id);
+		test('Ignore featured collection on another remote server', async () => {
+			const actor = createRandomActor();
+			actor.featured = 'https://host2.test/collections/featured';
+
+			const featured = createRandomFeaturedCollection(actor, 5);
+
+			resolver.register(actor.id, actor);
+			resolver.register(actor.featured, featured);
+
+			await personService.createPerson(actor.id, resolver);
+
+			assert.deepStrictEqual(resolver.remoteGetTrials(), [actor.id]);
+		});
+
+		test('Limit the number of featured items to resolve', async () => {
+			const actor = createRandomActor();
+			actor.featured = `${actor.id}/collections/featured`;
+
+			const notes = createRandomNotes(actor, 300);
+			const featured: ICollection = {
+				'@context': 'https://www.w3.org/ns/activitystreams',
+				type: 'Collection',
+				id: actor.featured,
+				totalItems: notes.length,
+				items: notes.map(note => note.id),
+			};
+
+			resolver.register(actor.id, actor);
+			resolver.register(actor.featured, featured);
+			for (const note of notes) {
+				resolver.register(note.id, note);
+			}
+
+			await personService.createPerson(actor.id, resolver);
+
+			// Only the first 5 notes are fetched
+			assert.deepStrictEqual(
+				resolver.remoteGetTrials(),
+				[actor.id, actor.featured, ...notes.slice(0, 5).map(note => note.id)],
+			);
 		});
 
 		test('Fetch a note that is a featured note of the attributed actor', async () => {
@@ -650,6 +834,32 @@ describe('ActivityPub', () => {
 
 			const note = await noteService.createNote(firstNote.id as string, undefined, resolver);
 			assert.strictEqual(note?.uri, firstNote.id);
+		});
+	});
+
+	describe('Quote', () => {
+		test('Resolve the quoted note with the same resolver', async () => {
+			const actor = createRandomActor();
+			const quoted = createRandomNote(actor);
+			const note: NonTransientIPost = {
+				...createRandomNote(actor),
+				_misskey_quote: quoted.id,
+			};
+
+			resolver.register(actor.id, actor);
+			resolver.register(quoted.id, quoted);
+			resolver.register(note.id, note);
+
+			const created = await noteService.createNote(note.id, undefined, resolver, true);
+			assert.ok(created);
+			assert.ok(created.renoteId);
+
+			// The quoted note is fetched through the given resolver,
+			// so that the recursion limit applies to the whole quote chain
+			assert.ok(resolver.remoteGetTrials().includes(quoted.id));
+
+			const quotedNote = await noteService.fetchNote(quoted.id);
+			assert.strictEqual(created.renoteId, quotedNote?.id);
 		});
 	});
 
@@ -761,6 +971,27 @@ describe('ActivityPub', () => {
 			assert.ok(sensitiveDriveFile && sensitiveDriveFile.isLink);
 		});
 
+		test.each([
+			['🇯🇵'.repeat(257), '🇯🇵'.repeat(256)],
+			['e\u0301'.repeat(257), 'e\u0301'.repeat(256)],
+			['a'.repeat(511) + '🦊b', 'a'.repeat(511) + '🦊'],
+			['🦊'.repeat(512), '🦊'.repeat(512)],
+		])('stores remote alt text within the database code point limit (case %#)', async (name, expected) => {
+			updateMeta({ ...metaInitial, cacheRemoteFiles: false });
+			try {
+				const owner = await createRandomRemoteUser(resolver, personService);
+				const file = await imageService.createImage(owner, {
+					type: 'Document',
+					url: `${host}/alt.png`,
+					name,
+				});
+				assert.ok(file?.isLink);
+				assert.strictEqual(file.comment, expected);
+			} finally {
+				updateMeta(metaInitial);
+			}
+		});
+
 		test('Link is not an attachment files', async () => {
 			const linkObject: IObject = {
 				type: 'Link',
@@ -809,6 +1040,21 @@ describe('ActivityPub', () => {
 				'https://example.org/ns#unknown': 'test test bar',
 				// undefined: 'test test baz',
 			});
+		});
+
+		test('Compaction keeps _misskey_followRequestsOnlyFromFollowing', async () => {
+			const jsonLd = jsonLdService.use();
+
+			const object = {
+				'@context': CONTEXT,
+				id: 'https://example.com/users/1',
+				type: 'Person',
+				manuallyApprovesFollowers: true,
+				_misskey_followRequestsOnlyFromFollowing: true,
+			};
+			const compacted = await jsonLd.compact(object);
+
+			assert.strictEqual((compacted as Record<string, unknown>)._misskey_followRequestsOnlyFromFollowing, true);
 		});
 	});
 });

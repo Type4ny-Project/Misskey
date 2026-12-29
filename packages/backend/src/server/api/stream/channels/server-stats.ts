@@ -17,7 +17,12 @@ const ev = new Xev();
 export class ServerStatsChannel extends Channel {
 	public readonly chName = 'serverStats';
 	public static shouldShare = true;
-	public static requireCredential = false as const;
+	public static requireCredential = true as const;
+	public static requireModerator = true;
+	public static kind = 'read:admin:server-info';
+
+	// 応答待ちの requestLog のリスナー。応答が届く前に切断されたら dispose で解除する
+	private readonly pendingLogListeners = new Map<string, (statsLog: JsonValue) => void>();
 
 	constructor(
 		@Inject(REQUEST)
@@ -43,9 +48,9 @@ export class ServerStatsChannel extends Channel {
 		switch (type) {
 			case 'requestLog':
 				if (!isJsonObject(body)) return;
-				ev.once(`serverStatsLog:${body.id}`, statsLog => {
-					this.send('statsLog', statsLog);
-				});
+				if (typeof body.id !== 'string') return;
+				if (typeof body.length !== 'number') return;
+				this.waitForLog(`serverStatsLog:${body.id}`);
 				ev.emit('requestServerStatsLog', {
 					id: body.id,
 					length: body.length,
@@ -54,8 +59,23 @@ export class ServerStatsChannel extends Channel {
 		}
 	}
 
+	private waitForLog(event: string) {
+		if (this.pendingLogListeners.has(event)) return;
+
+		const listener = (statsLog: JsonValue) => {
+			this.pendingLogListeners.delete(event);
+			this.send('statsLog', statsLog);
+		};
+		this.pendingLogListeners.set(event, listener);
+		ev.once(event, listener);
+	}
+
 	@bindThis
 	public dispose() {
 		ev.removeListener('serverStats', this.onStats);
+		for (const [event, listener] of this.pendingLogListeners) {
+			ev.removeListener(event, listener);
+		}
+		this.pendingLogListeners.clear();
 	}
 }

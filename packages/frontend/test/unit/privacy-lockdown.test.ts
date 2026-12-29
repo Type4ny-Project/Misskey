@@ -19,7 +19,10 @@ const fixture = vi.hoisted(() => ({
 		policies: { chatAvailability: 'available' },
 	},
 }));
-vi.mock('@/i.js', () => ({ ensureSignin: () => fixture.user }));
+vi.mock('@/i.js', async importOriginal => ({
+	...await importOriginal<typeof import('@/i.js')>(),
+	ensureSignin: () => fixture.user,
+}));
 vi.mock('@/os.js', () => ({ apiWithDialog: fixture.save }));
 vi.mock('@/utility/misskey-api.js', () => ({ misskeyApi: fixture.generalSave }));
 vi.mock('@/page.js', () => ({ definePage: vi.fn() }));
@@ -39,7 +42,7 @@ function renderPrivacy() {
 	const passthrough = { template: '<div><slot/></div>' };
 	return render(Privacy, { global: { stubs: {
 		SearchMarker: passthrough, SearchLabel: passthrough, SearchText: passthrough,
-		MkFeatureBanner: passthrough, MkDisableSection: passthrough,
+		MkFeatureBanner: passthrough, MkDisableSection: passthrough, MkFolder: passthrough,
 	} } });
 }
 

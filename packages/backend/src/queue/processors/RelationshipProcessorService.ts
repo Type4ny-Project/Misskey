@@ -8,6 +8,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { UserFollowingService } from '@/core/UserFollowingService.js';
 import { UserBlockingService } from '@/core/UserBlockingService.js';
 import { bindThis } from '@/decorators.js';
+import { IdentifiableError } from '@/misc/identifiable-error.js';
 import type Logger from '@/logger.js';
 
 import type { UsersRepository } from '@/models/_.js';
@@ -35,11 +36,18 @@ export class RelationshipProcessorService {
 	@bindThis
 	public async processFollow(job: Bull.Job<RelationshipJobData>): Promise<string> {
 		this.logger.info(`${job.data.from.id} is trying to follow ${job.data.to.id} ${job.data.withReplies ? "with replies" : "without replies"}`);
-		await this.userFollowingService.follow(job.data.from, job.data.to, {
-			requestId: job.data.requestId,
-			silent: job.data.silent,
-			withReplies: job.data.withReplies,
-		});
+		try {
+			await this.userFollowingService.follow(job.data.from, job.data.to, {
+				requestId: job.data.requestId,
+				silent: job.data.silent,
+				withReplies: job.data.withReplies,
+			});
+		} catch (err) {
+			if (err instanceof IdentifiableError && err.id === '9c6e2f31-5a4d-4b8e-a0c7-3f1d2e8b6a95') {
+				return 'skip: followee accepts follow requests only from users they follow';
+			}
+			throw err;
+		}
 		return 'ok';
 	}
 

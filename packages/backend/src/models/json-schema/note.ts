@@ -228,6 +228,10 @@ export const packedNoteSchema = {
 			optional: false, nullable: true,
 			enum: ['likeOnly', 'likeOnlyForRemote', 'nonSensitiveOnly', 'nonSensitiveOnlyForLocalLikeOnlyForRemote', null],
 		},
+		reactionLimit: {
+			type: 'integer',
+			optional: false, nullable: true,
+		},
 		reactionEmojis: {
 			type: 'object',
 			optional: false, nullable: false,

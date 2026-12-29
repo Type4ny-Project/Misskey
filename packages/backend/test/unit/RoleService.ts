@@ -8,12 +8,13 @@ process.env.NODE_ENV = 'test';
 import { setTimeout } from 'node:timers/promises';
 import { describe, beforeEach, afterEach, test, expect, vi } from 'vitest';
 import type { Mocked } from 'vitest';
-import { mockDeep } from 'vitest-mock-extended';
+import { mock, mockDeep } from 'vitest-mock-extended';
+import type { ChainableCommander, Redis } from 'ioredis';
 import { Test } from '@nestjs/testing';
-import * as lolex from '@sinonjs/fake-timers';
 import type { TestingModule } from '@nestjs/testing';
 import { GlobalModule } from '@/GlobalModule.js';
 import { RoleService } from '@/core/RoleService.js';
+import Logger from '@/logger.js';
 import {
 	MiMeta,
 	MiRole,
@@ -28,7 +29,9 @@ import { MetaService } from '@/core/MetaService.js';
 import { genAidx } from '@/misc/id/aidx.js';
 import { CacheService } from '@/core/CacheService.js';
 import { IdService } from '@/core/IdService.js';
+import { FanoutTimelineService } from '@/core/FanoutTimelineService.js';
 import { GlobalEventService } from '@/core/GlobalEventService.js';
+import type { Packed } from '@/misc/json-schema.js';
 import { secureRndstr } from '@/misc/secure-rndstr.js';
 import { NotificationService } from '@/core/NotificationService.js';
 import { RoleCondFormulaValue } from '@/models/Role.js';
@@ -44,7 +47,6 @@ describe('RoleService', () => {
 	let meta: Mocked<MiMeta>;
 	let config: Mocked<Config>;
 	let notificationService: Mocked<NotificationService>;
-	let clock: lolex.Clock;
 
 	async function createUser(data: Partial<MiUser> = {}) {
 		const un = secureRndstr(16);
@@ -103,12 +105,7 @@ describe('RoleService', () => {
 	}
 
 	beforeEach(async () => {
-		clock = lolex.install({
-			// https://github.com/sinonjs/sinon/issues/2620
-			toFake: Object.keys(lolex.timers).filter((key) => !['nextTick', 'queueMicrotask'].includes(key)) as lolex.FakeMethod[],
-			now: new Date(),
-			shouldClearNativeTimers: true,
-		});
+		vi.useFakeTimers({ now: new Date() });
 
 		app = await Test.createTestingModule({
 			imports: [
@@ -159,7 +156,7 @@ describe('RoleService', () => {
 	});
 
 	afterEach(async () => {
-		clock.uninstall();
+		vi.useRealTimers();
 
 		/**
 		 * Delete meta and roleAssignment first to avoid deadlock due to schema dependencies
@@ -245,6 +242,65 @@ describe('RoleService', () => {
 			const roles = await roleService.getUserRoles(user.id);
 			expect(roles.some(r => r.id === manualRole.id)).toBe(true);
 			expect(roles.some(r => r.id === conditionalRole.id)).toBe(true);
+		});
+	});
+
+	describe('addNoteToRoleTimeline', () => {
+		function setup(roles: MiRole[]) {
+			const getUserRoles = vi.spyOn(roleService, 'getUserRoles').mockResolvedValue(roles);
+			const pipeline = mock<ChainableCommander>();
+			const createPipeline = vi.spyOn(app.get<Redis>(DI.redisForTimelines), 'pipeline').mockReturnValue(pipeline);
+			const push = app.get(FanoutTimelineService).push;
+			const publish = vi.spyOn(app.get(GlobalEventService), 'publishRoleTimelineStream').mockImplementation(() => {});
+			return { getUserRoles, pipeline, createPipeline, push, publish };
+		}
+
+		test('全体公開以外のノートはロールの取得も配信もしない', async () => {
+			const { getUserRoles, createPipeline, push, publish } = setup([]);
+
+			for (const visibility of ['home', 'followers', 'specified'] as const) {
+				await roleService.addNoteToRoleTimeline(mock<Packed<'Note'>>({ visibility }));
+			}
+
+			expect(getUserRoles).not.toHaveBeenCalled();
+			expect(createPipeline).not.toHaveBeenCalled();
+			expect(push).not.toHaveBeenCalled();
+			expect(publish).not.toHaveBeenCalled();
+		});
+
+		test('タイムラインを公開している公開ロールがなければパイプラインを作成しない', async () => {
+			const { createPipeline, push, publish } = setup([
+				mock<MiRole>({ isPublic: false, isExplorable: true }),
+				mock<MiRole>({ isPublic: true, isExplorable: false }),
+			]);
+
+			await roleService.addNoteToRoleTimeline(mock<Packed<'Note'>>({ visibility: 'public' }));
+
+			expect(createPipeline).not.toHaveBeenCalled();
+			expect(push).not.toHaveBeenCalled();
+			expect(publish).not.toHaveBeenCalled();
+		});
+
+		test('全体公開ノートを対象ロールのタイムラインにだけ保存・配信する', async () => {
+			const note = mock<Packed<'Note'>>({ id: 'note', userId: 'user', visibility: 'public' });
+			const { getUserRoles, pipeline, createPipeline, push, publish } = setup([
+				mock<MiRole>({ id: 'a', isPublic: true, isExplorable: true }),
+				mock<MiRole>({ id: 'b', isPublic: false, isExplorable: true }),
+				mock<MiRole>({ id: 'c', isPublic: true, isExplorable: false }),
+				mock<MiRole>({ id: 'd', isPublic: true, isExplorable: true }),
+			]);
+
+			await roleService.addNoteToRoleTimeline(note);
+
+			expect(getUserRoles).toHaveBeenCalledExactlyOnceWith(note.userId);
+			expect(createPipeline).toHaveBeenCalledOnce();
+			expect(push).toHaveBeenCalledTimes(2);
+			expect(publish).toHaveBeenCalledTimes(2);
+			for (const id of ['a', 'd']) {
+				expect(push).toHaveBeenCalledWith(`roleTimeline:${id}`, note.id, 1000, pipeline);
+				expect(publish).toHaveBeenCalledWith(id, 'note', note);
+			}
+			expect(pipeline.exec).toHaveBeenCalledOnce();
 		});
 	});
 
@@ -368,7 +424,7 @@ describe('RoleService', () => {
 			const result = await roleService.getUserPolicies(user.id);
 			expect(result.canManageCustomEmojis).toBe(true);
 
-			clock.tick('25:00:00');
+			vi.advanceTimersByTime(1000 * 60 * 60 * 25);
 
 			const resultAfter25h = await roleService.getUserPolicies(user.id);
 			expect(resultAfter25h.canManageCustomEmojis).toBe(false);
@@ -376,7 +432,7 @@ describe('RoleService', () => {
 			await roleService.assign(user.id, role.id);
 
 			// ストリーミング経由で反映されるまでちょっと待つ
-			clock.uninstall();
+			vi.useRealTimers();
 			await setTimeout(100);
 
 			const resultAfter25hAgain = await roleService.getUserPolicies(user.id);
@@ -483,7 +539,7 @@ describe('RoleService', () => {
 			expect(rolesBefore.some(r => r.id === roleExpired.id)).toBe(false);
 
 			// 時間経過で roleNotExpired を失効させる
-			clock.tick('02:00:00');
+			vi.advanceTimersByTime(1000 * 60 * 60 * 2);
 			const rolesAfter = await roleService.getUserBadgeRoles(user.id);
 			expect(rolesAfter.some(r => r.id === roleNoExpiry.id)).toBe(true);
 			expect(rolesAfter.some(r => r.id === roleNotExpired.id)).toBe(false);
@@ -1224,6 +1280,34 @@ describe('RoleService', () => {
 	});
 
 	describe('assign', () => {
+		test('付与と解除が完了した時点で利用日時も更新されている', async () => {
+			const user = await createUser();
+			const role = await createRole();
+
+			vi.advanceTimersByTime(1000);
+			await roleService.assign(user.id, role.id);
+			expect((await rolesRepository.findOneByOrFail({ id: role.id })).lastUsedAt).toEqual(new Date());
+
+			vi.advanceTimersByTime(1000);
+			await roleService.unassign(user.id, role.id);
+			expect((await rolesRepository.findOneByOrFail({ id: role.id })).lastUsedAt).toEqual(new Date());
+		});
+
+		test('利用日時の更新に失敗しても確定した付与・通知・解除を維持する', async () => {
+			const user = await createUser();
+			const role = await createRole({ isPublic: true });
+			const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+			vi.spyOn(rolesRepository, 'update').mockRejectedValue(new Error('test error'));
+
+			await roleService.assign(user.id, role.id);
+			expect(await roleAssignmentsRepository.countBy({ roleId: role.id, userId: user.id })).toBe(1);
+			expect(notificationService.createNotification).toHaveBeenCalledWith(user.id, 'roleAssigned', { roleId: role.id });
+			await roleService.unassign(user.id, role.id);
+			expect(await roleAssignmentsRepository.countBy({ roleId: role.id, userId: user.id })).toBe(0);
+			expect(warn).toHaveBeenCalledTimes(2);
+			expect(warn).toHaveBeenCalledWith('Failed to update role lastUsedAt');
+		});
+
 		test('公開ロールの場合は通知される', async () => {
 			const user = await createUser();
 			const role = await createRole({
@@ -1233,7 +1317,7 @@ describe('RoleService', () => {
 
 			await roleService.assign(user.id, role.id);
 
-			clock.uninstall();
+			vi.useRealTimers();
 			await setTimeout(100);
 
 			const assignments = await roleAssignmentsRepository.find({
@@ -1261,7 +1345,7 @@ describe('RoleService', () => {
 
 			await roleService.assign(user.id, role.id);
 
-			clock.uninstall();
+			vi.useRealTimers();
 			await setTimeout(100);
 
 			const assignments = await roleAssignmentsRepository.find({

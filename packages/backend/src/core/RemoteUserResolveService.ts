@@ -6,6 +6,7 @@
 import { URL } from 'node:url';
 import { Inject, Injectable } from '@nestjs/common';
 import chalk from 'chalk';
+import { AbortError, FetchError } from 'node-fetch';
 import { IsNull } from 'typeorm';
 import { DI } from '@/di-symbols.js';
 import type { UsersRepository } from '@/models/_.js';
@@ -18,6 +19,14 @@ import { RemoteLoggerService } from '@/core/RemoteLoggerService.js';
 import { ApDbResolverService } from '@/core/activitypub/ApDbResolverService.js';
 import { ApPersonService } from '@/core/activitypub/models/ApPersonService.js';
 import { bindThis } from '@/decorators.js';
+import { StatusError } from '@/misc/status-error.js';
+
+export class WebfingerLookupError extends Error {
+	constructor(public readonly reason: 'not-found' | 'dns' | 'upstream' | 'internal', cause: unknown) {
+		super(`Failed to WebFinger: ${reason}`, { cause });
+		this.name = 'WebfingerLookupError';
+	}
+}
 
 @Injectable()
 export class RemoteUserResolveService {
@@ -101,40 +110,14 @@ export class RemoteUserResolveService {
 				lastFetchedAt: new Date(),
 			});
 
-			this.logger.info(`try resync: ${acctLower}`);
-			const self = await this.resolveSelf(acctLower);
-
-			if (user.uri !== self.href) {
-				// if uri mismatch, Fix (user@host <=> AP's Person id(RemoteUser.uri)) mapping.
-				this.logger.info(`uri missmatch: ${acctLower}`);
-				this.logger.info(`recovery missmatch uri for (username=${username}, host=${host}) from ${user.uri} to ${self.href}`);
-
-				// validate uri
-				const uri = new URL(self.href);
-				if (uri.hostname !== host) {
-					throw new Error('Invalid uri');
-				}
-
-				await this.usersRepository.update({
-					usernameLower,
-					host: host,
-				}, {
-					uri: self.href,
-				});
-			} else {
-				this.logger.info(`uri is fine: ${acctLower}`);
+			try {
+				return await this.resyncUser(user, username, usernameLower, host, acctLower);
+			} catch (err) {
+				// 既に登録済みのユーザーなので、一時的な通信失敗などで再同期できなくても手元の情報を返す
+				this.logger.warn(`failed to resync ${acctLower}, returning existing remote user: ${err}`);
+				const latest = await this.usersRepository.findOneBy({ id: user.id }) as MiRemoteUser | null;
+				return latest ?? user;
 			}
-
-			await this.apPersonService.updatePerson(self.href);
-
-			this.logger.info(`return resynced remote user: ${acctLower}`);
-			return await this.usersRepository.findOneBy({ uri: self.href }).then(u => {
-				if (u == null) {
-					throw new Error('user not found');
-				} else {
-					return u as MiLocalUser | MiRemoteUser;
-				}
-			});
 		}
 
 		this.logger.info(`return existing remote user: ${acctLower}`);
@@ -142,16 +125,66 @@ export class RemoteUserResolveService {
 	}
 
 	@bindThis
+	private async resyncUser(user: MiRemoteUser, username: string, usernameLower: string, host: string, acctLower: string): Promise<MiLocalUser | MiRemoteUser> {
+		this.logger.info(`try resync: ${acctLower}`);
+		const self = await this.resolveSelf(acctLower);
+
+		if (user.uri !== self.href) {
+			// if uri mismatch, Fix (user@host <=> AP's Person id(RemoteUser.uri)) mapping.
+			this.logger.info(`uri missmatch: ${acctLower}`);
+			this.logger.info(`recovery missmatch uri for (username=${username}, host=${host}) from ${user.uri} to ${self.href}`);
+
+			// validate uri
+			const uri = new URL(self.href);
+			if (uri.hostname !== host) {
+				throw new Error('Invalid uri');
+			}
+
+			await this.usersRepository.update({
+				usernameLower,
+				host: host,
+			}, {
+				uri: self.href,
+			});
+		} else {
+			this.logger.info(`uri is fine: ${acctLower}`);
+		}
+
+		await this.apPersonService.updatePerson(self.href);
+
+		this.logger.info(`return resynced remote user: ${acctLower}`);
+		return await this.usersRepository.findOneBy({ uri: self.href }).then(u => {
+			if (u == null) {
+				throw new Error('user not found');
+			} else {
+				return u as MiLocalUser | MiRemoteUser;
+			}
+		});
+	}
+
+	@bindThis
 	private async resolveSelf(acctLower: string): Promise<ILink> {
 		this.logger.info(`WebFinger for ${chalk.yellow(acctLower)}`);
-		const finger = await this.webfingerService.webfinger(acctLower).catch(err => {
-			this.logger.error(`Failed to WebFinger for ${chalk.yellow(acctLower)}: ${ err.statusCode ?? err.message }`);
-			throw new Error(`Failed to WebFinger for ${acctLower}: ${ err.statusCode ?? err.message }`);
+		const finger = await this.webfingerService.webfinger(acctLower).catch((err: unknown) => {
+			// 「該当なし」は WebFinger 自身の応答に限定する。別の処理の 404 や
+			// 応答本文の文字列からは、アカウントが存在しないとは判定できない。
+			if (err instanceof StatusError && (err.statusCode === 404 || err.statusCode === 410)) {
+				throw new WebfingerLookupError('not-found', err);
+			}
+			if (err instanceof Error && 'code' in err && (err.code === 'ENOTFOUND' || err.code === 'EAI_AGAIN')) {
+				throw new WebfingerLookupError('dns', err);
+			}
+			if (err instanceof StatusError || err instanceof FetchError || err instanceof AbortError || err instanceof SyntaxError) {
+				throw new WebfingerLookupError('upstream', err);
+			}
+			// 実装の不具合など、通信障害と判断できない例外は呼び出し元で扱う。
+			throw new WebfingerLookupError('internal', err);
 		});
-		const self = finger.links.find(link => link.rel != null && link.rel.toLowerCase() === 'self');
-		if (!self) {
-			this.logger.error(`Failed to WebFinger for ${chalk.yellow(acctLower)}: self link not found`);
-			throw new Error('self link not found');
+		const self = Array.isArray(finger?.links)
+			? finger.links.find(link => typeof link?.rel === 'string' && link.rel.toLowerCase() === 'self')
+			: undefined;
+		if (typeof self?.href !== 'string' || !self.href) {
+			throw new WebfingerLookupError('upstream', new Error('self link not found'));
 		}
 		return self;
 	}

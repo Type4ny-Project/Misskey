@@ -1698,7 +1698,7 @@ defineExpose({
 .preview {
 	padding: 16px 20px 0 20px;
 	min-height: 75px;
-	max-height: 150px;
+	max-height: min(400px, 50dvh);
 	overflow: auto;
 	background-size: auto auto;
 }

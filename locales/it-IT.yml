@@ -1299,6 +1299,7 @@ useNativeUIForVideoAudioPlayer: "Riprodurre audio/video usando le funzionalità 
 keepOriginalFilename: "Mantieni il nome file originale"
 keepOriginalFilenameDescription: "Disattivandola, i file verranno caricati usando nomi casuali."
 noDescription: "Manca la descrizione"
+driveFileSelectionLimitReached: "Puoi scegliere fino a {max} file alla volta"
 alwaysConfirmFollow: "Richiedi conferma per i Follow"
 inquiry: "Contattaci"
 tryAgain: "Per favore riprova"

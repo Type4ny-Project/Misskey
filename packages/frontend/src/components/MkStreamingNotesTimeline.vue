@@ -20,8 +20,10 @@ SPDX-License-Identifier: AGPL-3.0-only
 			<button class="_button" :class="$style.newButton" @click="releaseQueue()"><i class="ti ti-circle-arrow-up"></i> {{ i18n.ts.newNote }}</button>
 		</div>
 		<component
-			:is="prefer.s.animation ? TransitionGroup : 'div'"
-			:class="$style.notes"
+			:is="prefer.s.animation && !useVirtualScroll ? TransitionGroup : 'div'"
+			ref="listEl"
+			:class="[$style.notes, { [$style.virtual]: useVirtualScroll }]"
+			:style="useVirtualScroll ? { paddingTop: `${virtualList.paddingTop.value}px`, paddingBottom: `${virtualList.paddingBottom.value}px` } : undefined"
 			:enterActiveClass="$style.transition_x_enterActive"
 			:leaveActiveClass="$style.transition_x_leaveActive"
 			:enterFromClass="$style.transition_x_enterFrom"
@@ -29,8 +31,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 			:moveClass="$style.transition_x_move"
 			tag="div"
 		>
-			<template v-for="(note, i) in paginator.items.value" :key="note.id">
-				<div v-if="i > 0 && isSeparatorNeeded(paginator.items.value[i -1].createdAt, note.createdAt)" :data-scroll-anchor="note.id">
+			<template v-for="{ item: note, index: i } in virtualList.rows.value" :key="note.id">
+				<div v-if="i > 0 && isSeparatorNeeded(paginator.items.value[i -1].createdAt, note.createdAt)" :data-scroll-anchor="note.id" :data-virtual-id="note.id">
 					<div :class="$style.date">
 						<span><i class="ti ti-chevron-up"></i> {{ getSeparatorInfo(paginator.items.value[i -1].createdAt, note.createdAt)?.prevText }}</span>
 						<span style="height: 1em; width: 1px; background: var(--MI_THEME-divider);"></span>
@@ -38,13 +40,13 @@ SPDX-License-Identifier: AGPL-3.0-only
 					</div>
 					<MkNote :class="$style.note" :note="note" :withHardMute="true"/>
 				</div>
-				<div v-else-if="note._shouldInsertAd_" :data-scroll-anchor="note.id">
+				<div v-else-if="note._shouldInsertAd_" :data-scroll-anchor="note.id" :data-virtual-id="note.id">
 					<MkNote :class="$style.note" :note="note" :withHardMute="true"/>
 					<div :class="$style.ad">
 						<MkAd :preferForms="['horizontal', 'horizontal-big']"/>
 					</div>
 				</div>
-				<MkNote v-else :class="$style.note" :note="note" :withHardMute="true" :data-scroll-anchor="note.id"/>
+				<MkNote v-else :class="$style.note" :note="note" :withHardMute="true" :data-scroll-anchor="note.id" :data-virtual-id="note.id"/>
 			</template>
 		</component>
 		<button v-show="paginator.canFetchOlder.value" key="_more_" v-appear="prefer.s.enableInfiniteScroll ? paginator.fetchOlder : null" :disabled="paginator.fetchingOlder.value" class="_button" :class="$style.more" @click="paginator.fetchOlder">
@@ -78,6 +80,8 @@ import { DI } from '@/di.js';
 import { globalEvents, useGlobalEvent } from '@/events.js';
 import { isSeparatorNeeded, getSeparatorInfo } from '@/utility/timeline-date-separate.js';
 import { Paginator } from '@/utility/paginator.js';
+import { useVirtualList } from '@/composables/use-virtual-list.js';
+import { NoteStateStore } from '@/utility/note-state-store.js';
 
 const props = withDefaults(defineProps<{
 	src: BasicTimelineType | 'mentions' | 'directs' | 'list' | 'antenna' | 'channel' | 'role' | 'hashtag';
@@ -211,6 +215,34 @@ onMounted(() => {
 	}
 });
 
+// 設定の変更はリロード後に反映する
+const useVirtualScroll = prefer.s['experimental.enableTimelineVirtualScroll'];
+
+if (useVirtualScroll) {
+	// 描画範囲から外れたノートも、リアクションの更新やCWの開閉状態などを維持する
+	const noteStateStore = new NoteStateStore();
+	provide(DI.noteStateStore, noteStateStore);
+	watch(paginator.items, (items) => {
+		noteStateStore.retain(new Set(items.map(x => x.id)));
+	});
+	onUnmounted(() => {
+		noteStateStore.dispose();
+	});
+}
+
+// アニメーション有効かつ virtual scroll 無効のときは TransitionGroup のインスタンスになるため、要素のときだけ使う
+const listElRef = useTemplateRef<unknown>('listEl');
+const listEl = computed<HTMLElement | null>(() => listElRef.value instanceof HTMLElement ? listElRef.value : null);
+
+const virtualList = useVirtualList({
+	items: paginator.items,
+	listEl,
+	enabled: useVirtualScroll,
+	// MkNote の contain-intrinsic-size と合わせる
+	estimatedItemHeight: 150,
+	animatePrepend: prefer.s.animation,
+});
+
 function isTop() {
 	if (scrollContainer == null) return true;
 	if (rootEl.value == null) return true;
@@ -292,6 +324,8 @@ useGlobalEvent('noteUpdated', (note) => {
 });
 
 function releaseQueue() {
+	// 先頭へ戻るので、表示中のノートを維持するためのスクロール補正はしない
+	virtualList.forgetAnchor();
 	paginator.releaseQueue();
 	scrollToTop(rootEl.value!);
 }
@@ -495,6 +529,17 @@ defineExpose({
 .notes {
 	container-type: inline-size;
 	background: var(--MI_THEME-panel);
+
+	&.virtual {
+		// スクロール位置の補正は useVirtualList で行うため、ブラウザのスクロールアンカーと二重にならないようにする
+		overflow-anchor: none;
+
+		.note {
+			// 描画範囲外のノートはそもそも描画しないので、Skip Note Renderingは不要。
+			// 有効だと描画した直後に仮の高さから実際の高さへ変わり、計測が遅れて一瞬ずれる
+			content-visibility: visible !important;
+		}
+	}
 }
 
 .note:not(:empty) {

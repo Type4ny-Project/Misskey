@@ -58,6 +58,9 @@ import { CollapsedQueue } from '@/misc/collapsed-queue.js';
 import { CacheService } from '@/core/CacheService.js';
 import { isQuote, isRenote } from '@/misc/is-renote.js';
 import { extractUrlsForKeyWordCheck } from '@/misc/extract-urls-for-keyword-check.js';
+import Logger from '@/logger.js';
+
+const logger = new Logger('note.create');
 
 type NotificationType = 'reply' | 'renote' | 'quote' | 'mention';
 
@@ -151,11 +154,11 @@ class NotificationManager {
 				this.notificationService.createNotification(x.target, 'renote', {
 					noteId: this.note.id,
 					targetNoteId: this.note.renoteId!,
-				}, this.notifier.id);
+				}, this.notifier.id, this.note);
 			} else {
 				this.notificationService.createNotification(x.target, x.reason, {
 					noteId: this.note.id,
-				}, this.notifier.id);
+				}, this.notifier.id, this.note);
 			}
 		}
 	}
@@ -808,7 +811,6 @@ export class NoteCreateService implements OnApplicationShutdown {
 				if (note.visibility !== 'specified') {
 					const isPureRenote = this.isRenote(data) && !this.isQuote(data) ? true : false;
 					for (const following of followings) {
-						// TODO: ワードミュート考慮
 						let isRenoteMuted = false;
 						if (isPureRenote) {
 							const userIdsWhoMeMutingRenotes = await this.cacheService.renoteMutingsCache.fetch(following.followerId);
@@ -817,7 +819,7 @@ export class NoteCreateService implements OnApplicationShutdown {
 						if (!isRenoteMuted) {
 							this.notificationService.createNotification(following.followerId, 'note', {
 								noteId: note.id,
-							}, user.id);
+							}, user.id, note);
 						}
 					}
 				}
@@ -1065,13 +1067,18 @@ export class NoteCreateService implements OnApplicationShutdown {
 
 	@bindThis
 	private incNotesCountOfUser(user: { id: MiUser['id']; }) {
-		this.usersRepository.createQueryBuilder().update()
+		const update = this.usersRepository.createQueryBuilder().update()
 			.set({
 				updatedAt: new Date(),
 				notesCount: () => '"notesCount" + 1',
 			})
 			.where('id = :id', { id: user.id })
 			.execute();
+
+		// 切断時は加算済みの可能性があるため、再試行しない。
+		trackPromise(update.catch(() => {
+			logger.warn('Failed to increment user notesCount');
+		}));
 	}
 
 	@bindThis

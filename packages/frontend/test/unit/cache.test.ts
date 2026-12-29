@@ -56,6 +56,58 @@ describe('Cache', () => {
 		});
 	});
 
+	describe('concurrent fetches', () => {
+		function createDeferredCache() {
+			const requests: { resolve: (value: string[]) => void; reject: (error: Error) => void; }[] = [];
+			const fetcher = vi.fn(() => new Promise<string[]>((resolve, reject) => { requests.push({ resolve, reject }); }));
+			return { cache: new Cache<string[]>(LIFETIME, fetcher), fetcher, requests };
+		}
+
+		test('shares a request in progress', async () => {
+			const { cache, fetcher, requests } = createDeferredCache();
+			const results = Promise.all([cache.fetch(), cache.fetch()]);
+			requests[0].resolve(['fetched']);
+			expect(await results).toEqual([['fetched'], ['fetched']]);
+			expect(fetcher).toHaveBeenCalledTimes(1);
+		});
+
+		test('reports a failure to every caller and can retry afterwards', async () => {
+			const { cache, fetcher, requests } = createDeferredCache();
+			const results = Promise.allSettled([cache.fetch(), cache.fetch()]);
+			requests[0].reject(new Error('503'));
+			expect((await results).map(x => x.status)).toEqual(['rejected', 'rejected']);
+
+			const retry = cache.fetch();
+			requests[1].resolve(['fetched']);
+			expect(await retry).toEqual(['fetched']);
+			expect(fetcher).toHaveBeenCalledTimes(2);
+		});
+
+		test('does not keep a result requested before delete()', async () => {
+			const { cache, fetcher, requests } = createDeferredCache();
+			const before = cache.fetch();
+			cache.delete();
+			const after = cache.fetch();
+			expect(fetcher).toHaveBeenCalledTimes(2);
+
+			requests[1].resolve(['new']);
+			expect(await after).toEqual(['new']);
+			requests[0].resolve(['old']);
+			expect(await before).toEqual(['new']);
+			expect(cache.value.value).toEqual(['new']);
+			expect(fetcher).toHaveBeenCalledTimes(2);
+		});
+
+		test('does not overwrite a value set while fetching', async () => {
+			const { cache, requests } = createDeferredCache();
+			const pending = cache.fetch();
+			cache.set(['edited']);
+			requests[0].resolve(['old']);
+			expect(await pending).toEqual(['edited']);
+			expect(cache.value.value).toEqual(['edited']);
+		});
+	});
+
 	describe('with persistence', () => {
 		test('saves the fetched value and restores it in a new instance without calling the API', async () => {
 			const first = createCache();

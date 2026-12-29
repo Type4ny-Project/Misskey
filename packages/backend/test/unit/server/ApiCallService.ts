@@ -5,12 +5,17 @@
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { PassThrough } from 'node:stream';
+import { Socket } from 'node:net';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import multipart from '@fastify/multipart';
 import { DEFAULT_POLICIES } from '@/core/RoleService.js';
+import { TimelineReadError } from '@/core/FanoutTimelineService.js';
 import SendPoints, { meta as sendPointsMeta, paramDef as sendPointsParams } from '@/server/api/endpoints/point/send.js';
 import { ApiCallService } from '@/server/api/ApiCallService.js';
+import { AuthenticationError } from '@/server/api/AuthenticateService.js';
+import { allSettled } from '@/misc/promise-tracker.js';
+import * as temp from '@/misc/create-temp.js';
 import Logger from '@/logger.js';
 import { envOption } from '@/env.js';
 import { logManager } from '@/logging/logging-runtime.js';
@@ -37,8 +42,9 @@ function createService(config = {}) {
 		startSpan: vi.fn((_name: string, callback: () => unknown) => callback()),
 		captureMessage: vi.fn(),
 	};
+	const limit = vi.fn().mockResolvedValue(null);
 	const apiLoggerService = { logger: new Logger('api') };
-	const rateLimiter = { limit: vi.fn().mockResolvedValue(null) };
+	const rateLimiter = { limit };
 
 	const roleService = { getUserRoles: vi.fn().mockResolvedValue([]), getUserPolicies: vi.fn().mockResolvedValue({ ...DEFAULT_POLICIES }) };
 	const service = new ApiCallService(
@@ -51,8 +57,23 @@ function createService(config = {}) {
 		apiLoggerService as never,
 		telemetryService as never,
 	);
-	return { service, telemetryService, authenticateService, roleService, rateLimiter };
+	return { service, telemetryService, authenticateService, roleService, rateLimiter, authenticate: authenticateService.authenticate, limit };
 }
+
+test('returns a temporary failure for incomplete timeline reads', async () => {
+	const { service, telemetryService } = createService();
+	const reply = createReply();
+	const request = { method: 'POST', headers: {}, body: {}, ip: '192.0.2.1' };
+	const exec = vi.fn().mockRejectedValue(new TimelineReadError());
+	try {
+		await service.handleRequest({ name: 'notes/local-timeline', meta: {}, params: {}, exec } as never, request as never, reply as never);
+		expect(reply.code).toHaveBeenCalledWith(503);
+		expect(reply.send).toHaveBeenCalledWith({ error: expect.objectContaining({ code: 'TIMELINE_UNAVAILABLE', kind: 'server' }) });
+		expect(telemetryService.captureMessage).not.toHaveBeenCalled();
+	} finally {
+		service.dispose();
+	}
+});
 
 describe('Guest timeline pagination', () => {
 	const config = { enableIpRateLimit: true, guestTimelinePagesPerMinute: 3 };
@@ -112,6 +133,73 @@ describe('Guest timeline pagination', () => {
 });
 
 describe('ApiCallService structured error logging', () => {
+	test.each(['notes/search', 'notes/search-by-tag'])('correlates a disconnected %s with its failure without retaining the input or socket listeners', async name => {
+		const write = vi.fn<LogBackend['write']>();
+		logManager.setBackend({ write });
+		const previousQuiet = envOption.quiet;
+		envOption.quiet = false;
+		const { service } = createService();
+		const socket = new Socket();
+		try {
+			const request = { method: 'POST', body: { query: 'private input' }, headers: {}, socket, ip: '127.0.0.1' };
+			const exec = vi.fn().mockResolvedValueOnce([]).mockImplementationOnce(async () => {
+				socket.emit('close', false);
+				throw new Error('private exception');
+			});
+			const endpoint = { name, meta: {}, params: {}, exec };
+			const call = () => service.handleRequest(endpoint as never, request as never, createReply() as never);
+			const listeners = socket.listenerCount('close');
+			await call();
+			expect(socket.listenerCount('close')).toBe(listeners);
+			expect(write).not.toHaveBeenCalled();
+			await call();
+			expect(socket.listenerCount('close')).toBe(listeners);
+			const records = write.mock.calls.map(([record]) => record as LogRecord);
+			const failure = records.find(record => record.eventName === 'api.endpoint.failed');
+			const disconnected = records.find(record => record.eventName === 'api.search.disconnected');
+			expect(failure?.attributes?.['error.id']).toEqual(expect.any(String));
+			expect(disconnected?.attributes?.['request.id']).toEqual(failure?.attributes?.['error.id']);
+			expect(disconnected?.attributes?.['api.endpoint']).toBe(name);
+			expect(disconnected?.attributes?.['api.after_disconnect_ms']).toEqual(expect.any(Number));
+			expect(JSON.stringify(records)).not.toContain('private');
+		} finally {
+			socket.destroy();
+			service.dispose();
+			envOption.quiet = previousQuiet;
+			logManager.setBackend(new PrettyConsoleBackend({ output: () => undefined }));
+		}
+	});
+
+	test.each([
+		'notes/search', 'notes/search-by-tag', 'users/search', 'users/search-by-username-and-host',
+		'channels/search', 'hashtags/search', 'flash/search', 'chat/messages/search',
+	])('omits search parameters on %s errors', async name => {
+		const write = vi.fn<LogBackend['write']>();
+		logManager.setBackend({ write });
+		const previousQuiet = envOption.quiet;
+		envOption.quiet = false;
+		const { service, telemetryService } = createService();
+		try {
+			const timeout = 'canceling statement due to statement timeout';
+			const failure = new Error(name === 'notes/search' ? timeout : 'bad syntax: private search', { cause: new Error('private cause') });
+			failure.name = 'private name';
+			const endpoint = { name, meta: {}, params: {}, exec: vi.fn().mockRejectedValue(failure) };
+			const request = { method: 'POST', body: { query: 'private search', tag: 'private tag' }, query: {}, headers: {}, ip: '127.0.0.1' };
+			const reply = createReply();
+			await service.handleRequest(endpoint as never, request as never, reply as never);
+			const record = write.mock.calls[0][0] as LogRecord;
+			expect(record.attributes?.['api.endpoint']).toBe(name);
+			expect(record.attributes?.['error.id']).toEqual(expect.any(String));
+			expect(record.attributes).not.toHaveProperty('api.params');
+			expect(record.error?.message).toBe(name === 'notes/search' ? timeout : 'Search request failed.');
+			expect(JSON.stringify([record, telemetryService.captureMessage.mock.calls, reply.send.mock.calls])).not.toContain('private');
+		} finally {
+			service.dispose();
+			envOption.quiet = previousQuiet;
+			logManager.setBackend(new PrettyConsoleBackend({ output: () => undefined }));
+		}
+	});
+
 	test('passes the Fastify request to endpoint executors', async () => {
 		const { service } = createService();
 		try {
@@ -190,7 +278,6 @@ describe('ApiCallService structured error logging', () => {
 	});
 });
 
-
 describe('Point transfer role policy', () => {
 	test.each([false, true])('enforces the sender’s permission (%s) before transferring points', async allowed => {
 		const fixture = createService();
@@ -216,6 +303,8 @@ describe('Point transfer role policy', () => {
 
 describe('ApiCallService IP logging', () => {
 	const values = vi.fn();
+	const execute = vi.fn<() => Promise<void>>();
+	const warn = vi.fn();
 	let service: ApiCallService;
 	let histories: Map<string, Set<string>>;
 
@@ -229,6 +318,8 @@ describe('ApiCallService IP logging', () => {
 
 	beforeEach(() => {
 		values.mockReset();
+		execute.mockReset().mockResolvedValue(undefined);
+		warn.mockReset();
 		histories = new Map();
 		const queryBuilder = {
 			insert: () => queryBuilder,
@@ -237,13 +328,36 @@ describe('ApiCallService IP logging', () => {
 				return queryBuilder;
 			},
 			orIgnore: () => queryBuilder,
-			execute: () => Promise.resolve(),
+			execute,
 		};
 		service = Object.assign(Object.create(ApiCallService.prototype) as ApiCallService, {
 			meta: { enableIpLogging: true },
+			logger: { warn },
 			userIpHistories: histories,
 			userIpsRepository: { createQueryBuilder: () => queryBuilder },
 		});
+	});
+
+	test.each([undefined, null, ''])('skips missing IP %s without reserving a history entry', ip => {
+		logIp('alice', ip as string);
+		expect(histories.size).toBe(0);
+		expect(execute).not.toHaveBeenCalled();
+	});
+
+	test.each(['throw', 'reject'])('handles a database %s without recording request details in the warning', async mode => {
+		const failure = new Error('private request detail');
+		if (mode === 'throw') {
+			execute.mockImplementationOnce(() => { throw failure; });
+		} else {
+			execute.mockRejectedValueOnce(failure);
+		}
+		logIp('alice', '192.0.2.1');
+		await allSettled();
+		expect(warn.mock.calls).toEqual([['Failed to record API client IP']]);
+		logIp('alice', '192.0.2.1');
+		logIp('alice', '2001:db8::1');
+		await allSettled();
+		expect(insertedIps()).toEqual(['alice/192.0.2.1', 'alice/2001:db8::1']);
 	});
 
 	test('records each IP of a user only once while it is remembered', () => {
@@ -301,25 +415,37 @@ describe('ApiCallService multipart requests', () => {
 	// ファイルの終わりを確定させるため、次のパートの値の手前までを先に送り、残りを遅らせる
 	function splitAfterFile(before: Part[], after: Part[]): [Buffer, Buffer] {
 		const body = createBody([...before, file, ...after]).toString();
-		const index = body.indexOf('\r\n\r\n', body.indexOf(`name="${after[0].name}"`)) + 4;
+		const index = body.indexOf('\r\n\r\n', body.indexOf(`name="${after[0].name}"`, body.indexOf('name="file"'))) + 4;
 		return [Buffer.from(body.slice(0, index)), Buffer.from(body.slice(index))];
 	}
 
 	let service: ApiCallService;
-	let call: ReturnType<typeof vi.fn>;
+	let authenticate: ReturnType<typeof vi.fn>;
+	let limit: ReturnType<typeof vi.fn>;
+	let exec: ReturnType<typeof vi.fn>;
 	let app: FastifyInstance;
 
 	beforeEach(async () => {
-		service = createService().service;
-		call = vi.fn(async () => ({ ok: true }));
-		Object.defineProperty(service, 'call', { value: call });
+		({ service, authenticate, limit } = createService());
+		authenticate.mockImplementation(async token => {
+			if (token == null) return [null, null];
+			if (token !== 'token') throw new AuthenticationError('invalid token');
+			return [{ id: 'alice' }, null];
+		});
+		exec = vi.fn(async () => ({ ok: true }));
+		vi.spyOn(temp, 'createTemp');
 
 		app = Fastify();
 		await app.register(multipart, {
 			limits: { fileSize: 1024, files: 1, fields: 3, fieldSize: 8, parts: 4 },
 		});
 		app.post('/upload', async (request, reply) => {
-			await service.handleMultipartRequest({ name: 'drive/files/create', meta: {}, params: {}, exec: vi.fn() } as never, request as never, reply);
+			await service.handleMultipartRequest({
+				name: 'drive/files/create',
+				meta: { requireCredential: true, requireFile: true, kind: 'write:drive', limit: { max: 120, duration: 3600000 } },
+				params: {},
+				exec,
+			} as never, request as never, reply);
 			return reply;
 		});
 	});
@@ -329,7 +455,7 @@ describe('ApiCallService multipart requests', () => {
 		service.dispose();
 	});
 
-	async function post(body: Buffer, delayedBody?: Buffer) {
+	async function post(body: Buffer, delayedBody?: Buffer, authorization?: string) {
 		const payload = new PassThrough();
 		payload.write(body);
 		if (delayedBody == null) {
@@ -340,53 +466,127 @@ describe('ApiCallService multipart requests', () => {
 		return await app.inject({
 			method: 'POST',
 			url: '/upload',
-			headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
+			headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}`, ...(authorization ? { authorization } : {}) },
 			payload,
 		});
 	}
+
+	test.each([
+		['missing', createBody([file]), undefined],
+		['after the file', createBody([file, { name: 'i', value: 'token' }]), undefined],
+		['after the file in a later chunk', ...splitAfterFile([], [{ name: 'i', value: 'token' }])],
+	])('no credentials before the file: %s', async (_, body, delayedBody) => {
+		const res = await post(body, delayedBody);
+
+		expect(res.statusCode).toBe(401);
+		expect(res.json().error.code).toBe('CREDENTIAL_REQUIRED');
+		expect(res.headers['www-authenticate']).toBe('Bearer realm="Misskey"');
+		expect(temp.createTemp).not.toHaveBeenCalled();
+		expect(exec).not.toHaveBeenCalled();
+	});
+
+	test('invalid Bearer takes precedence over a valid form token', async () => {
+		const res = await post(createBody([{ name: 'i', value: 'token' }, file]), undefined, 'Bearer invalid');
+
+		expect(res.statusCode).toBe(401);
+		expect(res.json().error.code).toBe('AUTHENTICATION_FAILED');
+		expect(temp.createTemp).not.toHaveBeenCalled();
+		expect(exec).not.toHaveBeenCalled();
+	});
+
+	test('invalid form token is rejected before creating a temporary file', async () => {
+		const res = await post(createBody([{ name: 'i', value: 'invalid' }, file]));
+
+		expect(res.statusCode).toBe(401);
+		expect(temp.createTemp).not.toHaveBeenCalled();
+		expect(exec).not.toHaveBeenCalled();
+	});
+
+	test('rate-limited uploads do not create a temporary file', async () => {
+		limit.mockResolvedValue({ info: { resetMs: Date.now() + 60000 } });
+		const res = await post(createBody([file]), undefined, 'Bearer token');
+
+		expect(res.statusCode).toBe(429);
+		expect(res.headers['retry-after']).toBeDefined();
+		expect(temp.createTemp).not.toHaveBeenCalled();
+		expect(exec).not.toHaveBeenCalled();
+	});
+
+	test('missing drive permission is rejected before creating a temporary file', async () => {
+		authenticate.mockResolvedValue([{ id: 'alice' }, { permission: [] }]);
+		const res = await post(createBody([file]), undefined, 'Bearer token');
+
+		expect(res.statusCode).toBe(403);
+		expect(temp.createTemp).not.toHaveBeenCalled();
+		expect(exec).not.toHaveBeenCalled();
+	});
+
+	test('Bearer authentication takes precedence and the rate limit is applied once', async () => {
+		const res = await post(createBody([file, { name: 'i', value: 'invalid' }]), undefined, 'Bearer token');
+
+		expect(res.statusCode).toBe(200);
+		expect(authenticate).toHaveBeenCalledExactlyOnceWith('token');
+		expect(limit).toHaveBeenCalledOnce();
+		expect(exec).toHaveBeenCalledOnce();
+	});
 
 	test('fields sent after the file are passed to the endpoint', async () => {
 		const res = await post(...splitAfterFile([{ name: 'i', value: 'token' }], [{ name: 'name', value: 'a.png' }, { name: 'comment', value: 'hello' }]));
 
 		expect(res.statusCode).toBe(200);
-		expect(call).toHaveBeenCalledOnce();
-		expect(call.mock.calls[0][3]).toEqual({ i: 'token', name: 'a.png', comment: 'hello' });
+		expect(exec).toHaveBeenCalledOnce();
+		expect(exec.mock.calls[0][0]).toEqual({ i: 'token', name: 'a.png', comment: 'hello' });
 	});
 
 	test.each([
 		['before', createBody([{ name: 'comment', value: 'x'.repeat(9) }, file]), undefined],
 		['after', ...splitAfterFile([], [{ name: 'comment', value: 'x'.repeat(9) }])],
 	])('too long field %s the file', async (_, body, delayedBody) => {
-		const res = await post(body, delayedBody);
+		const res = await post(body, delayedBody, 'Bearer token');
 
 		expect(res.statusCode).toBe(413);
-		expect(call).not.toHaveBeenCalled();
+		expect(exec).not.toHaveBeenCalled();
 	});
 
 	test.each([
 		['before', [...Array.from({ length: 4 }, (_, i) => ({ name: `f${i}`, value: 'x' })), file]],
 		['after', [file, ...Array.from({ length: 4 }, (_, i) => ({ name: `f${i}`, value: 'x' }))]],
 	])('too many fields %s the file', async (_, parts) => {
-		const res = await post(createBody(parts));
+		const res = await post(createBody(parts), undefined, 'Bearer token');
 
 		expect(res.statusCode).toBe(413);
-		expect(call).not.toHaveBeenCalled();
+		expect(exec).not.toHaveBeenCalled();
+	});
+
+	test('oversized file', async () => {
+		const res = await post(createBody([{ ...file, value: 'x'.repeat(1025) }]), undefined, 'Bearer token');
+
+		expect(res.statusCode).toBe(413);
+		expect(exec).not.toHaveBeenCalled();
+	});
+
+	test('a second form token after the file cannot change the authenticated user', async () => {
+		const res = await post(...splitAfterFile([{ name: 'i', value: 'token' }], [{ name: 'i', value: 'other' }]));
+
+		expect(res.statusCode).toBe(400);
+		expect(authenticate).toHaveBeenCalledExactlyOnceWith('token');
+		expect(exec).not.toHaveBeenCalled();
 	});
 
 	test('too many files', async () => {
-		const res = await post(createBody([file, { ...file, name: 'file2' }]));
+		const res = await post(createBody([file, { ...file, name: 'file2' }]), undefined, 'Bearer token');
 
 		expect(res.statusCode).toBe(413);
-		expect(call).not.toHaveBeenCalled();
+		expect(exec).not.toHaveBeenCalled();
 	});
 
 	test.each([
 		['no file', createBody([{ name: 'i', value: 'token' }])],
 		['unterminated body', createBody([file, { name: 'name', value: 'a' }], false)],
 	])('malformed request: %s', async (_, body) => {
-		const res = await post(body);
+		const res = await post(body, undefined, 'Bearer token');
 
 		expect(res.statusCode).toBe(400);
-		expect(call).not.toHaveBeenCalled();
+		expect(exec).not.toHaveBeenCalled();
 	});
 });

@@ -180,7 +180,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 		restoreAtTop = false;
 	}
 
-	function updateRange() {
+	function updateRange(capture = true) {
 		const el = listEl.value;
 		if (el == null || deactivated.value || !isVisible()) return;
 
@@ -190,7 +190,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 		if (range.start !== start.value) start.value = range.start;
 		if (range.end !== end.value) end.value = range.end;
 
-		captureAnchor(viewport.top);
+		if (capture) captureAnchor(viewport.top);
 	}
 
 	function setHeight(row: HTMLElement, height: number): boolean {
@@ -472,7 +472,8 @@ export function useVirtualList<T extends { id: string }>(options: {
 			const currentEl = listEl.value;
 			if (currentEl == null) return;
 			restoreAnchor();
-			updateRange();
+			// 推定高さのままアンカーを取り直すと隣の行にずれるため、実測後の再取得に任せる
+			updateRange(false);
 			syncObservedRows();
 		});
 	}

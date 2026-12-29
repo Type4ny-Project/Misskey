@@ -65,6 +65,8 @@ export function useScrollPositionKeeper(scrollContainerRef: Ref<HTMLElement | nu
 		if (!scrollContainer) return;
 		const scrollAnchorEl = scrollContainer.querySelector<HTMLElement>(`[data-scroll-anchor="${CSS.escape(anchorId)}"]`);
 		if (!scrollAnchorEl) return;
+		// 仮想スクロール行は useVirtualList が最新の位置を復元するため、古い中央アンカーで上書きしない
+		if (scrollAnchorEl.hasAttribute('data-virtual-id')) return;
 		const anchorRect = scrollAnchorEl.getBoundingClientRect();
 		// anchorContentY: コンテンツ先頭からのアンカー要素上端の距離（scrollTopに依存しない）
 		const anchorContentY = scrollContainer.scrollTop + anchorRect.top - scrollContainer.getBoundingClientRect().top;

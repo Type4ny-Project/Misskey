@@ -177,6 +177,27 @@ describe('useVirtualList', () => {
 		expect(harness.virtualList.rows.value.every(row => harness.items.value[row.index]?.id === row.item.id)).toBe(true);
 	});
 
+	test('restores the anchor on activation without recapturing a neighbor using estimated heights', async () => {
+		rowHeights.set('n10', 200);
+		const harness = mountHarness(makeIds(40), { estimatedItemHeight: 100, stickyTop: 30 });
+		await settle();
+		flushRaf();
+		scrollTo(1000);
+		await settle();
+		flushRaf();
+		scrollTo(1100);
+		await settle();
+
+		harness.show.value = false;
+		await settle();
+		harness.show.value = true;
+		await settle(3);
+		flushRaf();
+
+		expect(scrollY).toBe(1100);
+		expect(harness.virtualList.rows.value.some(row => row.item.id === 'n10')).toBe(true);
+	});
+
 	test('keeps the first visible row still when a row behind the sticky header grows', async () => {
 		const harness = mountHarness(makeIds(40), { stickyTop: 51 });
 		await settle();

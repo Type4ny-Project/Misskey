@@ -227,6 +227,7 @@ const virtualList = useVirtualList({
 	enabled: useVirtualScroll,
 	// MkNote の contain-intrinsic-size と合わせる
 	estimatedItemHeight: 150,
+	animatePrepend: prefer.s.animation,
 });
 
 function isTop() {

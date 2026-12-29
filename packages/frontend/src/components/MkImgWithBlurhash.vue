@@ -15,6 +15,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		:leaveFromClass="prefer.s.animation && props.transition?.leaveFromClass || undefined"
 	>
 		<MkBlurhash
+			v-if="!inTimeline || !onlyAvgColor"
 			key="canvas"
 			:class="$style.canvas"
 			:blurhash="hash ?? null"
@@ -23,6 +24,13 @@ SPDX-License-Identifier: AGPL-3.0-only
 			:onlyAvgColor="props.onlyAvgColor"
 			:show="hide"
 		/>
+		<div
+			v-else
+			v-show="hide"
+			key="averageColor"
+			:class="$style.canvas"
+			:style="hide ? { backgroundColor: getAvgColor() } : undefined"
+		></div>
 		<img
 			v-show="!hide"
 			key="img"
@@ -30,7 +38,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 			:height="imgHeight ?? undefined"
 			:width="imgWidth ?? undefined"
 			:class="$style.img"
-			:src="src ?? undefined"
+			:src="effectiveSrc ?? undefined"
 			:title="title ?? undefined"
 			:alt="alt ?? undefined"
 			:data-marker="marker ?? undefined"
@@ -45,8 +53,10 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { computed, nextTick, useTemplateRef, watch, ref } from 'vue';
+import { computed, inject, useTemplateRef, watch, ref } from 'vue';
 import { prefer } from '@/preferences.js';
+import { useDecodedImage, useLazyImage } from '@/composables/use-lazy-image.js';
+import { extractAvgColorFromBlurhash } from '@@/js/extract-avg-color-from-blurhash.js';
 import MkBlurhash from '@/components/MkBlurhash.vue';
 
 const props = withDefaults(defineProps<{
@@ -81,25 +91,21 @@ const props = withDefaults(defineProps<{
 	onlyAvgColor: false,
 });
 
+const inTimeline = inject<boolean>('inTimeline', false);
 const root = useTemplateRef('root');
 const img = useTemplateRef('img');
-const loaded = ref(false);
+const nearViewport = useLazyImage(root, inTimeline);
+const effectiveSrc = computed(() => {
+	if (!nearViewport.value || (inTimeline && props.forceBlurhash)) return null;
+	return props.src != null && props.src !== '' ? props.src : null;
+});
+const loaded = useDecodedImage(img, effectiveSrc);
 const imgWidth = ref(props.width);
 const imgHeight = ref(props.height);
 const hide = computed(() => !loaded.value || props.forceBlurhash);
 
-function waitForDecode() {
-	if (props.src != null && props.src !== '') {
-		nextTick()
-			.then(() => img.value?.decode())
-			.then(() => {
-				loaded.value = true;
-			}, error => {
-				console.log('Error occurred during decoding image', img.value, error);
-			});
-	} else {
-		loaded.value = false;
-	}
+function getAvgColor(): string {
+	return (props.hash != null && extractAvgColorFromBlurhash(props.hash)) || '#888';
 }
 
 watch([() => props.width, () => props.height, root], () => {
@@ -107,12 +113,6 @@ watch([() => props.width, () => props.height, root], () => {
 	const clientWidth = root.value?.clientWidth ?? 300;
 	imgWidth.value = clientWidth;
 	imgHeight.value = Math.round(clientWidth / ratio);
-}, {
-	immediate: true,
-});
-
-watch(() => props.src, () => {
-	waitForDecode();
 }, {
 	immediate: true,
 });

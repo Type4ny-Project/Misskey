@@ -12,7 +12,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		<div v-else-if="!thin_ && narrow && !hideTitle" :class="$style.buttons"></div>
 
 		<template v-if="pageMetadata">
-			<div v-if="!hideTitle" :class="$style.titleContainer" @click="top">
+			<div v-if="!hideTitle" :class="$style.titleContainer" @click="top()">
 				<div v-if="pageMetadata.avatar" :class="$style.titleAvatarContainer">
 					<MkAvatar :class="$style.titleAvatar" :user="pageMetadata.avatar" indicator/>
 				</div>
@@ -73,6 +73,7 @@ const props = withDefaults(defineProps<PageHeaderProps>(), {
 
 const emit = defineEmits<{
 	(ev: 'update:tab', key: string): void;
+	(ev: 'scrollToTop'): void;
 }>();
 
 //const viewId = inject(DI.viewId);
@@ -94,10 +95,11 @@ const preventDrag = (ev: TouchEvent) => {
 	ev.stopPropagation();
 };
 
-const top = () => {
+const top = (notify = true) => {
 	if (el.value) {
 		scrollToTop(el.value as HTMLElement, { behavior: 'smooth' });
 	}
+	if (notify) emit('scrollToTop');
 };
 
 async function openAccountMenu(ev: PointerEvent) {
@@ -108,8 +110,8 @@ async function openAccountMenu(ev: PointerEvent) {
 	os.popupMenu(menuItems, ev.currentTarget ?? ev.target);
 }
 
-function onTabClick(): void {
-	top();
+function onTabClick(key: string): void {
+	top(key === props.tab);
 }
 
 let ro: ResizeObserver | null;

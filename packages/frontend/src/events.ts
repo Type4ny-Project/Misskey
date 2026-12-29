@@ -18,6 +18,7 @@ type Events = {
 	driveFilesDeleted: (files: Misskey.entities.DriveFile[]) => void;
 	driveFoldersUpdated: (folders: Misskey.entities.DriveFolder[]) => void;
 	driveFoldersDeleted: (folders: Misskey.entities.DriveFolder[]) => void;
+	scrollToTop: (container: HTMLElement) => void;
 };
 
 export const globalEvents = new EventEmitter<Events>();

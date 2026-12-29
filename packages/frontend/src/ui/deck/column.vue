@@ -50,6 +50,7 @@ import { deckGlobalEvents, updateColumn, swapLeftColumn, swapRightColumn, swapUp
 import * as os from '@/os.js';
 import { i18n } from '@/i18n.js';
 import { prefer } from '@/preferences.js';
+import { globalEvents } from '@/events.js';
 import { checkDragDataType, getDragData, setDragData } from '@/drag-and-drop.js';
 
 provide('shouldHeaderThin', true);
@@ -263,6 +264,7 @@ function goTop(ev: PointerEvent) {
 			top: 0,
 			behavior: 'smooth',
 		});
+		globalEvents.emit('scrollToTop', body.value);
 	}
 }
 

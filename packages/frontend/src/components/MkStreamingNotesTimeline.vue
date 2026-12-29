@@ -7,17 +7,26 @@ SPDX-License-Identifier: AGPL-3.0-only
 <component :is="prefer.s.enablePullToRefresh ? MkPullToRefresh : 'div'" :refresher="() => reloadTimeline()">
 	<MkLoading v-if="paginator.fetching.value"/>
 
-	<MkError v-else-if="paginator.error.value" @retry="paginator.init()"/>
+	<MkError v-else-if="paginator.error.value" @retry="reloadTimeline()"/>
 
 	<div v-else-if="paginator.items.value.length === 0" key="_empty_">
 		<slot name="empty"><MkResult type="empty" :text="i18n.ts.noNotes"/></slot>
 	</div>
 
 	<div v-else ref="rootEl">
-		<div v-if="paginator.queuedAheadItemsCount.value > 0" :class="$style.new">
-			<div :class="$style.newBg1"></div>
-			<div :class="$style.newBg2"></div>
-			<button class="_button" :class="$style.newButton" @click="releaseQueue()"><i class="ti ti-circle-arrow-up"></i> {{ i18n.ts.newNote }}</button>
+		<div v-if="paginator.hasNewerHistory.value" :class="$style.history">
+			<button class="_button" :class="$style.more" :disabled="paginator.fetchingNewerHistory.value" @click="restoreNewerHistory()">
+				<MkLoading v-if="paginator.fetchingNewerHistory.value" :inline="true"/>
+				<template v-else>{{ newerHistoryFailed ? i18n.ts.retry : i18n.ts.loadMore }}</template>
+			</button>
+			<button v-if="newerHistoryFailed" class="_button" :class="$style.more" @click="reloadToNewest()">{{ i18n.ts.reload }}</button>
+		</div>
+		<div v-if="paginator.queuedAheadItemsCount.value > 0" :class="[$style.new, { [$style.overlay]: useVirtualScroll }]">
+			<div :class="$style.newContent">
+				<div :class="$style.newBg1"></div>
+				<div :class="$style.newBg2"></div>
+				<button class="_button" :class="$style.newButton" @click="releaseQueue()"><i class="ti ti-circle-arrow-up"></i> {{ i18n.ts.newNote }}</button>
+			</div>
 		</div>
 		<component
 			:is="prefer.s.animation && !useVirtualScroll ? TransitionGroup : 'div'"
@@ -32,7 +41,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 			tag="div"
 		>
 			<template v-for="{ item: note, index: i } in virtualList.rows.value" :key="note.id">
-				<div v-if="i > 0 && isSeparatorNeeded(paginator.items.value[i -1].createdAt, note.createdAt)" :data-scroll-anchor="note.id" :data-virtual-id="note.id">
+				<div v-if="i > 0 && isSeparatorNeeded(paginator.items.value[i -1].createdAt, note.createdAt)" :data-scroll-anchor="note.id" :data-virtual-id="useVirtualScroll ? note.id : undefined">
 					<div :class="$style.date">
 						<span><i class="ti ti-chevron-up"></i> {{ getSeparatorInfo(paginator.items.value[i -1].createdAt, note.createdAt)?.prevText }}</span>
 						<span style="height: 1em; width: 1px; background: var(--MI_THEME-divider);"></span>
@@ -40,13 +49,13 @@ SPDX-License-Identifier: AGPL-3.0-only
 					</div>
 					<MkNote :class="$style.note" :note="note" :withHardMute="true"/>
 				</div>
-				<div v-else-if="note._shouldInsertAd_" :data-scroll-anchor="note.id" :data-virtual-id="note.id">
+				<div v-else-if="note._shouldInsertAd_" :data-scroll-anchor="note.id" :data-virtual-id="useVirtualScroll ? note.id : undefined">
 					<MkNote :class="$style.note" :note="note" :withHardMute="true"/>
 					<div :class="$style.ad">
 						<MkAd :preferForms="['horizontal', 'horizontal-big']"/>
 					</div>
 				</div>
-				<MkNote v-else :class="$style.note" :note="note" :withHardMute="true" :data-scroll-anchor="note.id" :data-virtual-id="note.id"/>
+				<MkNote v-else :class="$style.note" :note="note" :withHardMute="true" :data-scroll-anchor="note.id" :data-virtual-id="useVirtualScroll ? note.id : undefined"/>
 			</template>
 		</component>
 		<button v-show="paginator.canFetchOlder.value" key="_more_" v-appear="prefer.s.enableInfiniteScroll ? paginator.fetchOlder : null" :disabled="paginator.fetchingOlder.value" class="_button" :class="$style.more" @click="paginator.fetchOlder">
@@ -58,11 +67,11 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { computed, watch, onUnmounted, provide, useTemplateRef, TransitionGroup, onMounted, shallowRef, ref, markRaw } from 'vue';
+import { computed, watch, onUnmounted, onDeactivated, provide, useTemplateRef, TransitionGroup, onMounted, shallowRef, ref, markRaw } from 'vue';
 import * as Misskey from 'misskey-js';
 import { useInterval } from '@@/js/use-interval.js';
 import { useDocumentVisibility } from '@@/js/use-document-visibility.js';
-import { getScrollContainer, scrollToTop } from '@@/js/scroll.js';
+import { getScrollContainer, scrollToTop as scrollElementToTop } from '@@/js/scroll.js';
 import type { BasicTimelineType } from '@/timelines.js';
 import type { SoundStore } from '@/preferences/def.js';
 import type { IPaginator, MisskeyEntity } from '@/utility/paginator.js';
@@ -77,11 +86,13 @@ import MkNote from '@/components/MkNote.vue';
 import MkButton from '@/components/MkButton.vue';
 import { i18n } from '@/i18n.js';
 import { DI } from '@/di.js';
-import { globalEvents, useGlobalEvent } from '@/events.js';
+import { useGlobalEvent } from '@/events.js';
 import { isSeparatorNeeded, getSeparatorInfo } from '@/utility/timeline-date-separate.js';
 import { Paginator } from '@/utility/paginator.js';
 import { useVirtualList } from '@/composables/use-virtual-list.js';
 import { NoteStateStore } from '@/utility/note-state-store.js';
+import { getNewerTrimCount, getOlderTrimCount, shouldPrefetchNewerHistory } from '@/utility/timeline-window.js';
+import { createTimelineThumbnailCache } from '@/utility/timeline-thumbnail-cache.js';
 
 const props = withDefaults(defineProps<{
 	src: BasicTimelineType | 'mentions' | 'directs' | 'list' | 'antenna' | 'channel' | 'role' | 'hashtag';
@@ -210,13 +221,14 @@ onMounted(() => {
 
 	if (paginator.computedParams) {
 		watch(paginator.computedParams, () => {
-			paginator.reload();
+			reloadTimeline();
 		}, { immediate: false, deep: true });
 	}
 });
 
 // 設定の変更はリロード後に反映する
 const useVirtualScroll = prefer.s['experimental.enableTimelineVirtualScroll'];
+const visibility = useDocumentVisibility();
 
 if (useVirtualScroll) {
 	// 描画範囲から外れたノートも、リアクションの更新やCWの開閉状態などを維持する
@@ -228,6 +240,14 @@ if (useVirtualScroll) {
 	onUnmounted(() => {
 		noteStateStore.dispose();
 	});
+
+	const thumbnailCache = createTimelineThumbnailCache();
+	provide(DI.timelineThumbnailCache, thumbnailCache);
+	watch(visibility, state => {
+		if (state === 'hidden') thumbnailCache.clear();
+	});
+	onDeactivated(thumbnailCache.clear);
+	onUnmounted(thumbnailCache.clear);
 }
 
 // アニメーション有効かつ virtual scroll 無効のときは TransitionGroup のインスタンスになるため、要素のときだけ使う
@@ -254,9 +274,7 @@ function isTop() {
 let scrollContainer: HTMLElement | null = null;
 
 function onScrollContainerScroll() {
-	if (isTop()) {
-		paginator.releaseQueue();
-	}
+	if (isTop()) paginator.releaseQueue();
 }
 
 const rootEl = useTemplateRef('rootEl');
@@ -274,7 +292,70 @@ onUnmounted(() => {
 	}
 });
 
-const visibility = useDocumentVisibility();
+const newerHistoryFailed = ref(false);
+
+function isListVisible(): boolean {
+	const el = listEl.value;
+	return el != null && el.isConnected && el.getClientRects().length > 0 && window.document.visibilityState !== 'hidden';
+}
+
+function maintainWindow() {
+	const rows = virtualList.rows.value;
+	if (rows.length === 0) return;
+
+	const visibleStart = rows[0].index;
+	const visibleEnd = rows[rows.length - 1].index + 1;
+	const itemCount = paginator.items.value.length;
+
+	const newerTrimCount = getNewerTrimCount(itemCount, visibleStart);
+	const olderTrimCount = getOlderTrimCount(itemCount, visibleEnd);
+	if (newerTrimCount > 0 || olderTrimCount > 0) {
+		if (!isListVisible()) return;
+		if (newerTrimCount > 0 && paginator.trimNewer(newerTrimCount) > 0) return;
+		if (olderTrimCount > 0 && paginator.trimOlder(olderTrimCount) > 0) return;
+	}
+
+	if (
+		prefer.s.enableInfiniteScroll &&
+		!newerHistoryFailed.value &&
+		shouldPrefetchNewerHistory(visibleStart, paginator.hasNewerHistory.value)
+	) {
+		void restoreNewerHistory();
+	}
+}
+
+async function restoreNewerHistory() {
+	if (paginator.fetchingNewerHistory.value || !isListVisible()) return;
+	const result = await paginator.fetchNewerHistory({
+		// 先頭ちょうどでも追加前の先頭アイテムが動かないよう、items 変更直前にアンカーを保持する
+		beforeApply: () => {
+			if (!isListVisible()) return false;
+			virtualList.keepAnchorForPrepend();
+			return true;
+		},
+	});
+	if (result === 'ok') {
+		newerHistoryFailed.value = false;
+	} else if (result === 'failed' && isListVisible() && paginator.hasNewerHistory.value) {
+		newerHistoryFailed.value = true;
+	} else if (result === 'stale') {
+		// 再読込やトリムで古くなったフェッチの完了後に、新しい状態で再開する
+		maintainWindow();
+	}
+}
+
+if (useVirtualScroll) {
+	useGlobalEvent('scrollToTop', (container) => {
+		if (container === scrollContainer && paginator.hasNewerHistory.value && isListVisible()) reloadToNewest();
+	});
+
+	watch(
+		[virtualList.rows, paginator.fetchingOlder, paginator.hasNewerHistory],
+		maintainWindow,
+		{ flush: 'post' },
+	);
+}
+
 let isPausingUpdate = false;
 
 watch(visibility, () => {
@@ -282,9 +363,8 @@ watch(visibility, () => {
 		isPausingUpdate = true;
 	} else { // 'visible'
 		isPausingUpdate = false;
-		if (isTop()) {
-			releaseQueue();
-		}
+		if (isTop() && !paginator.hasNewerHistory.value && rootEl.value != null) releaseQueue();
+		if (useVirtualScroll) maintainWindow();
 	}
 });
 
@@ -324,10 +404,13 @@ useGlobalEvent('noteUpdated', (note) => {
 });
 
 function releaseQueue() {
+	// 履歴の途中から新着ボタンで先頭へ戻るときは、間のノートを飛ばして繋がないよう最新から読み直す。
+	if (paginator.hasNewerHistory.value) return reloadToNewest();
+
 	// 先頭へ戻るので、表示中のノートを維持するためのスクロール補正はしない
 	virtualList.forgetAnchor();
 	paginator.releaseQueue();
-	scrollToTop(rootEl.value!);
+	if (rootEl.value != null) scrollElementToTop(rootEl.value);
 }
 
 function prepend(note: Misskey.entities.Note & MisskeyEntity) {
@@ -476,14 +559,16 @@ onUnmounted(() => {
 	disconnectChannel();
 });
 
-function reloadTimeline() {
-	return new Promise<void>((res) => {
-		adInsertionCounter = 0;
+function reloadToNewest() {
+	virtualList.forgetAnchor();
+	if (rootEl.value != null) scrollElementToTop(rootEl.value);
+	reloadTimeline();
+}
 
-		paginator.reload().then(() => {
-			res();
-		});
-	});
+function reloadTimeline() {
+	adInsertionCounter = 0;
+	newerHistoryFailed.value = false;
+	return paginator.reload();
 }
 
 defineExpose({
@@ -546,6 +631,10 @@ defineExpose({
 	border-bottom: solid 0.5px var(--MI_THEME-divider);
 }
 
+.history {
+	display: flex;
+}
+
 .new {
 	--gapFill: 0.5px; // 上位ヘッダーの高さにフォントの関係などで少数が含まれると、レンダリングエンジンによっては隙間が表示されてしまうため、隙間を隠すために少しずらす
 
@@ -554,6 +643,15 @@ defineExpose({
 	z-index: 1000;
 	width: 100%;
 	box-sizing: border-box;
+
+	// 新着通知が現れたとき、計測済みの仮想行を押し下げない。
+	&.overlay {
+		height: 0;
+	}
+}
+
+.newContent {
+	position: relative;
 	padding: calc(10px + var(--gapFill)) 0 10px 0;
 }
 

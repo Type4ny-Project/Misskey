@@ -6,7 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 <template>
 <component :is="link ? callsRoomId != null ? 'button' : MkA : 'span'" v-user-preview="preview ? user.id : undefined" v-bind="bound" class="_noSelect" :class="[$style.root, { _button: link && callsRoomId != null, [$style.animation]: animation, [$style.cat]: user.isCat, [$style.square]: squareAvatars, [$style.callsLive]: callsRoomId != null }]" :style="{ color }" :title="acct(user)" @click="onClick">
 	<MkImgWithBlurhash v-if="prefer.s.enableHighQualityImagePlaceholders" :class="$style.inner" :src="url" :hash="user.avatarBlurhash" :cover="true" :onlyAvgColor="true"/>
-	<img v-else :class="$style.inner" :src="url" alt="" decoding="async" style="pointer-events: none;"/>
+	<img v-else :ref="plainImgRef" :class="$style.inner" :src="plainImgNearViewport ? url : undefined" alt="" decoding="async" style="pointer-events: none;"/>
 	<MkUserOnlineIndicator v-if="indicator" :class="$style.indicator" :user="user"/>
 	<span v-if="callsIndicator && callsRoomId != null" :class="$style.callsIndicator" aria-hidden="true"><i class="ti ti-wave-sine"></i></span>
 	<div v-if="user.isCat" :class="[$style.ears]">
@@ -44,9 +44,10 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { watch, ref, computed } from 'vue';
+import { watch, ref, computed, inject, useTemplateRef } from 'vue';
 import * as Misskey from 'misskey-js';
 import { extractAvgColorFromBlurhash } from '@@/js/extract-avg-color-from-blurhash.js';
+import { useLazyImage } from '@/composables/use-lazy-image.js';
 import MkImgWithBlurhash from '../MkImgWithBlurhash.vue';
 import MkA from './MkA.vue';
 import { getStaticImageUrl } from '@/utility/media-proxy.js';
@@ -58,6 +59,11 @@ import { openCallsRoom } from '@/utility/calls-window.js';
 import { i18n } from '@/i18n.js';
 import * as os from '@/os.js';
 
+const inTimeline = inject<boolean>('inTimeline', false);
+const lazyPlainImg = inTimeline && !prefer.s.enableHighQualityImagePlaceholders;
+const plainImgRef = lazyPlainImg ? 'plainImg' : undefined;
+const plainImg = lazyPlainImg ? useTemplateRef<HTMLImageElement>('plainImg') : null;
+const plainImgNearViewport = plainImg != null ? useLazyImage(plainImg) : true;
 const animation = ref(prefer.s.animation);
 const squareAvatars = ref(prefer.s.squareAvatars);
 

@@ -10,10 +10,10 @@ SPDX-License-Identifier: AGPL-3.0-only
 			<MkPageHeader v-if="prefer.s.showPageTabBarBottom && (props.tabs?.length ?? 0) > 0" v-bind="pageHeaderPropsWithoutTabs" @scrollToTop="notifyScrollToTop"/>
 			<MkPageHeader v-else v-model:tab="tab" v-bind="pageHeaderProps" @scrollToTop="notifyScrollToTop"/>
 		</template>
-		<div :class="[$style.body, { [$style.withPinned]: isSwiperEnabled && slots.pinned != null }]">
+		<div :class="[$style.body, { [$style.withPinned]: shouldUseSwiper && slots.pinned != null }]">
 			<!-- MkSwiperはタブを切り替えるたびに中身を作り直すので、作り直したくないものはここに置く -->
 			<slot name="pinned"></slot>
-			<MkSwiper v-if="isSwiperEnabled" v-model:tab="tab" :class="$style.swiper" :tabs="props.tabs ?? []">
+			<MkSwiper v-if="shouldUseSwiper" v-model:tab="tab" :class="$style.swiper" :tabs="props.tabs ?? []" :animateTabChanges="props.animateTabChanges" :swipable="props.swipable">
 				<slot></slot>
 			</MkSwiper>
 			<slot v-else></slot>
@@ -29,9 +29,9 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { computed, useTemplateRef } from 'vue';
+import { computed, useTemplateRef, watch } from 'vue';
 import { scrollInContainer } from '@@/js/scroll.js';
-import { globalEvents } from '@/events.js';
+import { globalEvents, useGlobalEvent } from '@/events.js';
 import type { PageHeaderProps } from './MkPageHeader.vue';
 import { useScrollPositionKeeper } from '@/composables/use-scroll-position-keeper.js';
 import MkSwiper from '@/components/MkSwiper.vue';
@@ -42,20 +42,25 @@ import MkTabs from '@/components/MkTabs.vue';
 const props = withDefaults(defineProps<PageHeaderProps & {
 	reversed?: boolean;
 	swipable?: boolean;
+	animateTabChanges?: boolean;
 }>(), {
 	reversed: false,
 	swipable: true,
+	animateTabChanges: false,
 });
 
-const isSwiperEnabled = computed(() => prefer.s.enableHorizontalSwipe && props.swipable && (props.tabs?.length ?? 1) > 1);
+const shouldUseSwiper = computed(() => {
+	if ((props.tabs?.length ?? 1) <= 1) return false;
+	return (props.swipable && prefer.r.enableHorizontalSwipe.value) || (props.animateTabChanges && prefer.r.animation.value);
+});
 
 const pageHeaderProps = computed(() => {
-	const { reversed, tab, ...rest } = props;
+	const { reversed, tab, swipable, animateTabChanges, ...rest } = props;
 	return rest;
 });
 
 const pageHeaderPropsWithoutTabs = computed(() => {
-	const { reversed, tabs, ...rest } = props;
+	const { reversed, tabs, swipable, animateTabChanges, ...rest } = props;
 	return rest;
 });
 
@@ -69,7 +74,23 @@ const slots = defineSlots<{
 const tab = defineModel<string>('tab');
 const rootEl = useTemplateRef('rootEl');
 
-useScrollPositionKeeper(rootEl);
+const cancelRestore = useScrollPositionKeeper(rootEl, {
+	restoreAfterReflow: props.animateTabChanges && Boolean(prefer.s.skipNoteRender),
+	cancelOnInput: props.animateTabChanges,
+});
+
+if (props.animateTabChanges) {
+	watch(tab, () => {
+		cancelRestore();
+		if (!shouldUseSwiper.value && rootEl.value) {
+			scrollInContainer(rootEl.value, { top: 0 });
+		}
+	});
+
+	useGlobalEvent('scrollToTop', (container) => {
+		if (container === rootEl.value) cancelRestore();
+	});
+}
 
 const router = useRouter();
 

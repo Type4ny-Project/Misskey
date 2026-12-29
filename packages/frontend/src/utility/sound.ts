@@ -12,6 +12,11 @@ let ctx: AudioContext;
 const cache = new Map<string, AudioBuffer>();
 let canPlay = true;
 
+/** AudioContextが初期化済みかどうか */
+export function isAudioContextInitialized(): boolean {
+	return Boolean(ctx);
+}
+
 export const soundsTypes = [
 	// 音声なし
 	null,

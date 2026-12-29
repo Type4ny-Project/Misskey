@@ -3,10 +3,18 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { nextTick, ref, watch } from 'vue';
-import type { Ref } from 'vue';
+import { inject, nextTick, provide, ref, shallowRef, watch } from 'vue';
+import type { InjectionKey, Ref, ShallowRef } from 'vue';
 
 export const LAZY_IMAGE_DELAY_MS = 100;
+
+const timelineImagePreloadKey: InjectionKey<ShallowRef<ReadonlySet<string>>> = Symbol('timelineImagePreload');
+
+export function provideTimelineImagePreload(): ShallowRef<ReadonlySet<string>> {
+	const ids = shallowRef<ReadonlySet<string>>(new Set());
+	provide(timelineImagePreloadKey, ids);
+	return ids;
+}
 
 const ROOT_MARGIN = '200px 0px';
 
@@ -58,6 +66,7 @@ function getObserver(): IntersectionObserver {
 export function useLazyImage(
 	target: Ref<Element | null | undefined>,
 	enabled = true,
+	preloadable?: () => boolean,
 ): Readonly<Ref<boolean>> {
 	if (!enabled) return alwaysVisible;
 
@@ -123,6 +132,21 @@ export function useLazyImage(
 	}, {
 		immediate: true,
 	});
+
+	const preloadIds = preloadable ? inject(timelineImagePreloadKey, null) : null;
+	if (preloadIds != null && preloadable != null) {
+		watch([target, preloadIds, preloadable], ([el, ids, canPreload]) => {
+			if (visible.value || !canPreload || el == null || ids.size === 0) return;
+			if (!el.isConnected || window.document.hidden) return;
+			const rowId = el.closest('[data-virtual-id]')?.getAttribute('data-virtual-id');
+			if (rowId != null && ids.has(rowId) && el.getClientRects().length > 0) {
+				cleanupActive();
+				visible.value = true;
+			}
+		}, {
+			immediate: true,
+		});
+	}
 
 	return visible;
 }

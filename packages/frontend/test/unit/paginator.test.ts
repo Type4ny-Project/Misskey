@@ -588,6 +588,341 @@ test.each([
 	expect(api).toHaveBeenCalledTimes(1);
 });
 
+async function setupSeparatedPaginator(trimCount = 3) {
+	api.mockResolvedValueOnce(notes('0005', '0004', '0003', '0002', '0001'));
+	const paginator = new Paginator('notes/search-by-tag', { params: { tag: 'test' } });
+	await paginator.init();
+	paginator.trimNewer(trimCount);
+	return paginator;
+}
+
+type TestPaginator = Awaited<ReturnType<typeof setupSeparatedPaginator>>;
+function enqueueNote(paginator: TestPaginator, id: string): void {
+	paginator.enqueue(notes(id)[0] as Parameters<TestPaginator['enqueue']>[0]);
+}
+function prependNote(paginator: TestPaginator, id: string): void {
+	paginator.prepend(notes(id)[0] as Parameters<TestPaginator['prepend']>[0]);
+}
+const ids = (paginator: TestPaginator) => paginator.items.value.map(item => item.id);
+function startRefresh(
+	paginator: TestPaginator,
+	response: MisskeyEntity[] | Promise<MisskeyEntity[]>,
+	beforeApply = Promise.withResolvers<boolean>(),
+) {
+	if (response instanceof Promise) api.mockReturnValueOnce(response);
+	else api.mockResolvedValueOnce(response);
+	const called = Promise.withResolvers<void>();
+	const beforeApplySpy = vi.fn(() => {
+		called.resolve();
+		return beforeApply.promise;
+	});
+	const refresh = paginator.refreshNewest({ beforeApply: beforeApplySpy });
+	return { refresh, beforeApply, beforeApplySpy, beforeApplyCalled: called.promise };
+}
+
+test('refreshNewest cancels on a normal list or during initial fetch without changing state', async () => {
+	api.mockResolvedValueOnce(notes('0002', '0001'));
+	const normal = new Paginator('notes/search-by-tag', { params: { tag: 'test' } });
+	await normal.init();
+	const beforeApply = vi.fn(async () => true);
+	await expect(normal.refreshNewest({ beforeApply })).resolves.toBe('cancelled');
+	expect(ids(normal)).toEqual(['0002', '0001']);
+	expect(beforeApply).not.toHaveBeenCalled();
+
+	const pending = Promise.withResolvers<MisskeyEntity[]>();
+	api.mockReturnValueOnce(pending.promise);
+	const initializing = new Paginator('notes/search-by-tag', { params: { tag: 'test' } });
+	const init = initializing.init();
+	await expect(initializing.refreshNewest({ beforeApply })).resolves.toBe('cancelled');
+	expect(initializing.fetching.value).toBe(true);
+	expect(api).toHaveBeenCalledTimes(2);
+	pending.resolve(notes('0004', '0003'));
+	await init;
+	expect(ids(initializing)).toEqual(['0004', '0003']);
+	expect(beforeApply).not.toHaveBeenCalled();
+});
+
+test('refreshNewest returns cancelled without requesting when signal is already aborted', async () => {
+	const paginator = await setupSeparatedPaginator();
+	enqueueNote(paginator, '0006');
+	const controller = new AbortController();
+	controller.abort();
+	const beforeApply = vi.fn(async () => true);
+
+	await expect(paginator.refreshNewest({ beforeApply, signal: controller.signal })).resolves.toBe('cancelled');
+	expect(api).toHaveBeenCalledTimes(1);
+	expect(beforeApply).not.toHaveBeenCalled();
+	expect(ids(paginator)).toEqual(['0002', '0001']);
+	expect(paginator.queuedAheadItemsCount.value).toBe(1);
+	expect(paginator.hasNewerHistory.value).toBe(true);
+});
+
+test('refreshNewest cancels when signal aborts during fetch without changing state or generation', async () => {
+	const paginator = await setupSeparatedPaginator();
+	enqueueNote(paginator, '0006');
+	const controller = new AbortController();
+	const pending = Promise.withResolvers<MisskeyEntity[]>();
+	const beforeApply = vi.fn(async () => true);
+	api.mockReturnValueOnce(pending.promise);
+	const refresh = paginator.refreshNewest({ beforeApply, signal: controller.signal });
+	expect(api).toHaveBeenLastCalledWith('notes/search-by-tag', {
+		tag: 'test',
+		limit: 15,
+		allowPartial: true,
+	}, undefined, controller.signal);
+
+	controller.abort();
+	pending.reject(new Error('aborted'));
+	await expect(refresh).resolves.toBe('cancelled');
+	expect(beforeApply).not.toHaveBeenCalled();
+	expect(ids(paginator)).toEqual(['0002', '0001']);
+	expect(paginator.queuedAheadItemsCount.value).toBe(1);
+	expect(paginator.hasNewerHistory.value).toBe(true);
+	expect(paginator.fetching.value).toBe(false);
+
+	api.mockResolvedValueOnce(notes('0000'));
+	await paginator.fetchOlder();
+	expect(ids(paginator)).toEqual(['0002', '0001', '0000']);
+});
+
+test('refreshNewest cancels when signal aborts while awaiting beforeApply without changing state or generation', async () => {
+	const paginator = await setupSeparatedPaginator();
+	enqueueNote(paginator, '0006');
+	const controller = new AbortController();
+	const pending = Promise.withResolvers<MisskeyEntity[]>();
+	const beforeApply = Promise.withResolvers<boolean>();
+	const called = Promise.withResolvers<void>();
+	api.mockReturnValueOnce(pending.promise);
+	const refresh = paginator.refreshNewest({
+		signal: controller.signal,
+		beforeApply: () => {
+			called.resolve();
+			return beforeApply.promise;
+		},
+	});
+	pending.resolve(notes('0010', '0009'));
+	await called.promise;
+	controller.abort();
+	beforeApply.resolve(true);
+
+	await expect(refresh).resolves.toBe('cancelled');
+	expect(ids(paginator)).toEqual(['0002', '0001']);
+	expect(paginator.queuedAheadItemsCount.value).toBe(1);
+	expect(paginator.hasNewerHistory.value).toBe(true);
+
+	api.mockResolvedValueOnce(notes('0000'));
+	await paginator.fetchOlder();
+	expect(ids(paginator)).toEqual(['0002', '0001', '0000']);
+});
+
+test('refreshNewest fetches the newest page with init conditions and replaces the old range after beforeApply', async () => {
+	const paginator = await setupSeparatedPaginator();
+	const pending = Promise.withResolvers<MisskeyEntity[]>();
+	const { refresh, beforeApply, beforeApplyCalled } = startRefresh(paginator, pending.promise);
+	expect(api).toHaveBeenLastCalledWith('notes/search-by-tag', {
+		tag: 'test',
+		limit: 15,
+		allowPartial: true,
+	}, undefined, undefined);
+	// 取得中は既存表示とキューを変更しない
+	expect(ids(paginator)).toEqual(['0002', '0001']);
+	expect(paginator.fetching.value).toBe(false);
+	expect(paginator.fetchingOlder.value).toBe(false);
+	expect(paginator.fetchingNewer.value).toBe(false);
+	expect(paginator.fetchingNewerHistory.value).toBe(false);
+
+	pending.resolve(notes('0010', '0009', '0008'));
+	await beforeApplyCalled;
+	// beforeApply 待機中も既存表示は古いまま
+	expect(ids(paginator)).toEqual(['0002', '0001']);
+	expect(paginator.hasNewerHistory.value).toBe(true);
+
+	beforeApply.resolve(true);
+	await expect(refresh).resolves.toBe('ok');
+	expect(ids(paginator)).toEqual(['0010', '0009', '0008']);
+	expect(paginator.queuedAheadItemsCount.value).toBe(0);
+	expect(paginator.hasNewerHistory.value).toBe(false);
+	expect(paginator.canFetchOlder.value).toBe(true);
+	expect(paginator.fetchingOlder.value).toBe(false);
+	expect(paginator.fetchingNewer.value).toBe(false);
+	expect(paginator.fetchingNewerHistory.value).toBe(false);
+});
+
+test('refreshNewest prepends only live notes newer than the API page and ignores older queue items', async () => {
+	const paginator = await setupSeparatedPaginator();
+	enqueueNote(paginator, '0006');
+	const pending = Promise.withResolvers<MisskeyEntity[]>();
+	const { refresh, beforeApply, beforeApplyCalled } = startRefresh(paginator, pending.promise);
+
+	enqueueNote(paginator, '0011');
+	pending.resolve(notes('0010', '0009', '0008'));
+	await beforeApplyCalled;
+	prependNote(paginator, '0012');
+	api.mockResolvedValueOnce(notes('0013'));
+	await paginator.fetchNewer();
+	expect(ids(paginator)).toEqual(['0002', '0001']);
+	expect(paginator.queuedAheadItemsCount.value).toBe(4);
+
+	beforeApply.resolve(true);
+	await expect(refresh).resolves.toBe('ok');
+	expect(ids(paginator)).toEqual(['0013', '0012', '0011', '0010', '0009', '0008']);
+	expect(paginator.queuedAheadItemsCount.value).toBe(0);
+	expect(paginator.hasNewerHistory.value).toBe(false);
+});
+
+test('refreshNewest trims many live arrivals to MAX_ITEMS and can fetch the rest with fetchOlder', async () => {
+	const paginator = await setupSeparatedPaginator();
+	const pending = Promise.withResolvers<MisskeyEntity[]>();
+	const { refresh, beforeApply, beforeApplyCalled } = startRefresh(paginator, pending.promise);
+	pending.resolve(notes('0100', '0099'));
+	await beforeApplyCalled;
+	for (let i = 101; i <= 135; i++) enqueueNote(paginator, String(i).padStart(4, '0'));
+
+	beforeApply.resolve(true);
+	await expect(refresh).resolves.toBe('ok');
+	expect(ids(paginator)).toHaveLength(30);
+	expect(ids(paginator)[0]).toBe('0135');
+	expect(ids(paginator).at(-1)).toBe('0106');
+	expect(paginator.canFetchOlder.value).toBe(true);
+
+	api.mockResolvedValueOnce(notes('0105', '0104'));
+	await paginator.fetchOlder();
+	expect(api).toHaveBeenLastCalledWith('notes/search-by-tag', expect.objectContaining({ untilId: '0106' }));
+	expect(ids(paginator).slice(-2)).toEqual(['0105', '0104']);
+});
+
+test('refreshNewest uses live arrivals during the wait on an empty page, excludes the old queue and can fetch older', async () => {
+	const paginator = await setupSeparatedPaginator();
+	enqueueNote(paginator, '0006');
+	const pending = Promise.withResolvers<MisskeyEntity[]>();
+	const { refresh, beforeApply, beforeApplyCalled } = startRefresh(paginator, pending.promise);
+	pending.resolve([]);
+	await beforeApplyCalled;
+	prependNote(paginator, '0020');
+	enqueueNote(paginator, '0019');
+
+	beforeApply.resolve(true);
+	await expect(refresh).resolves.toBe('ok');
+	expect(ids(paginator)).toEqual(['0020', '0019']);
+	expect(paginator.queuedAheadItemsCount.value).toBe(0);
+	expect(paginator.hasNewerHistory.value).toBe(false);
+	expect(paginator.canFetchOlder.value).toBe(true);
+
+	api.mockResolvedValueOnce(notes('0018'));
+	await paginator.fetchOlder();
+	expect(api).toHaveBeenLastCalledWith('notes/search-by-tag', expect.objectContaining({ untilId: '0019' }));
+	expect(ids(paginator)).toEqual(['0020', '0019', '0018']);
+});
+
+test('refreshNewest fails on API error and keeps the current display and queue', async () => {
+	const paginator = await setupSeparatedPaginator();
+	enqueueNote(paginator, '0006');
+	const pending = Promise.withResolvers<MisskeyEntity[]>();
+	api.mockReturnValueOnce(pending.promise);
+	const beforeApply = vi.fn(async () => true);
+	const refresh = paginator.refreshNewest({ beforeApply });
+	enqueueNote(paginator, '0007');
+	pending.reject(rateLimitError);
+
+	await expect(refresh).resolves.toBe('failed');
+	expect(beforeApply).not.toHaveBeenCalled();
+	expect(ids(paginator)).toEqual(['0002', '0001']);
+	expect(paginator.queuedAheadItemsCount.value).toBe(2);
+	expect(paginator.hasNewerHistory.value).toBe(true);
+	expect(paginator.fetching.value).toBe(false);
+});
+
+test('refreshNewest cancels without touching state when beforeApply returns false', async () => {
+	const paginator = await setupSeparatedPaginator();
+	enqueueNote(paginator, '0006');
+	const pending = Promise.withResolvers<MisskeyEntity[]>();
+	const { refresh, beforeApply, beforeApplyCalled } = startRefresh(paginator, pending.promise);
+	pending.resolve(notes('0010', '0009'));
+	await beforeApplyCalled;
+	enqueueNote(paginator, '0007');
+	beforeApply.resolve(false);
+
+	await expect(refresh).resolves.toBe('cancelled');
+	expect(ids(paginator)).toEqual(['0002', '0001']);
+	expect(paginator.queuedAheadItemsCount.value).toBe(2);
+	expect(paginator.hasNewerHistory.value).toBe(true);
+	expect(paginator.fetchingNewerHistory.value).toBe(false);
+});
+
+test.each(['duringFetch', 'duringBeforeApply'] as const)('refreshNewest cancels when generation changes %s', async (timing) => {
+	const paginator = await setupSeparatedPaginator();
+	const pending = Promise.withResolvers<MisskeyEntity[]>();
+	const { refresh, beforeApply, beforeApplySpy, beforeApplyCalled } = startRefresh(paginator, pending.promise);
+
+	if (timing === 'duringFetch') {
+		api.mockResolvedValueOnce(notes('0020', '0019'));
+		await paginator.reload();
+		pending.resolve(notes('0010', '0009'));
+		await expect(refresh).resolves.toBe('cancelled');
+		expect(beforeApplySpy).not.toHaveBeenCalled();
+	} else {
+		pending.resolve(notes('0010', '0009'));
+		await beforeApplyCalled;
+		api.mockResolvedValueOnce(notes('0020', '0019'));
+		await paginator.reload();
+		beforeApply.resolve(true);
+		await expect(refresh).resolves.toBe('cancelled');
+	}
+
+	expect(ids(paginator)).toEqual(['0020', '0019']);
+	expect(paginator.queuedAheadItemsCount.value).toBe(0);
+	expect(paginator.hasNewerHistory.value).toBe(false);
+});
+
+test('refreshNewest cancels an older concurrent refresh when called repeatedly', async () => {
+	const paginator = await setupSeparatedPaginator();
+	const firstApi = Promise.withResolvers<MisskeyEntity[]>();
+	const first = startRefresh(paginator, firstApi.promise);
+	firstApi.resolve(notes('0010', '0009'));
+	await first.beforeApplyCalled;
+
+	const secondApi = Promise.withResolvers<MisskeyEntity[]>();
+	const second = startRefresh(paginator, secondApi.promise);
+	secondApi.resolve(notes('0020', '0019'));
+	await second.beforeApplyCalled;
+	second.beforeApply.resolve(true);
+	await expect(second.refresh).resolves.toBe('ok');
+	expect(ids(paginator)).toEqual(['0020', '0019']);
+
+	first.beforeApply.resolve(true);
+	await expect(first.refresh).resolves.toBe('cancelled');
+	expect(ids(paginator)).toEqual(['0020', '0019']);
+});
+
+test('refreshNewest ignores in-flight older, newer and history responses after applying', async () => {
+	const paginator = await setupSeparatedPaginator(2);
+	const olderPending = Promise.withResolvers<MisskeyEntity[]>();
+	const newerPending = Promise.withResolvers<MisskeyEntity[]>();
+	const historyPending = Promise.withResolvers<MisskeyEntity[]>();
+	api.mockReturnValueOnce(olderPending.promise)
+		.mockReturnValueOnce(newerPending.promise)
+		.mockReturnValueOnce(historyPending.promise);
+	const olderFetch = paginator.fetchOlder();
+	const newerFetch = paginator.fetchNewer({ toQueue: true });
+	const historyFetch = paginator.fetchNewerHistory();
+
+	api.mockResolvedValueOnce(notes('0020', '0019'));
+	await expect(paginator.refreshNewest({ beforeApply: async () => true })).resolves.toBe('ok');
+	expect(ids(paginator)).toEqual(['0020', '0019']);
+
+	olderPending.resolve(notes('0000'));
+	newerPending.resolve(notes('0021'));
+	historyPending.resolve(notes('0004', '0005'));
+	await olderFetch;
+	await newerFetch;
+	await expect(historyFetch).resolves.toBe('stale');
+	expect(ids(paginator)).toEqual(['0020', '0019']);
+	expect(paginator.queuedAheadItemsCount.value).toBe(0);
+	expect(paginator.fetchingOlder.value).toBe(false);
+	expect(paginator.fetchingNewer.value).toBe(false);
+	expect(paginator.fetchingNewerHistory.value).toBe(false);
+});
+
 test.each(['resolve', 'reject'] as const)('ignores a stale init when the previous request completes with %s', async (settle) => {
 	const paginator = new Paginator('notes/search-by-tag', { params: { tag: 'test' } });
 	const previousPage = Promise.withResolvers<MisskeyEntity[]>();

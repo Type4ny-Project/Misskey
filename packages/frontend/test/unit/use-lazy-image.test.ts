@@ -4,9 +4,9 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { effectScope, nextTick, ref } from 'vue';
+import { createApp, defineComponent, effectScope, h, nextTick, ref } from 'vue';
 import type { Ref } from 'vue';
-import { LAZY_IMAGE_DELAY_MS, useDecodedImage, useLazyImage } from '@/composables/use-lazy-image.js';
+import { LAZY_IMAGE_DELAY_MS, provideTimelineImagePreload, useDecodedImage, useLazyImage } from '@/composables/use-lazy-image.js';
 
 type ObserverCallback = (entries: IntersectionObserverEntry[], observer: IntersectionObserver) => void;
 
@@ -237,6 +237,106 @@ describe('useLazyImage', () => {
 		vi.advanceTimersByTime(LAZY_IMAGE_DELAY_MS);
 		expect(visible.value).toBe(true);
 		scope.stop();
+	});
+
+	function mountPreloadHarness(targetEl: Element, preloadable: () => boolean = () => true) {
+		const root = document.createElement('div');
+		document.body.appendChild(root);
+		const target = ref<Element | null>(targetEl);
+		let visible!: Readonly<Ref<boolean>>;
+		let setIds!: (ids: ReadonlySet<string>) => void;
+		const Child = defineComponent({
+			setup() {
+				visible = useLazyImage(target, true, preloadable);
+				return () => h('div');
+			},
+		});
+		const app = createApp(defineComponent({
+			setup() {
+				const ids = provideTimelineImagePreload();
+				setIds = (next) => { ids.value = next; };
+				return () => h(Child);
+			},
+		}));
+		app.mount(root);
+		return {
+			visible: () => visible.value,
+			setIds,
+			unmount: () => {
+				app.unmount();
+				root.remove();
+			},
+		};
+	}
+
+	function createPreloadTarget(rowId: string, rendered = true) {
+		const row = document.createElement('div');
+		row.dataset.virtualId = rowId;
+		const el = document.createElement('div');
+		el.getClientRects = () => (rendered ? [{}] : []) as unknown as DOMRectList;
+		row.appendChild(el);
+		document.body.appendChild(row);
+		return { row, el };
+	}
+
+	test('preloads only matching timeline rows and keeps loaded state', async () => {
+		const { row, el } = createPreloadTarget('n1');
+		const harness = mountPreloadHarness(el);
+		try {
+			await nextTick();
+			const observer = FakeIntersectionObserver.instances[0]!;
+			expect(harness.visible()).toBe(false);
+			expect(observer.targets.has(el)).toBe(true);
+
+			harness.setIds(new Set(['other']));
+			await nextTick();
+			expect(harness.visible()).toBe(false);
+
+			harness.setIds(new Set(['n1']));
+			await nextTick();
+			expect(harness.visible()).toBe(true);
+			expect(observer.targets.has(el)).toBe(false);
+
+			harness.setIds(new Set());
+			await nextTick();
+			expect(harness.visible()).toBe(true);
+		} finally {
+			harness.unmount();
+			row.remove();
+		}
+	});
+
+	test('preloads when preloadable changes from false to true', async () => {
+		const { row, el } = createPreloadTarget('n1');
+		const preloadable = ref(false);
+		const harness = mountPreloadHarness(el, () => preloadable.value);
+		try {
+			await nextTick();
+			harness.setIds(new Set(['n1']));
+			await nextTick();
+			expect(harness.visible()).toBe(false);
+
+			preloadable.value = true;
+			await nextTick();
+			expect(harness.visible()).toBe(true);
+		} finally {
+			harness.unmount();
+			row.remove();
+		}
+	});
+
+	test('does not preload hidden elements', async () => {
+		const { row, el } = createPreloadTarget('n1', false);
+		const harness = mountPreloadHarness(el);
+		try {
+			await nextTick();
+			harness.setIds(new Set(['n1']));
+			await nextTick();
+			expect(harness.visible()).toBe(false);
+		} finally {
+			harness.unmount();
+			row.remove();
+		}
 	});
 
 	test('returns immediately when disabled or when IntersectionObserver is unavailable', async () => {

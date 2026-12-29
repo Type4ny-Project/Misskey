@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createApp, defineComponent, h, KeepAlive, nextTick, ref } from 'vue';
 import type { App } from 'vue';
 import { DI } from '@/di.js';
-import { useVirtualList } from '@/composables/use-virtual-list.js';
+import { MIN_OVERSCAN_ITEMS, useVirtualList } from '@/composables/use-virtual-list.js';
 
 class MockResizeObserver {
 	public readonly observed = new Set<Element>();
@@ -50,7 +50,7 @@ function makeIds(count: number, prefix = 'n'): string[] {
 	return Array.from({ length: count }, (_, i) => `${prefix}${i}`);
 }
 
-function mountHarness(initialIds: string[], options: { estimatedItemHeight?: number; stickyTop?: number; } = {}) {
+function mountHarness(initialIds: string[], options: { estimatedItemHeight?: number; stickyTop?: number; isScrollCorrectionSuppressed?: () => boolean; } = {}) {
 	const items = ref(initialIds.map(id => ({ id })));
 	const listEl = ref<HTMLElement | null>(null);
 	const show = ref(true);
@@ -63,6 +63,7 @@ function mountHarness(initialIds: string[], options: { estimatedItemHeight?: num
 				listEl,
 				enabled: true,
 				estimatedItemHeight: options.estimatedItemHeight ?? defaultRowHeight,
+				isScrollCorrectionSuppressed: options.isScrollCorrectionSuppressed,
 			});
 			return () => h('div', {
 				ref: (el: unknown) => {
@@ -262,6 +263,35 @@ describe('useVirtualList', () => {
 		for (const el of observer.observed) expect(removedIds.has((el as HTMLElement).dataset.virtualId!)).toBe(false);
 	});
 
+	test('suppresses automatic scroll correction while suppressed and restores it after release', async () => {
+		let suppressed = false;
+		const harness = mountHarness(makeIds(40), { stickyTop: 51, isScrollCorrectionSuppressed: () => suppressed });
+		await settle();
+		scrollTo(960);
+		await settle();
+		flushRaf();
+
+		const scrollBy = vi.mocked(window.scrollBy);
+		scrollBy.mockClear();
+
+		suppressed = true;
+		rowHeights.set('n9', 240);
+		resizeObservers[0].resize(harness.listEl.value!.querySelector('[data-virtual-id="n9"]')!);
+		await settle();
+
+		expect(scrollBy).not.toHaveBeenCalled();
+		expect(scrollY).toBe(960);
+
+		// 抑止中に現在位置からアンカーを取り直しているため、解除後もその位置を基準に補正する
+		suppressed = false;
+		rowHeights.set('n8', 200);
+		resizeObservers[0].resize(harness.listEl.value!.querySelector('[data-virtual-id="n8"]')!);
+		await settle();
+
+		expect(scrollBy).toHaveBeenCalledWith({ top: 100, behavior: 'instant' });
+		expect(scrollY).toBe(1060);
+	});
+
 	test('removing the anchored item clears the anchor without throwing', async () => {
 		const harness = await mountReady(makeIds(30));
 		scrollTo(1000);
@@ -272,5 +302,49 @@ describe('useVirtualList', () => {
 		flushRaf();
 
 		expect(harness.virtualList.rows.value.length).toBeGreaterThan(0);
+	});
+
+	test('renders at least five visible rows before and after tall rows', async () => {
+		const ids = makeIds(40);
+		for (const id of ids) rowHeights.set(id, 500);
+		const harness = mountHarness(ids, { estimatedItemHeight: 500 });
+		await settle();
+		flushRaf();
+		scrollTo(2500);
+		await settle();
+
+		const rows = harness.virtualList.rows.value;
+		expect(rows[0].index).toBe(0);
+		expect(rows[rows.length - 1].index).toBe(11);
+		expect(rows.length).toBe(12);
+		expect(harness.virtualList.visibleRange.value).toEqual({ start: 5, end: 7 });
+	});
+
+	test('keeps wider px overscan without adding five items on top of it', async () => {
+		const harness = await mountReady(makeIds(40));
+		scrollTo(1000);
+		await settle();
+
+		const rows = harness.virtualList.rows.value;
+		expect(rows[0].index).toBe(2);
+		expect(rows[rows.length - 1].index).toBe(25);
+	});
+
+	test('clamps overscan at the top, bottom and empty list', async () => {
+		const harness = await mountReady(makeIds(40));
+		scrollTo(0);
+		await settle();
+		expect(harness.virtualList.rows.value[0].index).toBe(0);
+
+		scrollTo(100000);
+		await settle();
+		const rows = harness.virtualList.rows.value;
+		expect(rows[rows.length - 1].index).toBe(39);
+		expect(rows.length).toBe(MIN_OVERSCAN_ITEMS + 1);
+
+		const empty = await mountReady([]);
+		scrollTo(0);
+		await settle();
+		expect(empty.virtualList.rows.value).toEqual([]);
 	});
 });

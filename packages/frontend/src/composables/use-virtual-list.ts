@@ -12,6 +12,7 @@ import { computeOffsets, computeRange, findFirstItemEndingAfter } from '@/utilit
 const DEFAULT_ESTIMATED_ITEM_HEIGHT = 200;
 const INITIAL_RENDER_COUNT = 10;
 const MIN_OVERSCAN = 800;
+export const MIN_OVERSCAN_ITEMS = 5;
 
 export type VirtualListRow<T> = {
 	item: T;
@@ -37,8 +38,13 @@ export function useVirtualList<T extends { id: string }>(options: {
 	 * リスト先頭が見えているときに先頭へアイテムが追加されたら、追加されたアイテムをフェードインさせ、既存のアイテムを滑らかに下げる
 	 */
 	animatePrepend?: boolean;
+	/**
+	 * 明示的な先頭へのスムーズスクロール中など、自動のスクロール位置補正を抑止する
+	 */
+	isScrollCorrectionSuppressed?: () => boolean;
 }): {
 	rows: ComputedRef<VirtualListRow<T>[]>;
+	visibleRange: Readonly<Ref<{ start: number; end: number; }>>;
 	paddingTop: ComputedRef<number>;
 	paddingBottom: ComputedRef<number>;
 	forgetAnchor: () => void;
@@ -57,6 +63,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 	if (!enabled) {
 		return {
 			rows: computed(() => items.value.map((item, index) => ({ item, index }))),
+			visibleRange: shallowRef({ start: 0, end: 0 }),
 			paddingTop: computed(() => 0),
 			paddingBottom: computed(() => 0),
 			forgetAnchor: () => {},
@@ -69,6 +76,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 	const heightsVersion = ref(0);
 	const start = ref(0);
 	const end = ref(INITIAL_RENDER_COUNT);
+	const visibleRange = shallowRef({ start: 0, end: 0 });
 
 	// KeepAlive で非アクティブになっている間は行を描画せず、高さの合計だけを維持する
 	const deactivated = ref(false);
@@ -164,6 +172,11 @@ export function useVirtualList<T extends { id: string }>(options: {
 	function restoreAnchor() {
 		const el = listEl.value;
 		if (anchor == null || el == null) return;
+		if (options.isScrollCorrectionSuppressed?.()) {
+			// 抑止中はスクロール位置を動かさず、現在見えている位置を新しい基準にする
+			captureAnchor(getViewport(el).top);
+			return;
+		}
 		const index = ids.value.indexOf(anchor.id);
 		if (index === -1) {
 			anchor = null;
@@ -185,10 +198,17 @@ export function useVirtualList<T extends { id: string }>(options: {
 		if (el == null || deactivated.value || !isVisible()) return;
 
 		const viewport = getViewport(el);
+		const viewportBottom = viewport.top + viewport.height;
 		const overscan = Math.max(viewport.height, MIN_OVERSCAN);
-		const range = computeRange(offsets.value, viewport.top - overscan, viewport.top + viewport.height + overscan);
-		if (range.start !== start.value) start.value = range.start;
-		if (range.end !== end.value) end.value = range.end;
+		const pxRange = computeRange(offsets.value, viewport.top - overscan, viewportBottom + overscan);
+		const nextVisibleRange = computeRange(offsets.value, viewport.top, viewportBottom);
+		if (nextVisibleRange.start !== visibleRange.value.start || nextVisibleRange.end !== visibleRange.value.end) {
+			visibleRange.value = nextVisibleRange;
+		}
+		const rangeStart = Math.max(0, Math.min(pxRange.start, nextVisibleRange.start - MIN_OVERSCAN_ITEMS));
+		const rangeEnd = Math.min(ids.value.length, Math.max(pxRange.end, nextVisibleRange.end + MIN_OVERSCAN_ITEMS));
+		if (rangeStart !== start.value) start.value = rangeStart;
+		if (rangeEnd !== end.value) end.value = rangeEnd;
 
 		if (capture) captureAnchor(viewport.top);
 	}
@@ -488,6 +508,7 @@ export function useVirtualList<T extends { id: string }>(options: {
 
 	return {
 		rows,
+		visibleRange,
 		paddingTop,
 		paddingBottom,
 		forgetAnchor,

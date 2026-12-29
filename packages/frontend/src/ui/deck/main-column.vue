@@ -37,6 +37,7 @@ import { provideMetadataReceiver, provideReactiveMetadata } from '@/page.js';
 import { mainRouter } from '@/router.js';
 import { prefer } from '@/preferences.js';
 import { DI } from '@/di.js';
+import { globalEvents } from '@/events.js';
 
 defineProps<{
 	column: Column;
@@ -85,6 +86,7 @@ function onHeaderClick() {
 			top: 0,
 			behavior: 'smooth',
 		});
+		globalEvents.emit('scrollToTop', scrollEl);
 	}
 }
 </script>

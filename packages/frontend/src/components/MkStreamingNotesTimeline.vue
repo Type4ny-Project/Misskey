@@ -4,7 +4,10 @@ SPDX-License-Identifier: AGPL-3.0-only
 -->
 
 <template>
-<component :is="prefer.s.enablePullToRefresh ? MkPullToRefresh : 'div'" :refresher="() => reloadTimeline()">
+<component
+	:is="prefer.s.enablePullToRefresh ? MkPullToRefresh : 'div'"
+	v-bind="prefer.s.enablePullToRefresh ? { refresher: () => reloadTimeline(), syncScrollLock: true } : {}"
+>
 	<MkLoading v-if="paginator.fetching.value"/>
 
 	<MkError v-else-if="paginator.error.value" @retry="reloadTimeline()"/>
@@ -15,8 +18,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 	<div v-else ref="rootEl">
 		<div v-if="paginator.hasNewerHistory.value" :class="$style.history">
-			<button class="_button" :class="$style.more" :disabled="paginator.fetchingNewerHistory.value" @click="restoreNewerHistory()">
-				<MkLoading v-if="paginator.fetchingNewerHistory.value" :em="true"/>
+			<button class="_button" :class="$style.more" :disabled="historyLoading" @click="restoreNewerHistory()">
+				<MkLoading v-if="historyLoading" :em="true"/>
 				<template v-else>{{ newerHistoryFailed ? i18n.ts.retry : i18n.ts.loadMore }}</template>
 			</button>
 			<button v-if="newerHistoryFailed" class="_button" :class="$style.more" @click="reloadToNewest()">{{ i18n.ts.reload }}</button>
@@ -89,7 +92,10 @@ import { DI } from '@/di.js';
 import { useGlobalEvent } from '@/events.js';
 import { isSeparatorNeeded, getSeparatorInfo } from '@/utility/timeline-date-separate.js';
 import { Paginator } from '@/utility/paginator.js';
-import { useVirtualList } from '@/composables/use-virtual-list.js';
+import { MIN_OVERSCAN_ITEMS, useVirtualList } from '@/composables/use-virtual-list.js';
+import { provideTimelineImagePreload } from '@/composables/use-lazy-image.js';
+import { useScrollTopSuppression } from '@/composables/use-scroll-top-suppression.js';
+import type { ScrollTopOperation } from '@/composables/use-scroll-top-suppression.js';
 import { NoteStateStore } from '@/utility/note-state-store.js';
 import { getNewerTrimCount, getOlderTrimCount, shouldPrefetchNewerHistory } from '@/utility/timeline-window.js';
 import { createTimelineThumbnailCache } from '@/utility/timeline-thumbnail-cache.js';
@@ -246,13 +252,21 @@ if (useVirtualScroll) {
 	watch(visibility, state => {
 		if (state === 'hidden') thumbnailCache.clear();
 	});
-	onDeactivated(thumbnailCache.clear);
-	onUnmounted(thumbnailCache.clear);
+	onDeactivated(() => {
+		thumbnailCache.clear();
+		clearDeferredSound();
+	});
+	onUnmounted(() => {
+		thumbnailCache.clear();
+		clearDeferredSound();
+	});
 }
 
 // アニメーション有効かつ virtual scroll 無効のときは TransitionGroup のインスタンスになるため、要素のときだけ使う
 const listElRef = useTemplateRef<unknown>('listEl');
 const listEl = computed<HTMLElement | null>(() => listElRef.value instanceof HTMLElement ? listElRef.value : null);
+
+const scrollTopSuppression = useScrollTopSuppression();
 
 const virtualList = useVirtualList({
 	items: paginator.items,
@@ -261,19 +275,26 @@ const virtualList = useVirtualList({
 	// MkNote の contain-intrinsic-size と合わせる
 	estimatedItemHeight: 150,
 	animatePrepend: prefer.s.animation,
+	isScrollCorrectionSuppressed: scrollTopSuppression.isSuppressing,
 });
 
+let lastIsTop = true;
+
 function isTop() {
-	if (scrollContainer == null) return true;
-	if (rootEl.value == null) return true;
+	if (scrollContainer == null) return lastIsTop;
+	const el = rootEl.value;
+	if (el == null || !el.isConnected || !scrollContainer.isConnected) return lastIsTop;
 	const scrollTop = scrollContainer.scrollTop;
-	const tlTop = rootEl.value.offsetTop - scrollContainer.offsetTop;
-	return scrollTop <= tlTop;
+	const tlTop = el.offsetTop - scrollContainer.offsetTop;
+	lastIsTop = scrollTop <= tlTop;
+	return lastIsTop;
 }
 
 let scrollContainer: HTMLElement | null = null;
 
 function onScrollContainerScroll() {
+	const el = rootEl.value;
+	if (scrollContainer == null || el == null || !el.isConnected || !scrollContainer.isConnected) return;
 	if (isTop()) paginator.releaseQueue();
 }
 
@@ -293,6 +314,7 @@ onUnmounted(() => {
 });
 
 const newerHistoryFailed = ref(false);
+const historyLoading = computed(() => paginator.fetchingNewerHistory.value || scrollTopSuppression.isActive());
 
 function isListVisible(): boolean {
 	const el = listEl.value;
@@ -300,6 +322,8 @@ function isListVisible(): boolean {
 }
 
 function maintainWindow() {
+	if (scrollTopSuppression.isActive()) return;
+
 	const rows = virtualList.rows.value;
 	if (rows.length === 0) return;
 
@@ -325,10 +349,12 @@ function maintainWindow() {
 }
 
 async function restoreNewerHistory() {
+	if (scrollTopSuppression.isActive()) return;
 	if (paginator.fetchingNewerHistory.value || !isListVisible()) return;
 	const result = await paginator.fetchNewerHistory({
 		// 先頭ちょうどでも追加前の先頭アイテムが動かないよう、items 変更直前にアンカーを保持する
 		beforeApply: () => {
+			if (scrollTopSuppression.isActive()) return false;
 			if (!isListVisible()) return false;
 			virtualList.keepAnchorForPrepend();
 			return true;
@@ -338,15 +364,53 @@ async function restoreNewerHistory() {
 		newerHistoryFailed.value = false;
 	} else if (result === 'failed' && isListVisible() && paginator.hasNewerHistory.value) {
 		newerHistoryFailed.value = true;
-	} else if (result === 'stale') {
-		// 再読込やトリムで古くなったフェッチの完了後に、新しい状態で再開する
+	} else if (result === 'stale' || result === 'cancelled') {
+		// 再読込やトリム、先頭移動で古くなったフェッチの完了後に、新しい状態で再開する
 		maintainWindow();
 	}
 }
 
+async function scrollToTop(container: HTMLElement) {
+	const existing = scrollTopSuppression.current();
+	if (existing?.isActive() && existing.container === container) {
+		// 同じ先頭移動の連打・再選択は進行中の移動とリクエストを再利用する
+		existing.restart();
+		return;
+	}
+	clearDeferredSound();
+
+	const operation = scrollTopSuppression.begin(container, () => {
+		if (!scrollTopSuppression.isActive() && isListVisible()) maintainWindow();
+	});
+	const refresh = paginator.hasNewerHistory.value
+		? paginator.refreshNewest({
+			signal: operation.signal,
+			beforeApply: async () => {
+				const reached = await operation.arrival;
+				if (!reached || !operation.isActive() || !operation.isAtTop()) return false;
+				if (!isListVisible()) return false;
+				virtualList.forgetAnchor();
+				adInsertionCounter = 0;
+				newerHistoryFailed.value = false;
+				return true;
+			},
+		})
+		: Promise.resolve(null);
+	const [result] = await Promise.all([refresh, operation.arrival]);
+	if (!operation.isActive()) return;
+	operation.cancel();
+	if (result === 'ok') {
+		newerHistoryFailed.value = false;
+	} else if (result === 'failed') {
+		newerHistoryFailed.value = paginator.hasNewerHistory.value;
+	}
+	if (isListVisible()) maintainWindow();
+}
+
 if (useVirtualScroll) {
 	useGlobalEvent('scrollToTop', (container) => {
-		if (container === scrollContainer && paginator.hasNewerHistory.value && isListVisible()) reloadToNewest();
+		if (container !== scrollContainer || !isListVisible() || paginator.fetching.value) return;
+		void scrollToTop(container);
 	});
 
 	watch(
@@ -354,6 +418,26 @@ if (useVirtualScroll) {
 		maintainWindow,
 		{ flush: 'post' },
 	);
+
+	const preloadIds = provideTimelineImagePreload();
+	const emptyPreloadIds = preloadIds.value;
+	// 高速で通過する行は従来の遅延読み込みに任せ、表示範囲が落ち着いたら前後のサムネイルも読み込む。
+	watch([virtualList.visibleRange, virtualList.rows, visibility], ([range, rows, state], _old, onCleanup) => {
+		if (state === 'hidden' || rows.length === 0 || range.end <= range.start) return;
+		const timer = window.setTimeout(() => {
+			const start = range.start - MIN_OVERSCAN_ITEMS;
+			const end = range.end + MIN_OVERSCAN_ITEMS;
+			const ids = new Set<string>();
+			for (const row of rows) {
+				if (row.index >= start && row.index < end) ids.add(row.item.id);
+			}
+			preloadIds.value = ids;
+		}, 300);
+		onCleanup(() => {
+			window.clearTimeout(timer);
+			if (preloadIds.value.size > 0) preloadIds.value = emptyPreloadIds;
+		});
+	}, { immediate: true, flush: 'post' });
 }
 
 let isPausingUpdate = false;
@@ -361,9 +445,12 @@ let isPausingUpdate = false;
 watch(visibility, () => {
 	if (visibility.value === 'hidden') {
 		isPausingUpdate = true;
+		scrollTopSuppression.cancel();
+		clearDeferredSound();
 	} else { // 'visible'
 		isPausingUpdate = false;
-		if (isTop() && !paginator.hasNewerHistory.value && rootEl.value != null) releaseQueue();
+		const el = rootEl.value;
+		if (isTop() && !paginator.hasNewerHistory.value && el != null && el.isConnected) releaseQueue();
 		if (useVirtualScroll) maintainWindow();
 	}
 });
@@ -404,13 +491,61 @@ useGlobalEvent('noteUpdated', (note) => {
 });
 
 function releaseQueue() {
-	// 履歴の途中から新着ボタンで先頭へ戻るときは、間のノートを飛ばして繋がないよう最新から読み直す。
-	if (paginator.hasNewerHistory.value) return reloadToNewest();
+	// 履歴の途中から新着ボタンで先頭へ戻るときは、間のノートを飛ばして繋がないよう最新を取得する。
+	// 取得中も旧リストを残し、先頭へ移動し終わってから切り替える。
+	if (paginator.hasNewerHistory.value) {
+		if (rootEl.value == null || scrollContainer == null) return;
+		scrollElementToTop(rootEl.value);
+		void scrollToTop(scrollContainer);
+		return;
+	}
 
 	// 先頭へ戻るので、表示中のノートを維持するためのスクロール補正はしない
 	virtualList.forgetAnchor();
 	paginator.releaseQueue();
 	if (rootEl.value != null) scrollElementToTop(rootEl.value);
+}
+
+let deferredSound: (() => void) | null = null;
+let deferredSoundFrame: number | null = null;
+
+function clearDeferredSound() {
+	if (deferredSoundFrame != null) {
+		window.cancelAnimationFrame(deferredSoundFrame);
+		deferredSoundFrame = null;
+	}
+	deferredSound = null;
+}
+
+function playNoteSound(customSound: SoundStore | null, operationType: 'noteMy' | 'note') {
+	if (customSound) {
+		void sound.playMisskeySfxFile(customSound);
+	} else {
+		sound.playMisskeySfx(operationType);
+	}
+}
+
+function deferNoteSound(operation: ScrollTopOperation, operationType: 'noteMy' | 'note') {
+	if (deferredSound != null) return;
+	const customSound = props.customSound ?? null;
+	const play = () => playNoteSound(customSound, operationType);
+	deferredSound = play;
+	void operation.arrival.then((reached) => {
+		if (deferredSound !== play) return;
+		if (!reached) {
+			deferredSound = null;
+			return;
+		}
+		// 先頭が描画された次のフレームで既存の再生処理を呼ぶ
+		deferredSoundFrame = window.requestAnimationFrame(() => {
+			deferredSoundFrame = window.requestAnimationFrame(() => {
+				deferredSoundFrame = null;
+				if (deferredSound !== play) return;
+				deferredSound = null;
+				play();
+			});
+		});
+	});
 }
 
 function prepend(note: Misskey.entities.Note & MisskeyEntity) {
@@ -427,10 +562,12 @@ function prepend(note: Misskey.entities.Note & MisskeyEntity) {
 	}
 
 	if (props.sound) {
-		if (props.customSound) {
-			sound.playMisskeySfxFile(props.customSound);
+		const operationType: 'noteMy' | 'note' = $i && note.userId === $i.id ? 'noteMy' : 'note';
+		const operation = useVirtualScroll ? scrollTopSuppression.current() : null;
+		if (operation?.isSuppressing() && !sound.isAudioContextInitialized() && !sound.isMute()) {
+			deferNoteSound(operation, operationType);
 		} else {
-			sound.playMisskeySfx($i && (note.userId === $i.id) ? 'noteMy' : 'note');
+			playNoteSound(props.customSound ?? null, operationType);
 		}
 	}
 }
@@ -566,6 +703,9 @@ function reloadToNewest() {
 }
 
 function reloadTimeline() {
+	scrollTopSuppression.cancel();
+	clearDeferredSound();
+	lastIsTop = true;
 	adInsertionCounter = 0;
 	newerHistoryFailed.value = false;
 	return paginator.reload();

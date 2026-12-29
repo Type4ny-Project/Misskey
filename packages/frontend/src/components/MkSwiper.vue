@@ -6,18 +6,21 @@ SPDX-License-Identifier: AGPL-3.0-only
 <template>
 <div
 	ref="rootEl"
-	:class="[$style.transitionRoot, { [$style.enableAnimation]: shouldAnimate }]"
+	:class="[$style.transitionRoot, { [$style.enableAnimation]: shouldAnimate, [$style.enableSwipe]: swipeLayoutEnabled }]"
 	@touchstart.passive="touchStart"
 	@touchmove.passive="touchMove"
 	@touchend.passive="touchEnd"
 >
 	<Transition
+		:css="shouldAnimate"
 		:class="[$style.transitionChildren, { [$style.swiping]: isSwipingForClass }]"
 		:enterActiveClass="$style.swipeAnimation_enterActive"
 		:leaveActiveClass="$style.swipeAnimation_leaveActive"
 		:enterFromClass="transitionName === 'swipeAnimationLeft' ? $style.swipeAnimationLeft_enterFrom : $style.swipeAnimationRight_enterFrom"
 		:leaveToClass="transitionName === 'swipeAnimationLeft' ? $style.swipeAnimationLeft_leaveTo : $style.swipeAnimationRight_leaveTo"
 		:style="`--swipe: ${pullDistance}px;`"
+		@beforeLeave="beforeLeave"
+		@leaveCancelled="clearLeaveOffset"
 	>
 		<div :key="tabModel">
 			<slot></slot>
@@ -28,6 +31,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 <script lang="ts" setup>
 import { ref, useTemplateRef, computed, nextTick, watch } from 'vue';
 import type { Tab } from '@/components/global/MkPageHeader.tabs.vue';
+import { getScrollContainer } from '@@/js/scroll.js';
 import { isHorizontalSwipeSwiping as isSwiping } from '@/utility/touch.js';
 import { prefer } from '@/preferences.js';
 
@@ -35,15 +39,25 @@ const rootEl = useTemplateRef('rootEl');
 
 const tabModel = defineModel<string>('tab');
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
 	tabs: Tab[];
-}>();
+	animateTabChanges?: boolean;
+	swipable?: boolean;
+}>(), {
+	animateTabChanges: false,
+	swipable: true,
+});
 
 const emit = defineEmits<{
 	(ev: 'swiped', newKey: string, direction: 'left' | 'right'): void;
 }>();
 
-const shouldAnimate = computed(() => prefer.r.enableHorizontalSwipe.value || prefer.r.animation.value);
+// タブ切替のアニメーションだけを使う場合は、ブラウザのタッチ操作を制限しない。
+const swipeEnabled = computed(() => props.swipable && prefer.r.enableHorizontalSwipe.value);
+const swipeLayoutEnabled = computed(() => !props.animateTabChanges || swipeEnabled.value);
+const tabChangedBySwipe = ref(false);
+const shouldAnimate = computed(() => prefer.r.animation.value
+	|| (swipeEnabled.value && (!props.animateTabChanges || tabChangedBySwipe.value)));
 
 // ▼ しきい値 ▼ //
 
@@ -70,9 +84,10 @@ const pullDistance = ref(0);
 const isSwipingForClass = ref(false);
 let swipeAborted = false;
 let swipeDirectionLocked: 'horizontal' | 'vertical' | null = null;
+let pendingSwipeTabKey: string | null = null;
 
 function touchStart(event: TouchEvent) {
-	if (!prefer.r.enableHorizontalSwipe.value) return;
+	if (!swipeEnabled.value) return;
 
 	if (event.touches.length !== 1) return;
 
@@ -84,7 +99,7 @@ function touchStart(event: TouchEvent) {
 }
 
 function touchMove(event: TouchEvent) {
-	if (!prefer.r.enableHorizontalSwipe.value) return;
+	if (!swipeEnabled.value) return;
 
 	if (event.touches.length !== 1) return;
 
@@ -144,7 +159,7 @@ function touchEnd(event: TouchEvent) {
 		return;
 	}
 
-	if (!prefer.r.enableHorizontalSwipe.value) return;
+	if (!swipeEnabled.value) return;
 
 	if (event.touches.length !== 0) return;
 
@@ -158,14 +173,18 @@ function touchEnd(event: TouchEvent) {
 
 	if (Math.abs(distance) > SWIPE_DISTANCE_THRESHOLD) {
 		if (distance > 0) {
-			if (props.tabs[currentTabIndex.value - 1] && !props.tabs[currentTabIndex.value - 1].onClick) {
-				tabModel.value = props.tabs[currentTabIndex.value - 1].key;
-				emit('swiped', props.tabs[currentTabIndex.value - 1].key, 'right');
+			const prevTab = props.tabs[currentTabIndex.value - 1];
+			if (prevTab && !prevTab.onClick) {
+				pendingSwipeTabKey = prevTab.key;
+				tabModel.value = prevTab.key;
+				emit('swiped', prevTab.key, 'right');
 			}
 		} else {
-			if (props.tabs[currentTabIndex.value + 1] && !props.tabs[currentTabIndex.value + 1].onClick) {
-				tabModel.value = props.tabs[currentTabIndex.value + 1].key;
-				emit('swiped', props.tabs[currentTabIndex.value + 1].key, 'left');
+			const nextTab = props.tabs[currentTabIndex.value + 1];
+			if (nextTab && !nextTab.onClick) {
+				pendingSwipeTabKey = nextTab.key;
+				tabModel.value = nextTab.key;
+				emit('swiped', nextTab.key, 'left');
 			}
 		}
 	}
@@ -199,7 +218,35 @@ function hasSomethingToDoWithXSwipe(el: HTMLElement) {
 
 const transitionName = ref<'swipeAnimationLeft' | 'swipeAnimationRight' | undefined>(undefined);
 
+function beforeLeave(el: Element) {
+	if (!props.animateTabChanges || !(el instanceof HTMLElement) || !rootEl.value) return;
+
+	const container = getScrollContainer(rootEl.value);
+	const scrollTop = container ? container.scrollTop : window.scrollY;
+	if (scrollTop <= 0) return;
+
+	// 退出中のタブだけ元の高さに留め、新しいタブを先頭から表示する。
+	// 横移動の transform と併用できるよう、ここでは translate を使う。
+	if (shouldAnimate.value) el.style.translate = `0 ${-scrollTop}px`;
+	if (container) {
+		container.scrollTop = 0;
+	} else {
+		window.scrollTo(0, 0);
+	}
+}
+
+function clearLeaveOffset(el: Element) {
+	if (el instanceof HTMLElement) el.style.removeProperty('translate');
+}
+
 watch(tabModel, (newTab, oldTab) => {
+	tabChangedBySwipe.value = pendingSwipeTabKey === newTab;
+	pendingSwipeTabKey = null;
+	if (!shouldAnimate.value) {
+		transitionName.value = undefined;
+		return;
+	}
+
 	const newIndex = props.tabs.findIndex(tab => tab.key === newTab);
 	const oldIndex = props.tabs.findIndex(tab => tab.key === oldTab);
 
@@ -217,14 +264,20 @@ watch(tabModel, (newTab, oldTab) => {
 
 <style lang="scss" module>
 .transitionRoot {
-	touch-action: pan-y pinch-zoom;
 	display: grid;
 	grid-template-columns: 100%;
 	overflow: clip;
 }
 
+.enableSwipe {
+	touch-action: pan-y pinch-zoom;
+}
+
 .transitionChildren {
 	grid-area: 1 / 1 / 2 / 2;
+}
+
+.enableSwipe .transitionChildren {
 	transform: translateX(var(--swipe));
 }
 

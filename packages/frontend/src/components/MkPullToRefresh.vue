@@ -23,7 +23,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { onMounted, onUnmounted, ref, useTemplateRef } from 'vue';
+import { onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue';
 import { getScrollContainer } from '@@/js/scroll.js';
 import { i18n } from '@/i18n.js';
 import { isHorizontalSwipeSwiping } from '@/utility/touch.js';
@@ -48,8 +48,10 @@ let scrollEl: HTMLElement | null = null;
 
 const props = withDefaults(defineProps<{
 	refresher: () => Promise<void>;
+	syncScrollLock?: boolean;
 }>(), {
 	refresher: () => Promise.resolve(),
+	syncScrollLock: false,
 });
 
 const emit = defineEmits<{
@@ -77,6 +79,12 @@ function unlockDownScroll() {
 	if (scrollEl == null) return;
 	scrollEl.style.touchAction = 'auto';
 	scrollEl.style.overscrollBehavior = 'auto contain';
+}
+
+function syncScrollLock() {
+	if (scrollEl == null || rootEl.value == null || !rootEl.value.isConnected || !scrollEl.isConnected) return;
+	const touchAction = scrollEl.scrollTop === 0 ? 'pan-x pan-down pinch-zoom' : 'auto';
+	if (scrollEl.style.touchAction !== touchAction) toggleScrollLockOnTouchEnd();
 }
 
 function moveStartByMouse(event: MouseEvent) {
@@ -223,13 +231,21 @@ function refreshFinished() {
 onMounted(() => {
 	if (rootEl.value == null) return;
 	scrollEl = getScrollContainer(rootEl.value);
-	lockDownScroll();
+	if (props.syncScrollLock) {
+		syncScrollLock();
+		scrollEl?.addEventListener('scroll', syncScrollLock, { passive: true });
+	} else {
+		lockDownScroll();
+	}
 	rootEl.value.addEventListener('mousedown', moveStartByMouse, { passive: false }); // preventDefaultするため
 	rootEl.value.addEventListener('touchstart', moveStartByTouch, { passive: true });
 	rootEl.value.addEventListener('touchend', toggleScrollLockOnTouchEnd, { passive: true });
 });
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
+	if (props.syncScrollLock) {
+		scrollEl?.removeEventListener('scroll', syncScrollLock);
+	}
 	unlockDownScroll();
 	if (rootEl.value) rootEl.value.removeEventListener('mousedown', moveStartByMouse);
 	if (rootEl.value) rootEl.value.removeEventListener('touchstart', moveStartByTouch);

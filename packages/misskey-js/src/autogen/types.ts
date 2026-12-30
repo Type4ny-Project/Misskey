@@ -3052,6 +3052,15 @@ export type paths = {
          */
         post: operations['i___2fa___update-key'];
     };
+    '/i/annual-stats': {
+        /**
+         * i/annual-stats
+         * @description No description provided.
+         *
+         *     **Credential required**: *Yes* / **Permission**: *read:account*
+         */
+        post: operations['i___annual-stats'];
+    };
     '/i/apps': {
         /**
          * i/apps
@@ -30950,6 +30959,109 @@ export interface operations {
             };
             /** @description I'm Ai */
             418: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    'application/json': components['schemas']['Error'];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    'application/json': components['schemas']['Error'];
+                };
+            };
+        };
+    };
+    'i___annual-stats': {
+        requestBody: {
+            content: {
+                'application/json': {
+                    year?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description OK (with results) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    'application/json': {
+                        year: number;
+                        /** Format: date-time */
+                        sinceDate: string;
+                        /** Format: date-time */
+                        periodEndDate: string;
+                        notesCount: number;
+                        reactionsCount: number;
+                        receivedReactionsCount: number;
+                        postingDaysCount: number;
+                        longestStreakDays: number;
+                        monthlyNotesCounts: number[];
+                        topReactions: {
+                            reaction: string;
+                            count: number;
+                        }[];
+                        topReceivedReactions: {
+                            reaction: string;
+                            count: number;
+                        }[];
+                        topPostedChannel: {
+                            id: string;
+                            name: string;
+                            notesCount: number;
+                        } | null;
+                        mostReactedNote: {
+                            id: string;
+                            reactionsCount: number;
+                        } | null;
+                    };
+                };
+            };
+            /** @description Client error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    'application/json': components['schemas']['Error'];
+                };
+            };
+            /** @description Authentication error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    'application/json': components['schemas']['Error'];
+                };
+            };
+            /** @description Forbidden error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    'application/json': components['schemas']['Error'];
+                };
+            };
+            /** @description I'm Ai */
+            418: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    'application/json': components['schemas']['Error'];
+                };
+            };
+            /** @description Too many requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

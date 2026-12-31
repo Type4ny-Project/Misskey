@@ -34,6 +34,17 @@ import { shouldHideNoteByTime } from '@/misc/should-hide-note-by-time.js';
  */
 const hardWordMuteTargetNotificationTypes = new Set<MiNotification['type']>(['reply', 'mention', 'quote', 'note', 'pollEnded']);
 
+type NotificationDedupe = { key: string; ttlSeconds: number };
+
+// SET NX と通知の永続化を不可分にする。XADD 自体が失敗したときだけ予約を戻す。
+// 応答の喪失や保存後の配信処理の失敗時はキーを残し、再実行時の重複を防ぐ。
+const appendOnce = `
+	if not redis.call('SET', KEYS[1], '1', 'EX', ARGV[1], 'NX') then return false end
+	local result = redis.pcall('XADD', KEYS[2], 'MAXLEN', '~', ARGV[2], ARGV[3], 'data', ARGV[4])
+	if type(result) == 'table' and result.err then redis.call('DEL', KEYS[1]) end
+	return result
+`;
+
 @Injectable()
 export class NotificationService implements OnApplicationShutdown {
 	#shutdownController = new AbortController();
@@ -100,12 +111,22 @@ export class NotificationService implements OnApplicationShutdown {
 		);
 	}
 
+	@bindThis
+	public async createAppNotificationOnce(
+		notifieeId: MiUser['id'],
+		data: Omit<Extract<MiNotification, { type: 'app' }>, 'type' | 'id' | 'createdAt'>,
+		dedupe: NotificationDedupe,
+	): Promise<MiNotification | null> {
+		return this.#createNotificationInternal(notifieeId, 'app', data, null, null, dedupe);
+	}
+
 	async #createNotificationInternal<T extends MiNotification['type']>(
 		notifieeId: MiUser['id'],
 		type: T,
 		data: Omit<FilterUnionByProperty<MiNotification, 'type', T>, 'type' | 'id' | 'createdAt' | 'notifierId'>,
 		notifierId?: MiUser['id'] | null,
 		note?: MiNote | null,
+		dedupe?: NotificationDedupe,
 	): Promise<MiNotification | null> {
 		const profile = await this.cacheService.userProfileCache.fetch(notifieeId);
 
@@ -182,6 +203,15 @@ export class NotificationService implements OnApplicationShutdown {
 				} : {}),
 				...data,
 			} as unknown as FilterUnionByProperty<MiNotification, 'type', T>;
+
+			if (dedupe != null) {
+				const result = await this.redisClient.eval(appendOnce, 2,
+					dedupe.key, `notificationTimeline:${notifieeId}`, dedupe.ttlSeconds,
+					this.config.perUserNotificationsMaxCount, this.toXListId(notification.id), JSON.stringify(notification));
+				if (result == null) return null;
+				redisId = String(result);
+				break;
+			}
 
 			try {
 				redisId = (await this.redisClient.xadd(

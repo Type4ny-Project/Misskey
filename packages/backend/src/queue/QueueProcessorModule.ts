@@ -45,6 +45,7 @@ import { AggregateRetentionProcessorService } from './processors/AggregateRetent
 import { ExportFavoritesProcessorService } from './processors/ExportFavoritesProcessorService.js';
 import { RelationshipProcessorService } from './processors/RelationshipProcessorService.js';
 import { NotifyWeeklyStatsReadyProcessorService } from './processors/NotifyWeeklyStatsReadyProcessorService.js';
+import { NotifyAnnualStatsReadyProcessorService } from './processors/NotifyAnnualStatsReadyProcessorService.js';
 
 @Module({
 	imports: [
@@ -90,6 +91,7 @@ import { NotifyWeeklyStatsReadyProcessorService } from './processors/NotifyWeekl
 		CheckExpiredMutingsProcessorService,
 		CheckModeratorsActivityProcessorService,
 		NotifyWeeklyStatsReadyProcessorService,
+		NotifyAnnualStatsReadyProcessorService,
 		CleanRemoteNotesProcessorService,
 		QueueProcessorService,
 	],

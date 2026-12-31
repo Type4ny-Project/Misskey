@@ -30993,6 +30993,8 @@ export interface operations {
                 };
                 content: {
                     'application/json': {
+                        currentYear: number;
+                        minYear: number;
                         year: number;
                         /** Format: date-time */
                         sinceDate: string;

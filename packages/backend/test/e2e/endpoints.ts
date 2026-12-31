@@ -1579,6 +1579,12 @@ describe('Endpoints', () => {
 			const defaultRes = await api('i/annual-stats', {}, alice);
 			expect(defaultRes.status).toBe(200);
 			expect(defaultRes.body.year).toBe(currentYear);
+			expect(defaultRes.body.currentYear).toBe(currentYear);
+			expect(defaultRes.body.minYear).toBe(currentYear);
+			expect(defaultRes.body.topPostedChannel).toBeNull();
+			expect(defaultRes.body.mostReactedNote).toBeNull();
+			expect(defaultRes.body.reactionsCount).toBe(0);
+			expect(defaultRes.body.topReceivedReactions).toEqual([]);
 
 			const future = await api('i/annual-stats', { year: currentYear + 1 }, alice);
 			expect(future.status).toBe(400);
@@ -1588,6 +1594,40 @@ describe('Endpoints', () => {
 			const before = await api('i/annual-stats', { year: createdYear - 1 }, alice);
 			expect(before.status).toBe(400);
 			expect(castAsError(before.body).error.code).toBe('BEFORE_ACCOUNT_CREATION');
+		});
+
+		test('旧集計と同じくTOP 5外も合計し、同数時はチャンネル名・ID順、最多ノートはID順にする', async () => {
+			const user = await signup();
+			const year = new Date().getFullYear();
+			const id = (n: number) => idService.genMin(new Date(year, 0, 1, 6).getTime() + n * 1000);
+			const db = await initTestDb(true);
+			try {
+				await db.getRepository(MiChannel).insert(['Z', 'A', 'A'].map((name, i) => ({ id: id(i), name })));
+				await db.getRepository(MiNote).insert(Array.from({ length: 6 }, (_, i) => ({
+					id: id(i), userId: user.id, visibility: 'public' as const, channelId: id(i % 3),
+					reactions: { like: 1, '👍': 2, ':cat:': 2, ':cat@.:': 1, ':zero:': 0, ':negative:': -1, [`:extra${i}:`]: 1 },
+				})));
+				await db.getRepository(MiNoteReaction).insert(Array.from({ length: 6 }, (_, i) =>
+					Array.from({ length: 6 - i }, (_, j) => ({
+						id: id(i * 10 + j), userId: user.id, noteId: id(j), reaction: `:emoji${i}:`,
+					}))).flat());
+			} finally {
+				await db.destroy();
+			}
+			const res = await api('i/annual-stats', { year }, user);
+			expect(res.status).toBe(200);
+			expect(res.body).toMatchObject({
+				year, notesCount: 6, postingDaysCount: 1, longestStreakDays: 1,
+				monthlyNotesCounts: [6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+				reactionsCount: 21, receivedReactionsCount: 42,
+				topReactions: Array.from({ length: 5 }, (_, i) => ({ reaction: `:emoji${i}:`, count: 6 - i })),
+				topReceivedReactions: [
+					{ reaction: ':cat@.:', count: 18 }, { reaction: '👍', count: 18 },
+					{ reaction: ':extra0@.:', count: 1 }, { reaction: ':extra1@.:', count: 1 }, { reaction: ':extra2@.:', count: 1 },
+				],
+				topPostedChannel: { id: id(1), name: 'A', notesCount: 2 },
+				mostReactedNote: { id: id(0), reactionsCount: 7 },
+			});
 		});
 
 		test('リアクション・チャンネル・一番リアクションをもらったノートを集計する', async () => {
@@ -1635,5 +1675,4 @@ describe('Endpoints', () => {
 			expect(res.body.mostReactedNote).toEqual({ id: firstId, reactionsCount: 4 });
 		});
 	});
-
 });

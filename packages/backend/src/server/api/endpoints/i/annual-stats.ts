@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+import { setImmediate } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import * as Redis from 'ioredis';
-import type { NoteReactionsRepository, NotesRepository } from '@/models/_.js';
+import type { ChannelsRepository, NoteReactionsRepository, NotesRepository } from '@/models/_.js';
 import { Endpoint } from '@/server/api/endpoint-base.js';
 import { ApiError } from '@/server/api/error.js';
 import { DI } from '@/di-symbols.js';
@@ -52,15 +53,8 @@ type AnnualStats = {
 	mostReactedNote: MostReactedNote | null;
 };
 
-type NoteAggregation = {
-	notesCount: number;
-	dayCounts: PostingDayCounts;
-	receivedReactionCounts: Map<string, number>;
-	receivedReactionsCount: number;
-	mostReactedNote: MostReactedNote | null;
-};
-
-const NOTE_BATCH_SIZE = 1000;
+const NOTE_BATCH_SIZE = 20000;
+const YIELD_INTERVAL = 1000;
 
 function reactionRankingSchema() {
 	return {
@@ -116,6 +110,14 @@ export const meta = {
 		type: 'object',
 		optional: false, nullable: false,
 		properties: {
+			currentYear: {
+				type: 'integer',
+				optional: false, nullable: false,
+			},
+			minYear: {
+				type: 'integer',
+				optional: false, nullable: false,
+			},
 			year: {
 				type: 'integer',
 				optional: false, nullable: false,
@@ -211,6 +213,7 @@ export const paramDef = {
 export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-disable-line import/no-default-export
 	private readonly currentYearCache: RedisKVCache<AnnualStats>;
 	private readonly pastYearCache: RedisKVCache<AnnualStats>;
+	private readonly pending = new Map<string, Promise<AnnualStats>>();
 
 	constructor(
 		@Inject(DI.notesRepository)
@@ -219,6 +222,9 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		@Inject(DI.noteReactionsRepository)
 		private noteReactionsRepository: NoteReactionsRepository,
 
+		@Inject(DI.channelsRepository)
+		private channelsRepository: ChannelsRepository,
+
 		@Inject(DI.redis)
 		redisClient: Redis.Redis,
 
@@ -226,14 +232,22 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 		private reactionService: ReactionService,
 	) {
 		super(meta, paramDef, async (ps, me) => {
-			const currentYear = new Date().getFullYear();
-			const year = ps.year ?? currentYear;
+			const now = new Date();
+			const currentYear = now.getFullYear();
+			const minYear = Math.max(2000, this.idService.parse(me.id).date.getFullYear());
+			const year = ps.year ?? (now.getMonth() === 0 && minYear < currentYear ? currentYear - 1 : currentYear);
 
 			if (year > currentYear) throw new ApiError(meta.errors.futureYear);
-			if (year < this.idService.parse(me.id).date.getFullYear()) throw new ApiError(meta.errors.beforeAccountCreation);
+			if (year < minYear) throw new ApiError(meta.errors.beforeAccountCreation);
 
 			const cache = year === currentYear ? this.currentYearCache : this.pastYearCache;
-			return await cache.fetch(`${me.id}:${year}`);
+			const key = `${me.id}:${year}`;
+			let pending = this.pending.get(key);
+			if (pending == null) {
+				pending = cache.fetch(key).finally(() => this.pending.delete(key));
+				this.pending.set(key, pending);
+			}
+			return { ...await pending, currentYear, minYear };
 		});
 
 		this.currentYearCache = new RedisKVCache<AnnualStats>(redisClient, 'annualStatsCurrentYear', {
@@ -267,15 +281,10 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 
 		const notesPromise = this.aggregateNotes(userId, startId, endId);
 
-		const reactionsCountPromise = this.noteReactionsRepository.createQueryBuilder('reaction')
-			.where('reaction.userId = :userId', { userId })
-			.andWhere('reaction.id >= :startId', { startId })
-			.andWhere('reaction.id < :endId', { endId })
-			.getCount();
-
 		const topReactionsPromise = this.noteReactionsRepository.createQueryBuilder('reaction')
 			.select('reaction.reaction', 'reaction')
 			.addSelect('COUNT(*)', 'count')
+			.addSelect('SUM(COUNT(*)) OVER ()', 'total')
 			.where('reaction.userId = :userId', { userId })
 			.andWhere('reaction.id >= :startId', { startId })
 			.andWhere('reaction.id < :endId', { endId })
@@ -283,71 +292,39 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			.orderBy('COUNT(*)', 'DESC')
 			.addOrderBy('reaction.reaction', 'ASC')
 			.limit(5)
-			.getRawMany<{ reaction: string; count: string }>();
+			.getRawMany<{ reaction: string; count: string; total: string }>();
 
-		const topPostedChannelPromise = this.notesRepository.createQueryBuilder('note')
-			.select('note.channelId', 'channelId')
-			.addSelect('channel.name', 'channelName')
-			.addSelect('COUNT(*)', 'count')
-			.innerJoin('note.channel', 'channel')
-			.where('note.userId = :userId', { userId })
-			.andWhere('note.id >= :startId', { startId })
-			.andWhere('note.id < :endId', { endId })
-			.andWhere('note.channelId IS NOT NULL')
-			.groupBy('note.channelId')
-			.addGroupBy('channel.name')
-			.orderBy('COUNT(*)', 'DESC')
-			.addOrderBy('channel.name', 'ASC')
-			.addOrderBy('note.channelId', 'ASC')
-			.limit(1)
-			.getRawOne<{ channelId: string; channelName: string; count: string }>();
-
-		const [
-			notes,
-			reactionsCount,
-			topReactions,
-			topPostedChannel,
-		] = await Promise.all([
+		const [notes, topReactions, received] = await Promise.all([
 			notesPromise,
-			reactionsCountPromise,
 			topReactionsPromise,
-			topPostedChannelPromise,
+			this.aggregateReceivedReactions(userId, startId, endId),
 		]);
-
-		const topReceivedReactions = [...notes.receivedReactionCounts.entries()]
-			.sort((a, b) => b[1] - a[1] || compareReactionKeys(a[0], b[0]))
-			.slice(0, 5)
-			.map(([reaction, count]) => ({ reaction, count }));
 
 		return {
 			year,
 			sinceDate: sinceDate.toISOString(),
 			periodEndDate: periodEndDate.toISOString(),
 			notesCount: notes.notesCount,
-			reactionsCount,
-			receivedReactionsCount: notes.receivedReactionsCount,
+			reactionsCount: Number(topReactions[0]?.total ?? 0),
+			...received,
 			postingDaysCount: countPostingDays(notes.dayCounts),
 			longestStreakDays: calculateLongestStreak(notes.dayCounts),
 			monthlyNotesCounts: calculateMonthlyNotesCounts(year, notes.dayCounts),
 			topReactions: toReactionRanking(topReactions),
-			topReceivedReactions,
-			topPostedChannel: toTopPostedChannel(topPostedChannel),
-			mostReactedNote: notes.mostReactedNote,
+			topPostedChannel: notes.topPostedChannel,
 		};
 	}
 
-	private async aggregateNotes(userId: string, startId: string, endId: string): Promise<NoteAggregation> {
+	private async aggregateNotes(userId: string, startId: string, endId: string) {
 		const dayCounts: PostingDayCounts = new Map();
-		const receivedReactionCounts = new Map<string, number>();
+		const channelCounts = new Map<string, number>();
 		let notesCount = 0;
-		let receivedReactionsCount = 0;
-		let mostReactedNote: MostReactedNote | null = null;
 		let lastId: string | null = null;
 
 		while (true) {
 			const query = this.notesRepository.createQueryBuilder('note')
 				.select('note.id', 'id')
-				.addSelect('note.reactions', 'reactions')
+				.addSelect('note.channelId', 'channelId')
 				.where('note.userId = :userId', { userId })
 				.andWhere('note.id >= :startId', { startId })
 				.andWhere('note.id < :endId', { endId });
@@ -359,7 +336,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			const rows = await query
 				.orderBy('note.id', 'ASC')
 				.limit(NOTE_BATCH_SIZE)
-				.getRawMany<{ id: string; reactions: Record<string, unknown> | string | null }>();
+				.getRawMany<{ id: string; channelId: string | null }>();
 
 			if (rows.length === 0) break;
 
@@ -367,36 +344,86 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				notesCount++;
 				addPostingDay(dayCounts, this.idService.parse(row.id).date);
 
-				let noteReactionsCount = 0;
-				const reactions = parseReactions(row.reactions);
-				if (reactions != null) {
-					for (const [rawReaction, rawCount] of Object.entries(reactions)) {
-						const count = typeof rawCount === 'number' ? rawCount : Number(rawCount);
-						if (!Number.isFinite(count) || count <= 0) continue;
-
-						const reaction = this.reactionService.convertLegacyReaction(rawReaction);
-						receivedReactionCounts.set(reaction, (receivedReactionCounts.get(reaction) ?? 0) + count);
-						noteReactionsCount += count;
-					}
+				if (row.channelId != null) {
+					channelCounts.set(row.channelId, (channelCounts.get(row.channelId) ?? 0) + 1);
 				}
-
-				receivedReactionsCount += noteReactionsCount;
-				if (noteReactionsCount > 0 && (mostReactedNote == null || noteReactionsCount > mostReactedNote.reactionsCount)) {
-					mostReactedNote = { id: row.id, reactionsCount: noteReactionsCount };
-				}
+				if (notesCount % YIELD_INTERVAL === 0) await setImmediate();
 			}
 
 			if (rows.length < NOTE_BATCH_SIZE) break;
 			lastId = rows[rows.length - 1].id;
 		}
 
-		return {
-			notesCount,
-			dayCounts,
-			receivedReactionCounts,
-			receivedReactionsCount,
-			mostReactedNote,
-		};
+		return { notesCount, dayCounts, topPostedChannel: await this.findTopChannel(channelCounts) };
+	}
+
+	private async findTopChannel(counts: Map<string, number>): Promise<TopPostedChannel | null> {
+		// 同数時の照合順は従来どおりDBに任せる。集計中に候補が全て削除されたら次点へ。
+		const groups = new Map<number, string[]>();
+		for (const [id, count] of counts) {
+			const ids = groups.get(count) ?? [];
+			ids.push(id);
+			groups.set(count, ids);
+		}
+		for (const notesCount of [...groups.keys()].sort((a, b) => b - a)) {
+			const channel = await this.channelsRepository.createQueryBuilder('channel')
+				.select(['channel.id', 'channel.name'])
+				.where('channel.id = ANY(:ids)', { ids: groups.get(notesCount) })
+				.orderBy('channel.name', 'ASC')
+				.addOrderBy('channel.id', 'ASC')
+				.limit(1)
+				.getOne();
+			if (channel != null) return { id: channel.id, name: channel.name, notesCount };
+		}
+		return null;
+	}
+
+	private async aggregateReceivedReactions(userId: string, startId: string, endId: string) {
+		// JSONの展開を1回にまとめ、絵文字別の合計と最多のノート1件だけを返す。
+		const rows = await this.notesRepository.query<{ id: string | null; reaction: string | null; count: string }[]>(`
+			WITH totals AS (
+				SELECT n.id, r.key AS reaction, SUM(r.value::bigint) AS count
+				FROM note n
+				CROSS JOIN LATERAL jsonb_each_text(
+					CASE WHEN jsonb_typeof(n.reactions) = 'object' THEN n.reactions ELSE '{}' END
+				) r
+				WHERE n."userId" = $1 AND n.id >= $2 AND n.id < $3
+					AND n.reactions <> '{}'
+					AND CASE WHEN r.value ~ '^[0-9]{1,18}$' THEN r.value::bigint > 0 ELSE false END
+				GROUP BY GROUPING SETS ((n.id), (r.key))
+			)
+			SELECT * FROM totals WHERE reaction IS NOT NULL
+			UNION ALL
+			(SELECT * FROM totals WHERE id IS NOT NULL ORDER BY count DESC, id ASC LIMIT 1)
+		`, [userId, startId, endId]);
+
+		let mostReactedNote: MostReactedNote | null = null;
+		let receivedReactionsCount = 0;
+		const counts = new Map<string, number>();
+		for (const [index, row] of rows.entries()) {
+			if (index > 0 && index % YIELD_INTERVAL === 0) await setImmediate();
+			const count = Number(row.count);
+			if (row.id != null) {
+				mostReactedNote = { id: row.id, reactionsCount: count };
+			} else if (row.reaction != null) {
+				const reaction = this.reactionService.convertLegacyReaction(row.reaction);
+				counts.set(reaction, (counts.get(reaction) ?? 0) + count);
+				receivedReactionsCount += count;
+			}
+		}
+		// 正規化後の全種類を一度にソートせず、上位5件だけを保持する。
+		const topReceivedReactions: ReactionRanking[] = [];
+		let processed = 0;
+		for (const [reaction, count] of counts) {
+			if (++processed % YIELD_INTERVAL === 0) await setImmediate();
+			const item = { reaction, count };
+			const last = topReceivedReactions[4];
+			if (last != null && compareReactions(item, last) >= 0) continue;
+			topReceivedReactions.push(item);
+			topReceivedReactions.sort(compareReactions);
+			if (topReceivedReactions.length > 5) topReceivedReactions.pop();
+		}
+		return { mostReactedNote, receivedReactionsCount, topReceivedReactions };
 	}
 }
 
@@ -408,21 +435,8 @@ function parseCacheKey(key: string): { userId: string; year: number } {
 	};
 }
 
-function parseReactions(value: Record<string, unknown> | string | null): Record<string, unknown> | null {
-	if (value == null) return null;
-	if (typeof value === 'string') {
-		try {
-			const parsed: unknown = JSON.parse(value);
-			return parsed != null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
-		} catch {
-			return null;
-		}
-	}
-	return typeof value === 'object' && !Array.isArray(value) ? value : null;
-}
-
-function compareReactionKeys(a: string, b: string): number {
-	return a < b ? -1 : a > b ? 1 : 0;
+function compareReactions(a: ReactionRanking, b: ReactionRanking): number {
+	return b.count - a.count || (a.reaction < b.reaction ? -1 : a.reaction > b.reaction ? 1 : 0);
 }
 
 function toReactionRanking(items: { reaction: string; count: string }[]): ReactionRanking[] {
@@ -430,14 +444,4 @@ function toReactionRanking(items: { reaction: string; count: string }[]): Reacti
 		reaction: item.reaction,
 		count: parseInt(item.count, 10),
 	}));
-}
-
-function toTopPostedChannel(raw: { channelId: string; channelName: string; count: string } | undefined): TopPostedChannel | null {
-	if (raw == null) return null;
-
-	return {
-		id: raw.channelId,
-		name: raw.channelName,
-		notesCount: parseInt(raw.count, 10),
-	};
 }

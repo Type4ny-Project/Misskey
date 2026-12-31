@@ -23,6 +23,22 @@ test('shows weekly stats first and switches between weekly and annual', async ()
 	expect(weekly.getAttribute('aria-selected')).toBe('true');
 	expect(annual.getAttribute('aria-selected')).toBe('false');
 	expect(view.getByText('weekly-child')).toBeTruthy();
+	expect(weekly.tabIndex).toBe(0);
+	expect(annual.tabIndex).toBe(-1);
+	for (const tab of [weekly, annual]) {
+		const panel = document.getElementById(tab.getAttribute('aria-controls')!);
+		expect(panel?.getAttribute('role')).toBe('tabpanel');
+		expect(panel?.getAttribute('aria-labelledby')).toBe(tab.id);
+	}
+	weekly.focus();
+	await fireEvent.keyDown(weekly, { key: 'ArrowRight' });
+	expect(document.activeElement).toBe(annual);
+	expect(weekly.tabIndex).toBe(-1);
+	expect(annual.tabIndex).toBe(0);
+	expect(view.getByRole('tabpanel').textContent).toBe('annual-child');
+	await fireEvent.keyDown(annual, { key: 'ArrowLeft' });
+	expect(document.activeElement).toBe(weekly);
+	expect(view.getByRole('tabpanel').textContent).toBe('weekly-child');
 	await fireEvent.click(annual);
 	expect(annual.getAttribute('aria-selected')).toBe('true');
 	expect(view.getByText('annual-child')).toBeTruthy();

@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/vue';
 import AnnualStats from '@/pages/user/activity.annual-stats.vue';
+import { drawReactionRanking } from '@/utility/stats-image.js';
 import { preferState } from '../setup.unit.js';
 
 const fixture = vi.hoisted(() => ({
@@ -25,6 +26,8 @@ let serverYear = deviceYear;
 function makeStats(year = serverYear, overrides: Record<string, unknown> = {}) {
 	return {
 		year,
+		currentYear: serverYear,
+		minYear: registeredYear,
 		sinceDate: new Date(year, 0, 1).toISOString(),
 		periodEndDate: new Date(year + 1, 0, 1).toISOString(),
 		notesCount: year === serverYear ? 1234 : 777,
@@ -86,7 +89,6 @@ afterEach(() => {
 
 async function openStats() {
 	const view = render(AnnualStats, {
-		props: { user: { createdAt: new Date(registeredYear, 0, 1).toISOString() } },
 		global: { stubs },
 	});
 	await waitFor(() => expect((view.getByRole('button', { name: /ノートで共有/ }) as HTMLButtonElement).disabled).toBe(false));
@@ -132,7 +134,6 @@ test('shows loading until the initial response determines the year', async () =>
 		resolveInitial = resolve;
 	}));
 	const view = render(AnnualStats, {
-		props: { user: { createdAt: new Date(registeredYear, 0, 1).toISOString() } },
 		global: { stubs: { ...stubs, MkLoading: { template: '<div>loading</div>' } } },
 	});
 	expect(view.queryByRole('combobox')).toBeNull();
@@ -163,6 +164,50 @@ test.each([
 	await waitFor(() => expect(fixture.api).toHaveBeenLastCalledWith('i/annual-stats', { year: serverYear - 1 }));
 	await waitFor(() => expect(view.getByText('777')).toBeTruthy());
 	expect(view.queryByText('途中経過')).toBeNull();
+});
+
+test('1月の既定年とサーバー基準の登録年を使い、今年だけ途中経過と表示する', async () => {
+	fixture.api.mockResolvedValueOnce(makeStats(serverYear - 1, { minYear: serverYear - 2 }));
+	const view = await openStats();
+	const select = view.getByRole('combobox') as HTMLSelectElement;
+	expect(Array.from(select.options, option => Number(option.value))).toEqual([serverYear, serverYear - 1, serverYear - 2]);
+	expect(select.value).toBe(String(serverYear - 1));
+	expect(view.queryByText('途中経過')).toBeNull();
+	expect(fixture.api).toHaveBeenCalledOnce();
+	await fireEvent.update(select, String(serverYear));
+	await waitFor(() => expect(view.getByText('途中経過')).toBeTruthy());
+});
+
+test.each(['画像を保存', '共有', 'ノートで共有'])('%s の描画中に年と公開設定を変えても開始時点の内容だけを使う', async button => {
+	const share = vi.fn();
+	vi.stubGlobal('navigator', { share, canShare: () => true });
+	const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+	const view = await openStats();
+	await fireEvent.click(view.getByRole('button', { name: button }));
+	await waitFor(() => expect(images).toHaveLength(3));
+	await fireEvent.update(view.getByRole('combobox'), String(serverYear - 1));
+	await waitFor(() => expect(view.getByText('777')).toBeTruthy());
+	await fireEvent.click(view.getByRole('button', { name: '表示する' }));
+	loadImages();
+	const action = button === '画像を保存' ? download : button === '共有' ? share : fixture.post;
+	await waitFor(() => expect(action).toHaveBeenCalledOnce());
+	const drawn = ctx.fillText.mock.calls.map(call => call[0]).join('\n');
+	expect(drawn).toContain(`${serverYear}年のまとめ · 途中経過`);
+	expect(drawn).not.toContain('My channel');
+	if (button !== '画像を保存') {
+		const text = button === '共有' ? share.mock.calls[0][0].text : fixture.post.mock.calls[0][0].initialText;
+		expect(text).toContain(`${serverYear}年のまとめ`);
+		expect(text).toContain('1,234件');
+		expect(text).not.toContain('My channel');
+	}
+});
+
+test.each([[100, 100], [undefined, 240]])('横長の絵文字を年間・週間それぞれの幅上限に収める (%s)', async (maxReactionWidth, expected) => {
+	const draw = drawReactionRanking(ctx as unknown as CanvasRenderingContext2D, [{ reaction: ':wide:', count: 3 }], 0, 40, { maxReactionWidth });
+	Object.defineProperty(images[0], 'naturalWidth', { value: 1280 });
+	loadImages();
+	await draw;
+	expect(ctx.drawImage.mock.calls[0][3]).toBe(expected);
 });
 
 test('switches year and hides the channel until shown', async () => {
@@ -302,7 +347,6 @@ test('shows an empty state when there are no posts', async () => {
 test('shows an error and retries the initial request without a year', async () => {
 	fixture.api.mockRejectedValueOnce(new Error('failed'));
 	const view = render(AnnualStats, {
-		props: { user: { createdAt: new Date(registeredYear, 0, 1).toISOString() } },
 		global: { stubs },
 	});
 	await waitFor(() => expect(view.getByRole('button', { name: 'retry' })).toBeTruthy());

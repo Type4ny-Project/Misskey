@@ -148,55 +148,15 @@ import {
 	roundRect,
 } from '@/utility/stats-image.js';
 
-const props = defineProps<{
-	user: Pick<entities.UserDetailed, 'createdAt'>;
-}>();
+type AnnualStats = entities.IAnnualStatsResponse;
+type ReactionRankingItem = AnnualStats['topReactions'][number];
 
-type ReactionRankingItem = {
-	reaction: string;
-	count: number;
-};
-
-type AnnualStats = {
-	year: number;
-	sinceDate: string;
-	periodEndDate: string;
-	notesCount: number;
-	reactionsCount: number;
-	receivedReactionsCount: number;
-	postingDaysCount: number;
-	longestStreakDays: number;
-	monthlyNotesCounts: number[];
-	topReactions: ReactionRankingItem[];
-	topReceivedReactions: ReactionRankingItem[];
-	topPostedChannel: {
-		id: string;
-		name: string;
-		notesCount: number;
-	} | null;
-	mostReactedNote: {
-		id: string;
-		reactionsCount: number;
-	} | null;
-};
-
-type AnnualStatsApi = (endpoint: 'i/annual-stats', data: { year?: number }) => Promise<AnnualStats>;
-
-const fetchAnnualStats = misskeyApi as AnnualStatsApi;
 const serverCurrentYear = ref<number | null>(null);
 const selectedYear = ref<number | null>(null);
-const registeredYear = computed(() => {
-	const current = serverCurrentYear.value;
-	if (current == null) return null;
-	const date = new Date(props.user.createdAt);
-	if (!Number.isFinite(date.getTime())) return current;
-	const year = date.getFullYear();
-	if (year > current) return current;
-	return Math.min(current, Math.max(2000, year));
-});
+const minYear = ref<number | null>(null);
 const years = computed(() => {
 	const current = serverCurrentYear.value;
-	const min = registeredYear.value;
+	const min = minYear.value;
 	if (current == null || min == null) return [];
 	return Array.from({ length: current - min + 1 }, (_, index) => current - index);
 });
@@ -211,11 +171,12 @@ function loadStats(year: number | null): void {
 	error.value = null;
 	stats.value = null;
 	includeTopPostedChannel.value = false;
-	const params = year == null ? {} : { year };
-	fetchAnnualStats('i/annual-stats', params).then(result => {
+	const params: entities.IAnnualStatsRequest = year == null ? {} : { year };
+	misskeyApi('i/annual-stats', params).then(result => {
 		if (currentRequestId !== requestId) return;
-		if (year == null) serverCurrentYear.value = result.year;
-		if (selectedYear.value == null) selectedYear.value = result.year;
+		serverCurrentYear.value = result.currentYear;
+		minYear.value = result.minYear;
+		selectedYear.value = result.year;
 		stats.value = result;
 	}).catch(err => {
 		if (currentRequestId !== requestId) return;
@@ -255,12 +216,13 @@ const metrics = computed(() => {
 });
 
 const statsUrl = `${url}/:my/stats`;
-const statsInvitation = computed(() => i18n.ts._userStats.statsInvitation);
-const statsLink = computed(() => `[${statsInvitation.value}](${statsUrl})`);
+const statsInvitation = i18n.ts._userStats.statsInvitation;
+const statsLink = `[${statsInvitation}](${statsUrl})`;
 
-const shareText = computed(() => {
-	if (stats.value == null) return i18n.ts._userStats.shareTitle;
-	const s = stats.value;
+function createShareSnapshot() {
+	if (stats.value == null) throw new Error('Annual Stats is not loaded.');
+	// 年変更時には統計全体が置き換わる。非表示のチャンネルは描画・共有の両方から除く。
+	const s = { ...stats.value, topPostedChannel: includeTopPostedChannel.value ? stats.value.topPostedChannel : null };
 	const lines = [
 		i18n.tsx._userStats.shareHeading({ year: s.year }),
 		'',
@@ -276,15 +238,15 @@ const shareText = computed(() => {
 		formatRanking(s.topReceivedReactions),
 	];
 
-	if (includeTopPostedChannel.value && s.topPostedChannel != null) {
+	if (s.topPostedChannel != null) {
 		lines.push('', i18n.ts._userStats.topChannelTitle, i18n.tsx._userStats.shareChannelLine({
 			name: s.topPostedChannel.name,
 			count: s.topPostedChannel.notesCount.toLocaleString(),
 		}));
 	}
 
-	return lines.join('\n');
-});
+	return { stats: s, text: lines.join('\n') };
+}
 
 function formatRanking(items: ReactionRankingItem[]): string {
 	return items.length > 0
@@ -297,7 +259,8 @@ function formatRanking(items: ReactionRankingItem[]): string {
 }
 
 async function saveImage(): Promise<void> {
-	const blob = await renderStatsImage();
+	const snapshot = createShareSnapshot();
+	const blob = await renderStatsImage(snapshot.stats);
 	const anchor = window.document.createElement('a');
 	const objectUrl = URL.createObjectURL(blob);
 	anchor.href = objectUrl;
@@ -308,11 +271,12 @@ async function saveImage(): Promise<void> {
 }
 
 async function shareStats(): Promise<void> {
-	const blob = await renderStatsImage();
+	const snapshot = createShareSnapshot();
+	const blob = await renderStatsImage(snapshot.stats);
 	const file = new File([blob], 'annual-stats.png', { type: 'image/png' });
 	const shareDataWithFile: ShareData = {
 		title: i18n.ts._userStats.shareTitle,
-		text: `${shareText.value}\n\n${statsInvitation.value}`,
+		text: `${snapshot.text}\n\n${statsInvitation}`,
 		url: statsUrl,
 		files: [file],
 	};
@@ -324,7 +288,7 @@ async function shareStats(): Promise<void> {
 
 	const shareData: ShareData = {
 		title: i18n.ts._userStats.shareTitle,
-		text: `${shareText.value}\n\n${statsInvitation.value}`,
+		text: `${snapshot.text}\n\n${statsInvitation}`,
 		url: statsUrl,
 	};
 
@@ -333,7 +297,7 @@ async function shareStats(): Promise<void> {
 		return;
 	}
 
-	copyToClipboard(`${shareText.value}\n\n${statsLink.value}`);
+	copyToClipboard(`${snapshot.text}\n\n${statsLink}`);
 }
 
 async function shareWithNote(): Promise<void> {
@@ -341,7 +305,8 @@ async function shareWithNote(): Promise<void> {
 
 	isSharingWithNote.value = true;
 	try {
-		const blob = await renderStatsImage();
+		const snapshot = createShareSnapshot();
+		const blob = await renderStatsImage(snapshot.stats);
 		const file = new File([blob], 'annual-stats.png', { type: 'image/png' });
 		const { filePromise } = uploadFile(file, {
 			name: 'annual-stats.png',
@@ -351,7 +316,7 @@ async function shareWithNote(): Promise<void> {
 		const driveFile = await os.promiseDialog(filePromise);
 
 		await os.post({
-			initialText: `${shareText.value}\n\n${statsLink.value}`,
+			initialText: `${snapshot.text}\n\n${statsLink}`,
 			initialFiles: [driveFile],
 		});
 	} finally {
@@ -359,10 +324,7 @@ async function shareWithNote(): Promise<void> {
 	}
 }
 
-async function renderStatsImage(): Promise<Blob> {
-	if (stats.value == null) throw new Error('Annual Stats is not loaded.');
-
-	const s = stats.value;
+async function renderStatsImage(s: AnnualStats): Promise<Blob> {
 	const width = 1200;
 	const height = 630;
 	const { canvas, ctx } = createStatsCanvas(width, height);
@@ -381,7 +343,7 @@ async function renderStatsImage(): Promise<Blob> {
 	ctx.fillStyle = getCanvasColor('--MI_THEME-fg', '#f4f4f5');
 	drawText(ctx, i18n.ts._userStats.shareTitle, 80, 112, 48, 800, 'bold');
 	const summary = i18n.tsx._userStats.annualSummary({ year: s.year });
-	const subtitle = s.year === serverCurrentYear.value ? `${summary} · ${i18n.ts._userStats.currentYearNotice}` : summary;
+	const subtitle = s.year === s.currentYear ? `${summary} · ${i18n.ts._userStats.currentYearNotice}` : summary;
 	drawText(ctx, subtitle, 82, 150, 22, 800);
 
 	const metricOptions = { labelSize: 18, labelMaxWidth: 190, valueSize: 42, valueMaxWidth: 190, valueYOffset: 48 };
@@ -443,7 +405,7 @@ async function renderStatsImage(): Promise<Blob> {
 		drawReactionRanking(ctx, s.topReceivedReactions, 868, 360, rankingOptions),
 	]);
 
-	if (includeTopPostedChannel.value && s.topPostedChannel != null) {
+	if (s.topPostedChannel != null) {
 		ctx.fillStyle = getCanvasColor('--MI_THEME-fg', '#f4f4f5');
 		drawText(ctx, i18n.tsx._userStats.canvasTopChannelLine({ name: s.topPostedChannel.name }), 80, 520, 18, 500);
 		drawText(ctx, i18n.tsx._userStats.notesCountUnit({ count: s.topPostedChannel.notesCount.toLocaleString() }), 80, 546, 18, 500, 'bold');

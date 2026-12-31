@@ -110,7 +110,7 @@ export async function drawReactionRanking(
 		drawText(ctx, `${index + 1}.`, x, rowY, fontSize, rankWidth);
 		const image = images[index];
 		if (image != null) {
-			const ratio = Math.min(240 / image.naturalWidth, iconSize / image.naturalHeight);
+			const ratio = Math.min(Math.min(240, maxReactionWidth) / image.naturalWidth, iconSize / image.naturalHeight);
 			const width = image.naturalWidth * ratio;
 			const height = image.naturalHeight * ratio;
 			ctx.drawImage(image, x + 40, rowY - iconSize + 2 + (iconSize - height) / 2, width, height);

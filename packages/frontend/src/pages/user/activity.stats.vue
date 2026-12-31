@@ -5,10 +5,14 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 <template>
 <div :class="$style.root">
-	<div :class="$style.switcher" role="tablist" :aria-label="i18n.ts._userStats.statsPeriod">
+	<div :class="$style.switcher" role="tablist" :aria-label="i18n.ts._userStats.statsPeriod" @keydown.left.prevent="switchTab" @keydown.right.prevent="switchTab">
 		<button
+			:id="`${id}-weekly`"
+			ref="weeklyTab"
 			type="button"
 			role="tab"
+			:aria-controls="`${id}-weekly-panel`"
+			:tabindex="mode === 'weekly' ? 0 : -1"
 			:aria-selected="mode === 'weekly'"
 			:class="[$style.tab, { [$style.active]: mode === 'weekly' }]"
 			@click="mode = 'weekly'"
@@ -17,8 +21,12 @@ SPDX-License-Identifier: AGPL-3.0-only
 			{{ i18n.ts._userStats.weekly }}
 		</button>
 		<button
+			:id="`${id}-annual`"
+			ref="annualTab"
 			type="button"
 			role="tab"
+			:aria-controls="`${id}-annual-panel`"
+			:tabindex="mode === 'annual' ? 0 : -1"
 			:aria-selected="mode === 'annual'"
 			:class="[$style.tab, { [$style.active]: mode === 'annual' }]"
 			@click="mode = 'annual'"
@@ -27,13 +35,17 @@ SPDX-License-Identifier: AGPL-3.0-only
 			{{ i18n.ts._userStats.annual }}
 		</button>
 	</div>
-	<XWeeklyStats v-if="mode === 'weekly'" :user="user"/>
-	<XAnnualStats v-else :user="user"/>
+	<div :id="`${id}-weekly-panel`" role="tabpanel" :aria-labelledby="`${id}-weekly`" :hidden="mode !== 'weekly'">
+		<XWeeklyStats v-if="mode === 'weekly'" :user="user"/>
+	</div>
+	<div :id="`${id}-annual-panel`" role="tabpanel" :aria-labelledby="`${id}-annual`" :hidden="mode !== 'annual'">
+		<XAnnualStats v-if="mode === 'annual'"/>
+	</div>
 </div>
 </template>
 
 <script lang="ts" setup>
-import { ref } from 'vue';
+import { ref, useId, useTemplateRef } from 'vue';
 import type { entities } from 'misskey-js';
 import { i18n } from '@/i18n.js';
 import XWeeklyStats from './activity.weekly-stats.vue';
@@ -44,6 +56,14 @@ defineProps<{
 }>();
 
 const mode = ref<'weekly' | 'annual'>('weekly');
+const id = useId();
+const weeklyTab = useTemplateRef('weeklyTab');
+const annualTab = useTemplateRef('annualTab');
+
+function switchTab(): void {
+	mode.value = mode.value === 'weekly' ? 'annual' : 'weekly';
+	(mode.value === 'weekly' ? weeklyTab : annualTab).value?.focus();
+}
 </script>
 
 <style lang="scss" module>

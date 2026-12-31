@@ -36,3 +36,15 @@ export function parseUlidFull(id: string): { date: number; additional: bigint; }
 		additional: parseBigIntCrockford(id.slice(10, 26)),
 	};
 }
+
+export function genUlidMin(t: number): string {
+	if (isNaN(t)) throw new Error('Failed to create ULID: Invalid Date');
+	const time = Math.max(0, Math.floor(t));
+	let timestamp = '';
+	let value = time;
+	for (let i = 0; i < 10; i++) {
+		timestamp = CHARS[value % 32] + timestamp;
+		value = Math.floor(value / 32);
+	}
+	return timestamp + '0'.repeat(16);
+}

@@ -15198,6 +15198,210 @@ export interface Locale extends ILocale {
          * 登録以来のノート数を経過日数（切り上げ）で割った平均です。
          */
         "sinceRegistration": string;
+        /**
+         * 週間
+         */
+        "weekly": string;
+        /**
+         * 年間
+         */
+        "annual": string;
+        /**
+         * 表示期間
+         */
+        "statsPeriod": string;
+        /**
+         * 年間 Stats
+         */
+        "annualTitle": string;
+        /**
+         * 1年間の活動
+         */
+        "annualEyebrow": string;
+        /**
+         * {year}年のまとめ
+         */
+        "annualSummary": ParameterizedString<"year">;
+        /**
+         * 年を選択
+         */
+        "yearSelect": string;
+        /**
+         * {year}年
+         */
+        "yearLabel": ParameterizedString<"year">;
+        /**
+         * 途中経過
+         */
+        "currentYearNotice": string;
+        /**
+         * 投稿数
+         */
+        "notesCount": string;
+        /**
+         * 送ったリアクション
+         */
+        "reactionsSent": string;
+        /**
+         * もらったリアクション
+         */
+        "reactionsReceived": string;
+        /**
+         * もらったリアクションは、その年に投稿したノートに付いた数です。
+         */
+        "receivedReactionsHelp": string;
+        /**
+         * 投稿日数
+         */
+        "postingDays": string;
+        /**
+         * 最長連続日数
+         */
+        "longestStreak": string;
+        /**
+         * 日
+         */
+        "dayUnit": string;
+        /**
+         * {count}日
+         */
+        "daysCount": ParameterizedString<"count">;
+        /**
+         * {count}件
+         */
+        "notesCountUnit": ParameterizedString<"count">;
+        /**
+         * 月別投稿数
+         */
+        "monthlyNotesTitle": string;
+        /**
+         * {month}月
+         */
+        "monthLabel": ParameterizedString<"month">;
+        /**
+         * {month}月: {count}件
+         */
+        "monthNotesAria": ParameterizedString<"month" | "count">;
+        /**
+         * よく使った絵文字 TOP 5
+         */
+        "topReactionsTitle": string;
+        /**
+         * もらった絵文字 TOP 5
+         */
+        "topReceivedReactionsTitle": string;
+        /**
+         * 送ったリアクションはありません
+         */
+        "noReactionsSent": string;
+        /**
+         * もらったリアクションはありません
+         */
+        "noReactionsReceived": string;
+        /**
+         * 一番投稿したチャンネル
+         */
+        "topChannelTitle": string;
+        /**
+         * チャンネル名は表示するときだけ共有に含めます
+         */
+        "topChannelPrivacyHelp": string;
+        /**
+         * 表示する
+         */
+        "show": string;
+        /**
+         * 隠す
+         */
+        "hide": string;
+        /**
+         * チャンネルへの投稿はありません
+         */
+        "noChannelPosts": string;
+        /**
+         * 一番リアクションをもらったノート
+         */
+        "mostReactedNoteTitle": string;
+        /**
+         * {count}件のリアクション
+         */
+        "mostReactedNoteReactions": ParameterizedString<"count">;
+        /**
+         * ノートを見る
+         */
+        "viewNote": string;
+        /**
+         * リアクションをもらったノートはありません
+         */
+        "noMostReactedNote": string;
+        /**
+         * この年は投稿がありません
+         */
+        "noPosts": string;
+        /**
+         * 画像を保存
+         */
+        "saveImage": string;
+        /**
+         * 共有
+         */
+        "share": string;
+        /**
+         * ノートで共有
+         */
+        "shareWithNote": string;
+        /**
+         * 画像を保存しました
+         */
+        "imageSaved": string;
+        /**
+         * 年間 Stats
+         */
+        "shareTitle": string;
+        /**
+         * 📊 {year}年のまとめ · Annual Stats
+         */
+        "shareHeading": ParameterizedString<"year">;
+        /**
+         * 投稿：{notes}件（{days}日）
+         */
+        "shareNotesLine": ParameterizedString<"notes" | "days">;
+        /**
+         * 送ったリアクション：{count}回
+         */
+        "shareReactionsSentLine": ParameterizedString<"count">;
+        /**
+         * もらったリアクション：{count}回
+         */
+        "shareReactionsReceivedLine": ParameterizedString<"count">;
+        /**
+         * 最長連続投稿：{count}日
+         */
+        "shareLongestStreakLine": ParameterizedString<"count">;
+        /**
+         * {name}（{count}件）
+         */
+        "shareChannelLine": ParameterizedString<"name" | "count">;
+        /**
+         * なし
+         */
+        "shareNone": string;
+        /**
+         * {rank}位 {reaction} × {count}回
+         */
+        "rankingLine": ParameterizedString<"rank" | "reaction" | "count">;
+        /**
+         * × {count}回
+         */
+        "rankingCount": ParameterizedString<"count">;
+        /**
+         * あなたも、自分のStatsを見てみませんか？
+         */
+        "statsInvitation": string;
+        /**
+         * 一番投稿したチャンネル: {name}
+         */
+        "canvasTopChannelLine": ParameterizedString<"name">;
     };
     /**
      * リアクション候補

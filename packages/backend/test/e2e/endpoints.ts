@@ -12,7 +12,9 @@ import { describe, beforeAll, afterAll, test, expect, vi } from 'vitest';
 import { Blob, FormData } from 'node-fetch';
 import { api, castAsError, initTestDb, post, relativeFetch, role, signup, simpleGet, uploadFile } from '../utils.js';
 import type * as misskey from 'misskey-js';
-import { MiUser, MiEmoji, MiAnnouncementReaction } from '@/models/_.js';
+import { MiUser, MiEmoji, MiAnnouncementReaction, MiNote, MiChannel, MiNoteReaction } from '@/models/_.js';
+import { IdService } from '@/core/IdService.js';
+import { loadConfig } from '@/config.js';
 
 const waitForPushToTlOptions = { timeout: 3000, interval: 25 };
 
@@ -1541,6 +1543,136 @@ describe('Endpoints', () => {
 
 			assert.strictEqual((resAlice.body as unknown as { memo: string }).memo, memoAliceToBob);
 			assert.strictEqual((resCarol.body as unknown as { memo: string }).memo, memoCarolToBob);
+		});
+	});
+	describe('i/annual-stats', () => {
+		const idService = new IdService(loadConfig());
+
+		test('年の境界を含めて自分のノートだけを集計し、未来年と作成年より前を拒否する', async () => {
+			const alice = await signup();
+			const bob = await signup();
+			const currentYear = new Date().getFullYear();
+			const start = new Date(currentYear, 0, 1);
+			const end = new Date(currentYear + 1, 0, 1);
+			const db = await initTestDb(true);
+			try {
+				const Notes = db.getRepository(MiNote);
+				await Notes.insert([
+					{ id: idService.genMin(start.getTime()), userId: alice.id, visibility: 'public' },
+					{ id: idService.gen(Math.min(Date.now(), start.getTime() + 60000)), userId: alice.id, visibility: 'public' },
+					{ id: idService.genMin(end.getTime()), userId: alice.id, visibility: 'public' },
+					{ id: idService.gen(start.getTime() - 1), userId: alice.id, visibility: 'public' },
+					{ id: idService.gen(Math.min(Date.now(), start.getTime() + 120000)), userId: bob.id, visibility: 'public' },
+				]);
+			} finally {
+				await db.destroy();
+			}
+
+			const res = await api('i/annual-stats', { year: currentYear }, alice);
+			expect(res.status).toBe(200);
+			expect(res.body.year).toBe(currentYear);
+			expect(res.body.sinceDate).toBe(start.toISOString());
+			expect(res.body.periodEndDate).toBe(end.toISOString());
+			expect(res.body.notesCount).toBe(2);
+			expect(res.body.monthlyNotesCounts.reduce((a, b) => a + b, 0)).toBe(2);
+
+			const defaultRes = await api('i/annual-stats', {}, alice);
+			expect(defaultRes.status).toBe(200);
+			expect(defaultRes.body.year).toBe(currentYear);
+			expect(defaultRes.body.currentYear).toBe(currentYear);
+			expect(defaultRes.body.minYear).toBe(currentYear);
+			expect(defaultRes.body.topPostedChannel).toBeNull();
+			expect(defaultRes.body.mostReactedNote).toBeNull();
+			expect(defaultRes.body.reactionsCount).toBe(0);
+			expect(defaultRes.body.topReceivedReactions).toEqual([]);
+
+			const future = await api('i/annual-stats', { year: currentYear + 1 }, alice);
+			expect(future.status).toBe(400);
+			expect(castAsError(future.body).error.code).toBe('FUTURE_YEAR');
+
+			const createdYear = idService.parse(alice.id).date.getFullYear();
+			const before = await api('i/annual-stats', { year: createdYear - 1 }, alice);
+			expect(before.status).toBe(400);
+			expect(castAsError(before.body).error.code).toBe('BEFORE_ACCOUNT_CREATION');
+		});
+
+		test('旧集計と同じくTOP 5外も合計し、同数時はチャンネル名・ID順、最多ノートはID順にする', async () => {
+			const user = await signup();
+			const year = new Date().getFullYear();
+			const id = (n: number) => idService.genMin(new Date(year, 0, 1, 6).getTime() + n * 1000);
+			const db = await initTestDb(true);
+			try {
+				await db.getRepository(MiChannel).insert(['Z', 'A', 'A'].map((name, i) => ({ id: id(i), name })));
+				await db.getRepository(MiNote).insert(Array.from({ length: 6 }, (_, i) => ({
+					id: id(i), userId: user.id, visibility: 'public' as const, channelId: id(i % 3),
+					reactions: { like: 1, '👍': 2, ':cat:': 2, ':cat@.:': 1, ':zero:': 0, ':negative:': -1, [`:extra${i}:`]: 1 },
+				})));
+				await db.getRepository(MiNoteReaction).insert(Array.from({ length: 6 }, (_, i) =>
+					Array.from({ length: 6 - i }, (_, j) => ({
+						id: id(i * 10 + j), userId: user.id, noteId: id(j), reaction: `:emoji${i}:`,
+					}))).flat());
+			} finally {
+				await db.destroy();
+			}
+			const res = await api('i/annual-stats', { year }, user);
+			expect(res.status).toBe(200);
+			expect(res.body).toMatchObject({
+				year, notesCount: 6, postingDaysCount: 1, longestStreakDays: 1,
+				monthlyNotesCounts: [6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+				reactionsCount: 21, receivedReactionsCount: 42,
+				topReactions: Array.from({ length: 5 }, (_, i) => ({ reaction: `:emoji${i}:`, count: 6 - i })),
+				topReceivedReactions: [
+					{ reaction: ':cat@.:', count: 18 }, { reaction: '👍', count: 18 },
+					{ reaction: ':extra0@.:', count: 1 }, { reaction: ':extra1@.:', count: 1 }, { reaction: ':extra2@.:', count: 1 },
+				],
+				topPostedChannel: { id: id(1), name: 'A', notesCount: 2 },
+				mostReactedNote: { id: id(0), reactionsCount: 7 },
+			});
+		});
+
+		test('リアクション・チャンネル・一番リアクションをもらったノートを集計する', async () => {
+			const alice = await signup();
+			const bob = await signup();
+			const currentYear = new Date().getFullYear();
+			const start = new Date(currentYear, 0, 1);
+			const end = new Date(currentYear + 1, 0, 1);
+			const db = await initTestDb(true);
+			const channelId = idService.gen(start.getTime());
+			const firstId = idService.genMin(start.getTime() + 1000);
+			const secondId = idService.gen(Math.min(Date.now(), start.getTime() + 86400000));
+			try {
+				const Notes = db.getRepository(MiNote);
+				const Channels = db.getRepository(MiChannel);
+				const NoteReactions = db.getRepository(MiNoteReaction);
+				await Channels.insert({ id: channelId, name: 'Annual channel' });
+				await Notes.insert([
+					{ id: firstId, userId: alice.id, visibility: 'public', channelId, reactions: { ':cat:': 2, ':cat@.:': 1, like: 1, ':zero:': 0, ':neg:': -2 } },
+					{ id: secondId, userId: alice.id, visibility: 'public', reactions: { ':cat:': 1 } },
+					{ id: idService.gen(Math.min(Date.now(), start.getTime() + 5000)), userId: bob.id, visibility: 'public', reactions: { ':cat:': 99 } },
+				]);
+				await NoteReactions.insert([
+					{ id: idService.gen(Math.min(Date.now(), start.getTime() + 1000)), userId: alice.id, noteId: firstId, reaction: ':cat:' },
+					{ id: idService.gen(Math.min(Date.now(), start.getTime() + 2000)), userId: alice.id, noteId: secondId, reaction: ':cat:' },
+					{ id: idService.gen(Math.min(Date.now(), start.getTime() + 3000)), userId: alice.id, noteId: secondId, reaction: '❤' },
+					{ id: idService.genMin(end.getTime()), userId: alice.id, noteId: secondId, reaction: '👍' },
+				]);
+			} finally {
+				await db.destroy();
+			}
+
+			const res = await api('i/annual-stats', { year: currentYear }, alice);
+			expect(res.status).toBe(200);
+			expect(res.body.notesCount).toBe(2);
+			expect(res.body.reactionsCount).toBe(3);
+			expect(res.body.receivedReactionsCount).toBe(5);
+			expect(res.body.postingDaysCount).toBeGreaterThanOrEqual(1);
+			expect(res.body.longestStreakDays).toBeGreaterThanOrEqual(1);
+			expect(res.body.monthlyNotesCounts).toHaveLength(12);
+			expect(res.body.topReactions[0]).toEqual({ reaction: ':cat:', count: 2 });
+			expect(res.body.topReceivedReactions[0]).toEqual({ reaction: ':cat@.:', count: 4 });
+			expect(res.body.topReceivedReactions[1]).toEqual({ reaction: '👍', count: 1 });
+			expect(res.body.topPostedChannel).toEqual({ id: channelId, name: 'Annual channel', notesCount: 1 });
+			expect(res.body.mostReactedNote).toEqual({ id: firstId, reactionsCount: 4 });
 		});
 	});
 });

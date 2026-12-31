@@ -7,13 +7,13 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ulid } from 'ulid';
 import { DI } from '@/di-symbols.js';
 import type { Config } from '@/config.js';
-import { genAid, isSafeAidT, parseAid, parseAidFull } from '@/misc/id/aid.js';
-import { genAidx, isSafeAidxT, parseAidx, parseAidxFull } from '@/misc/id/aidx.js';
-import { genMeid, isSafeMeidT, parseMeid, parseMeidFull } from '@/misc/id/meid.js';
-import { genMeidg, isSafeMeidgT, parseMeidg, parseMeidgFull } from '@/misc/id/meidg.js';
-import { genObjectId, isSafeObjectIdT, parseObjectId, parseObjectIdFull } from '@/misc/id/object-id.js';
+import { genAid, genAidMin, isSafeAidT, parseAid, parseAidFull } from '@/misc/id/aid.js';
+import { genAidx, genAidxMin, isSafeAidxT, parseAidx, parseAidxFull } from '@/misc/id/aidx.js';
+import { genMeid, genMeidMin, isSafeMeidT, parseMeid, parseMeidFull } from '@/misc/id/meid.js';
+import { genMeidg, genMeidgMin, isSafeMeidgT, parseMeidg, parseMeidgFull } from '@/misc/id/meidg.js';
+import { genObjectId, genObjectIdMin, isSafeObjectIdT, parseObjectId, parseObjectIdFull } from '@/misc/id/object-id.js';
 import { bindThis } from '@/decorators.js';
-import { parseUlid, parseUlidFull } from '@/misc/id/ulid.js';
+import { genUlidMin, parseUlid, parseUlidFull } from '@/misc/id/ulid.js';
 
 @Injectable()
 export class IdService {
@@ -54,6 +54,23 @@ export class IdService {
 			case 'meidg': return genMeidg(t);
 			case 'ulid': return ulid(t);
 			case 'objectid': return genObjectId(t);
+			default: throw new Error('unrecognized id generation method');
+		}
+	}
+
+	/**
+	 * 時間を元に、その時刻に生成されうる最小のIDを返します。
+	 * 範囲検索で境界時刻のレコードを取りこぼさないために使用します。
+	 */
+	@bindThis
+	public genMin(time: number): string {
+		switch (this.method) {
+			case 'aid': return genAidMin(time);
+			case 'aidx': return genAidxMin(time);
+			case 'meid': return genMeidMin(time);
+			case 'meidg': return genMeidgMin(time);
+			case 'ulid': return genUlidMin(time);
+			case 'objectid': return genObjectIdMin(time);
 			default: throw new Error('unrecognized id generation method');
 		}
 	}

@@ -35,6 +35,10 @@ export function genMeid(t: number): string {
 	return getTime(t) + getRandom();
 }
 
+export function genMeidMin(t: number): string {
+	return getTime(t) + '0'.repeat(12);
+}
+
 export function parseMeid(id: string): { date: Date; } {
 	return {
 		date: new Date(parseInt(id.slice(0, 12), 16) - 0x800000000000),

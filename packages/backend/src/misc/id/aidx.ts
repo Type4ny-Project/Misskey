@@ -39,6 +39,11 @@ export function genAidx(t: number): string {
 	return getTime(t) + nodeId + getNoise();
 }
 
+export function genAidxMin(t: number): string {
+	if (isNaN(t)) throw new Error('Failed to create AIDX: Invalid Date');
+	return getTime(t) + '0'.repeat(NODE_LENGTH + NOISE_LENGTH);
+}
+
 export function parseAidx(id: string): { date: Date; } {
 	const time = parseInt(id.slice(0, TIME_LENGTH), 36) + TIME2000;
 	return { date: new Date(time) };

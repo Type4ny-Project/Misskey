@@ -92,7 +92,6 @@ SPDX-License-Identifier: AGPL-3.0-only
 import { computed, ref } from 'vue';
 import type { entities } from 'misskey-js';
 import { url } from '@@/js/config.js';
-import { char2fluentEmojiFilePath, char2twemojiFilePath } from '@@/js/emoji-base.js';
 import MkButton from '@/components/MkButton.vue';
 import MkNumber from '@/components/MkNumber.vue';
 import MkReactionIcon from '@/components/MkReactionIcon.vue';
@@ -105,6 +104,7 @@ import { misskeyApi } from '@/utility/misskey-api.js';
 import { prefer } from '@/preferences.js';
 import { i18n } from '@/i18n.js';
 import { getAverageNotesPerDay } from '@/utility/average-notes-per-day.js';
+import { canvasToBlob, createStatsCanvas, drawMetric, drawReactionRanking, drawText, getCanvasColor, roundRect } from '@/utility/stats-image.js';
 
 const props = defineProps<{
 	user: Pick<entities.UserDetailed, 'notesCount' | 'createdAt'>;
@@ -267,19 +267,10 @@ async function shareWithNote(): Promise<void> {
 async function renderStatsImage(): Promise<Blob> {
 	if (stats.value == null) throw new Error('Weekly Stats is not loaded.');
 
-	const canvas = window.document.createElement('canvas');
-	const scale = window.devicePixelRatio || 1;
 	const width = 1200;
 	const height = 630;
-	canvas.width = width * scale;
-	canvas.height = height * scale;
-	canvas.style.width = `${width}px`;
-	canvas.style.height = `${height}px`;
+	const { canvas, ctx } = createStatsCanvas(width, height);
 
-	const ctx = canvas.getContext('2d');
-	if (ctx == null) throw new Error('Could not create canvas context.');
-
-	ctx.scale(scale, scale);
 	ctx.fillStyle = getCanvasColor('--MI_THEME-bg', '#18191c');
 	ctx.fillRect(0, 0, width, height);
 
@@ -303,8 +294,8 @@ async function renderStatsImage(): Promise<Blob> {
 	drawText(ctx, 'よく使った絵文字 Top 3', 96, 382, 26, 480, 'bold');
 	drawText(ctx, 'もらった絵文字 Top 3', 604, 382, 26, 480, 'bold');
 	await Promise.all([
-		drawRanking(ctx, stats.value.topReactions, 96, 430),
-		drawRanking(ctx, stats.value.topReceivedReactions, 604, 430),
+		drawReactionRanking(ctx, stats.value.topReactions, 96, 430),
+		drawReactionRanking(ctx, stats.value.topReceivedReactions, 604, 430),
 	]);
 
 	if (includeTopPostedChannel.value && stats.value.topPostedChannel != null) {
@@ -312,85 +303,7 @@ async function renderStatsImage(): Promise<Blob> {
 		drawText(ctx, `${stats.value.topPostedChannel.notesCount.toLocaleString()} posts`, 820, 548, 24, 260, 'bold');
 	}
 
-	return await new Promise((resolve, reject) => {
-		canvas.toBlob(blob => {
-			if (blob == null) {
-				reject(new Error('Could not render Weekly Stats image.'));
-				return;
-			}
-			resolve(blob);
-		}, 'image/png');
-	});
-}
-
-function drawMetric(ctx: CanvasRenderingContext2D, label: string, value: string, x: number, y: number, accent: string): void {
-	ctx.fillStyle = getCanvasColor('--MI_THEME-fg', '#f4f4f5');
-	drawText(ctx, label, x, y, 22, 260);
-	ctx.fillStyle = accent;
-	drawText(ctx, value, x, y + 62, 54, 240, 'bold');
-}
-
-async function drawRanking(ctx: CanvasRenderingContext2D, items: ReactionRankingItem[], x: number, y: number): Promise<void> {
-	if (items.length === 0) {
-		drawText(ctx, 'なし', x, y, 26, 420);
-		return;
-	}
-
-	const images = await Promise.all(items.map(item => loadReactionImage(item.reaction)));
-	items.forEach((item, index) => {
-		const rowY = y + (index * 38);
-		drawText(ctx, `${index + 1}.`, x, rowY, 28, 32);
-		const image = images[index];
-		if (image != null) {
-			const ratio = Math.min(240 / image.naturalWidth, 28 / image.naturalHeight);
-			const width = image.naturalWidth * ratio;
-			const height = image.naturalHeight * ratio;
-			ctx.drawImage(image, x + 40, rowY - 26 + (28 - height) / 2, width, height);
-		} else {
-			drawText(ctx, item.reaction.replace(/@\.:$/, ':'), x + 40, rowY, 28, 280);
-		}
-		drawText(ctx, `× ${item.count.toLocaleString()}回`, x + 340, rowY, 28, 120);
-	});
-}
-
-function loadReactionImage(reaction: string): Promise<HTMLImageElement | null> {
-	let imageUrl: string;
-	if (reaction.startsWith(':')) {
-		imageUrl = `/emoji/${encodeURIComponent(reaction.slice(1, -1))}.webp?static=1`;
-	} else if (prefer.s.emojiStyle === 'native') {
-		return Promise.resolve(null);
-	} else {
-		imageUrl = prefer.s.emojiStyle === 'twemoji' ? char2twemojiFilePath(reaction) : char2fluentEmojiFilePath(reaction);
-	}
-
-	return new Promise(resolve => {
-		const image = new Image();
-		// 絵文字エンドポイントはメディアプロキシへリダイレクトするため、画像保存には CORS が必要。
-		image.crossOrigin = 'anonymous';
-		image.onload = () => resolve(image.naturalWidth > 0 && image.naturalHeight > 0 ? image : null);
-		image.onerror = () => resolve(null);
-		image.src = imageUrl;
-	});
-}
-
-function drawText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, size: number, maxWidth: number, weight = 'normal'): void {
-	ctx.font = `${weight} ${size}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
-	ctx.fillText(text, x, y, maxWidth);
-}
-
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number): void {
-	ctx.beginPath();
-	ctx.moveTo(x + radius, y);
-	ctx.arcTo(x + width, y, x + width, y + height, radius);
-	ctx.arcTo(x + width, y + height, x, y + height, radius);
-	ctx.arcTo(x, y + height, x, y, radius);
-	ctx.arcTo(x, y, x + width, y, radius);
-	ctx.closePath();
-}
-
-function getCanvasColor(cssVariable: string, fallback: string): string {
-	const value = window.getComputedStyle(window.document.documentElement).getPropertyValue(cssVariable).trim();
-	return value === '' || value.startsWith('color(') ? fallback : value;
+	return await canvasToBlob(canvas, 'Could not render Weekly Stats image.');
 }
 </script>
 

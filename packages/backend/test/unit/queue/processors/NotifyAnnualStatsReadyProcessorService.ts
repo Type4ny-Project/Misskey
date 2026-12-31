@@ -138,13 +138,14 @@ test('13テナントで同じユーザーIDでも送信済み・完了キーを�
 	}
 });
 
-test('SET NX 後に XADD が失敗したら予約を戻し、次の時間に失敗した人から再開する', async () => {
+test('SET NX 後に XADD が失敗したら予約を戻し、後続には送り、次の時間に失敗した人だけ再試行する', async () => {
 	await insertUsers({}, {}, {});
 	const failed = timeline(userId(1));
 	await redis.set(failed, 'wrong type');
 	await expect(processor().process()).rejects.toThrow(/WRONGTYPE/);
-	expect(await redis.exists(prefix + 'done', prefix + userId(1), prefix + userId(2))).toBe(0);
+	expect(await redis.exists(prefix + 'done', prefix + userId(1))).toBe(0);
 	expect(await redis.xlen(timeline(userId(0)))).toBe(1);
+	expect(await redis.xlen(timeline(userId(2)))).toBe(1);
 	await redis.del(failed);
 	vi.setSystemTime(new Date(2026, 11, 29, 1));
 	await processor(other).process();

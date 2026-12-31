@@ -45,6 +45,8 @@ export class NotifyAnnualStatsReadyProcessorService {
 		const endId = this.idService.genMin(new Date(year + 1, 0, 1).getTime());
 		let cursor: string | null = null;
 		let notified = 0;
+		let failed = 0;
+		let firstError: unknown;
 		while (true) {
 			const query = this.usersRepository.createQueryBuilder('user')
 				.select('user.id', 'id')
@@ -64,17 +66,27 @@ export class NotifyAnnualStatsReadyProcessorService {
 			const sent = await this.redisClient.mget(...keys);
 			for (const [i, user] of users.entries()) {
 				if (sent[i] != null) continue;
-				const notification = await this.notificationService.createAppNotificationOnce(user.id, {
-					appAccessTokenId: null,
-					customHeader: '年間 Stats',
-					customBody: `${year}年の年間Statsを見られるようになりました！プロフィールの「Stats」タブで「年間」を選んでください。`,
-					customIcon: null,
-				}, { key: keys[i], ttlSeconds: TTL_SECONDS });
-				if (notification != null) notified++;
+				try {
+					const notification = await this.notificationService.createAppNotificationOnce(user.id, {
+						appAccessTokenId: null,
+						customHeader: '年間 Stats',
+						customBody: `${year}年の年間Statsを見られるようになりました！プロフィールの「Stats」タブで「年間」を選んでください。`,
+						customIcon: null,
+					}, { key: keys[i], ttlSeconds: TTL_SECONDS });
+					if (notification != null) notified++;
+				} catch (err) {
+					// 1人の失敗で後続の全員に届かなくなるのを防ぐ。未送信の人は次の起動で再試行する。
+					failed++;
+					firstError ??= err;
+				}
 			}
 			cursor = users[users.length - 1].id;
 			if (users.length < BATCH_SIZE) break;
 			await setImmediate();
+		}
+
+		if (failed > 0) {
+			throw new Error(`Failed to notify annual stats to ${failed} users (notified=${notified}): ${firstError}`, { cause: firstError });
 		}
 
 		await this.redisClient.set(doneKey, '1', 'EX', TTL_SECONDS, 'NX');
